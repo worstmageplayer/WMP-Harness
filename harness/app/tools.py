@@ -1,0 +1,610 @@
+import asyncio
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from bs4 import BeautifulSoup
+
+from . import sandbox
+from .config import WORKSPACE_DIR
+
+TOOL_GROUPS: list[dict[str, str]] = [
+    {
+        "id": "web_search",
+        "name": "Web Search",
+        "description": "Search the live web via DuckDuckGo (no API key required).",
+    },
+    {
+        "id": "fetch_url",
+        "name": "Fetch Webpage",
+        "description": "Download and read text from a specific URL.",
+    },
+    {
+        "id": "run_python",
+        "name": "Python Sandbox",
+        "description": "Run Python scripts inside ./data/workspace in a network-isolated bwrap sandbox (30s timeout).",
+    },
+    {
+        "id": "workspace_files",
+        "name": "Workspace Files",
+        "description": "List, read, and write files inside ./data/workspace.",
+    },
+    {
+        "id": "repo_sandbox",
+        "name": "Repo Sandbox",
+        "description": "Read whitelisted git repos and propose, edit, test, and hand off changes in an isolated NVMe workbench.",
+    },
+    {
+        "id": "get_datetime",
+        "name": "Current Date & Time",
+        "description": "Let the model check the current local/UTC date and time.",
+    },
+]
+
+_TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
+    "get_datetime": [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_datetime",
+                "description": "Get the current date and time in UTC and local timezone.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                },
+            },
+        }
+    ],
+    "web_search": [
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web for recent information, documentation, news, or facts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Search query string.",
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum number of results to return (1-8).",
+                            "default": 5,
+                        },
+                    },
+                    "required": ["query"],
+                },
+            },
+        }
+    ],
+    "fetch_url": [
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "Fetch a webpage URL and return its readable text content.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "The http:// or https:// URL to fetch.",
+                        }
+                    },
+                    "required": ["url"],
+                },
+            },
+        }
+    ],
+    "run_python": [
+        {
+            "type": "function",
+            "function": {
+                "name": "run_python",
+                "description": (
+                    "Execute a Python 3 script inside ./data/workspace in a kernel-enforced network-isolated sandbox "
+                    "(30s timeout) and return stdout/stderr. Useful for math, data processing, and verifying code."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": {
+                            "type": "string",
+                            "description": "Python 3 source code to execute.",
+                        }
+                    },
+                    "required": ["code"],
+                },
+            },
+        }
+    ],
+    "repo_sandbox": [
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_list_repos",
+                "description": (
+                    "Discover git repositories inside user-whitelisted directories and report active workbench clones."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_setup",
+                "description": (
+                    "Clone or sync a whitelisted repository into an isolated NVMe workbench (./data/workbench/<repo>/) "
+                    "on branch wmp/<task_slug>. Checks for empty repo, detached HEAD, dirty source, and dirty workbench."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_path": {
+                            "type": "string",
+                            "description": "Absolute path to the whitelisted git repository.",
+                        },
+                        "task_slug": {
+                            "type": "string",
+                            "description": "Short kebab-case slug describing the task (creates branch wmp/<slug>).",
+                        },
+                    },
+                    "required": ["repo_path", "task_slug"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_list_files",
+                "description": (
+                    "List files under a whitelisted directory or workbench path (skips .git, node_modules, .venv, and secret files)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Directory or file path inside a whitelisted dir or workbench.",
+                        },
+                        "max_depth": {
+                            "type": "integer",
+                            "description": "Maximum directory traversal depth (1-5).",
+                            "default": 2,
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_read_file",
+                "description": (
+                    "Read lines from a text file inside a whitelisted directory or workbench (blocks secrets and escaping symlinks)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path to file inside a whitelisted directory or workbench.",
+                        },
+                        "start_line": {
+                            "type": "integer",
+                            "description": "1-based start line number.",
+                            "default": 1,
+                        },
+                        "end_line": {
+                            "type": "integer",
+                            "description": "1-based inclusive end line number.",
+                            "default": 300,
+                        },
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_write_file",
+                "description": (
+                    "Create or overwrite a text file strictly inside ./data/workbench/<repo>/."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Target file path inside ./data/workbench/<repo>/ (absolute or relative to workbench).",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Full text content to write.",
+                        },
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_shell",
+                "description": (
+                    "Run a filtered shell command inside ./data/workbench/<repo_name>/ under kernel bwrap isolation "
+                    "(network disabled, host dirs read-only with secret overlays, only target workbench writable)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_name": {
+                            "type": "string",
+                            "description": "Workbench directory name returned by sandbox_setup.",
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "Shell command to execute inside the workbench.",
+                        },
+                        "timeout": {
+                            "type": "integer",
+                            "description": "Execution timeout in seconds (clamped 5-90).",
+                            "default": 60,
+                        },
+                    },
+                    "required": ["repo_name", "command"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "sandbox_handoff",
+                "description": (
+                    "Verify the workbench is clean with >= 1 commit ahead of target branch and emit a structured "
+                    "Git Handoff Card with programmatically generated merge commands for human review."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "repo_name": {
+                            "type": "string",
+                            "description": "Workbench directory name.",
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "Concise summary of the proposed changes.",
+                        },
+                        "tests_ran": {
+                            "type": "boolean",
+                            "description": "True only if tests/checks actually ran and passed in the workbench.",
+                        },
+                        "test_notes": {
+                            "type": "string",
+                            "description": "Exact test/check commands and observed results.",
+                        },
+                    },
+                    "required": ["repo_name", "summary", "tests_ran", "test_notes"],
+                },
+            },
+        },
+    ],
+    "workspace_files": [
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_list",
+                "description": "List all files currently in the user's shared workspace directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_read",
+                "description": "Read a text file from the shared workspace directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative file path inside workspace (e.g. 'notes.md').",
+                        }
+                    },
+                    "required": ["path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_write",
+                "description": "Create or overwrite a text file inside the shared workspace directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative file path inside workspace (e.g. 'script.py').",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Full text content to write to the file.",
+                        },
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+    ],
+}
+
+
+def get_enabled_tool_schemas(enabled_groups: list[str]) -> list[dict[str, Any]]:
+    schemas: list[dict[str, Any]] = []
+    for group in enabled_groups:
+        schemas.extend(_TOOL_SCHEMAS.get(group, []))
+    return schemas
+
+
+def safe_workspace_path(rel_path: str) -> Path:
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+    cleaned = rel_path.strip().lstrip("/")
+    if not cleaned:
+        raise ValueError("Path cannot be empty.")
+    target = (WORKSPACE_DIR / cleaned).resolve()
+    root = WORKSPACE_DIR.resolve()
+    if root not in target.parents and target != root:
+        raise ValueError("Access denied: path escapes workspace directory.")
+    return target
+
+
+async def _tool_get_datetime() -> str:
+    now_utc = datetime.now(timezone.utc)
+    now_local = datetime.now().astimezone()
+    return json.dumps(
+        {
+            "utc": now_utc.isoformat(),
+            "local": now_local.isoformat(),
+            "weekday": now_local.strftime("%A"),
+            "readable": now_local.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        },
+        indent=2,
+    )
+
+
+def _ddgs_sync(query: str, max_results: int) -> list[dict[str, str]]:
+    from ddgs import DDGS
+
+    results: list[dict[str, str]] = []
+    with DDGS() as ddgs:
+        for item in ddgs.text(query, max_results=max_results):
+            results.append(
+                {
+                    "title": item.get("title", ""),
+                    "url": item.get("href", item.get("url", "")),
+                    "snippet": item.get("body", item.get("snippet", "")),
+                }
+            )
+    return results
+
+
+async def _ddg_html_fallback(query: str, max_results: int) -> list[dict[str, str]]:
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        resp = await client.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+        )
+        resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+    results: list[dict[str, str]] = []
+    for res in soup.select(".result")[:max_results]:
+        a = res.select_one("a.result__a")
+        snip = res.select_one(".result__snippet")
+        if not a:
+            continue
+        results.append(
+            {
+                "title": a.get_text(" ", strip=True),
+                "url": a.get("href", ""),
+                "snippet": snip.get_text(" ", strip=True) if snip else "",
+            }
+        )
+    return results
+
+
+async def _tool_web_search(query: str, max_results: int = 5) -> str:
+    max_results = max(1, min(int(max_results or 5), 8))
+    results: list[dict[str, str]] = []
+    try:
+        results = await asyncio.to_thread(_ddgs_sync, query, max_results)
+    except Exception:
+        try:
+            results = await _ddg_html_fallback(query, max_results)
+        except Exception as exc:
+            return f"Web search failed: {exc}"
+
+    if not results:
+        return "No search results found."
+    return json.dumps(results, indent=2, ensure_ascii=False)
+
+
+async def _tool_fetch_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return "Error: URL must start with http:// or https://"
+    if parsed.hostname in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "llama-server"):
+        return "Error: Fetching local/internal network addresses is blocked."
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) LocalHarness/1.0"},
+            )
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "")
+            raw = resp.text[:250_000]
+    except Exception as exc:
+        return f"Failed to fetch URL: {exc}"
+
+    if "html" in content_type.lower() or "<html" in raw[:500].lower():
+        soup = BeautifulSoup(raw, "html.parser")
+        for tag in soup(["script", "style", "noscript", "svg", "nav", "footer"]):
+            tag.decompose()
+        text = soup.get_text("\n", strip=True)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+    else:
+        text = raw
+
+    if len(text) > 12000:
+        text = text[:12000] + "\n\n[...truncated to 12,000 characters...]"
+    return text or "(Page returned no readable text)"
+
+
+async def _tool_run_python(code: str) -> str:
+    try:
+        out = await sandbox.run_python_sandboxed(code, workspace_dir=WORKSPACE_DIR, timeout=30)
+        return json.dumps(out, indent=2, ensure_ascii=False)
+    except TimeoutError as exc:
+        return f"Error: {exc}"
+
+
+def list_workspace_files() -> list[dict[str, Any]]:
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+    items: list[dict[str, Any]] = []
+    root = WORKSPACE_DIR.resolve()
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not p.name.startswith("tmp"):
+            rel = str(p.relative_to(root))
+            stat = p.stat()
+            items.append(
+                {
+                    "path": rel,
+                    "size": stat.st_size,
+                    "modified": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                }
+            )
+    return items
+
+
+async def _tool_workspace_list() -> str:
+    files = list_workspace_files()
+    if not files:
+        return "Workspace is currently empty."
+    return json.dumps(files, indent=2)
+
+
+async def _tool_workspace_read(path: str) -> str:
+    target = safe_workspace_path(path)
+    if not target.exists() or not target.is_file():
+        return f"Error: File '{path}' does not exist in workspace."
+    text = target.read_text(encoding="utf-8", errors="replace")
+    if len(text) > 16000:
+        text = text[:16000] + "\n\n[...truncated to 16,000 characters...]"
+    return text
+
+
+async def _tool_workspace_write(path: str, content: str) -> str:
+    target = safe_workspace_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return f"Saved {len(content)} characters to workspace/{path}"
+
+
+async def execute_tool(name: str, arguments: dict[str, Any]) -> str:
+    try:
+        if name == "get_datetime":
+            return await _tool_get_datetime()
+        if name == "web_search":
+            return await _tool_web_search(
+                query=str(arguments.get("query", "")),
+                max_results=int(arguments.get("max_results", 5)),
+            )
+        if name == "fetch_url":
+            return await _tool_fetch_url(str(arguments.get("url", "")))
+        if name == "run_python":
+            return await _tool_run_python(str(arguments.get("code", "")))
+        if name == "workspace_list":
+            return await _tool_workspace_list()
+        if name == "workspace_read":
+            return await _tool_workspace_read(str(arguments.get("path", "")))
+        if name == "workspace_write":
+            return await _tool_workspace_write(
+                path=str(arguments.get("path", "")),
+                content=str(arguments.get("content", "")),
+            )
+        if name == "sandbox_list_repos":
+            res = await asyncio.to_thread(sandbox.list_repos)
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_setup":
+            res = await asyncio.to_thread(
+                sandbox.setup_workbench,
+                str(arguments.get("repo_path", "")),
+                str(arguments.get("task_slug", "")),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_list_files":
+            res = await asyncio.to_thread(
+                sandbox.sandbox_list_files,
+                str(arguments.get("path", "")),
+                int(arguments.get("max_depth", 2)),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_read_file":
+            res = await asyncio.to_thread(
+                sandbox.sandbox_read_file,
+                str(arguments.get("path", "")),
+                int(arguments.get("start_line", 1)),
+                int(arguments.get("end_line", 300)),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_write_file":
+            res = await asyncio.to_thread(
+                sandbox.sandbox_write_file,
+                str(arguments.get("path", "")),
+                str(arguments.get("content", "")),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_shell":
+            res = await sandbox.sandbox_shell(
+                repo_name=str(arguments.get("repo_name", "")),
+                command=str(arguments.get("command", "")),
+                timeout=int(arguments.get("timeout", 60)),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_handoff":
+            raw_tests = arguments.get("tests_ran", False)
+            if isinstance(raw_tests, str):
+                tests_ran = raw_tests.strip().lower() in ("true", "1", "yes")
+            else:
+                tests_ran = bool(raw_tests)
+            res = await asyncio.to_thread(
+                sandbox.sandbox_handoff,
+                str(arguments.get("repo_name", "")),
+                str(arguments.get("summary", "")),
+                tests_ran,
+                str(arguments.get("test_notes", "")),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
+        return f"Error: Unknown tool '{name}'"
+    except Exception as exc:
+        return f"Tool execution error ({name}): {exc}"

@@ -1,0 +1,161 @@
+# WMP Harness (`llama.cpp` CUDA + Local Agent Studio)
+
+A turnkey, zero-residue local AI stack powered by **`llama.cpp` (CUDA)** in Docker, paired with an **on-demand FastAPI Web UI, Multi-Repo Model Switcher, Kernel-Isolated Proposal Sandbox, Semantic Thread Compactor, and Linux System Monitor**.
+
+> **v1 Platform Support:** Linux + NVIDIA GPU (CUDA) with Docker & NVIDIA Container Toolkit.
+
+---
+
+## Prerequisites
+
+- **OS:** Linux (x86_64)
+- **GPU:** NVIDIA GPU with up-to-date drivers and [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+- **Containers:** Docker Engine + Docker Compose v2 (`docker compose`)
+- **Python:** Python 3.12+ (with `venv`)
+- **Git:** `git` (for Proposal Sandbox workbenches and handoff merges)
+- **Sandboxing (optional, recommended):** `bubblewrap` (`bwrap`) for kernel-isolated Proposal Sandbox execution
+
+---
+
+## Quick Start
+
+### 1. Configure `.env` (optional)
+
+Copy the example config and customize your model, context size, or GPU VRAM headroom:
+
+```bash
+cp .env.example .env
+```
+
+If you skip this step, `docker-compose.yml` and the harness fall back to the defaults in `.env.example` (using `unsloth/Qwen4-35B-A3B-GGUF` as the example model).
+
+### 2. Launch (Zero-Terminal Desktop Launcher or CLI)
+
+**Desktop Launcher (recommended):**
+
+```bash
+./install-desktop.sh
+```
+
+This installs a single `.desktop` entry (`~/.local/share/applications/wmp-harness.desktop`) with **no `systemd` daemon** and **no global Python packages**. Launching **WMP Harness** (or running `./launch.sh`):
+1. Bootstraps a repo-local `.venv/` on first run (and updates it if `harness/requirements.txt` changes).
+2. Starts the local FastAPI host server on `http://127.0.0.1:3000`.
+3. Opens the Web UI in your default browser, where you can start/stop/restart `llama-server`, stream live container logs, switch models/quants, and monitor RAM/VRAM.
+
+**CLI Quick Start:**
+
+```bash
+./start.sh
+```
+
+Endpoints:
+- **WMP Harness Web UI:** `http://127.0.0.1:3000`
+- **OpenAI-Compatible API (for IDE/CLI tools):** `http://127.0.0.1:8080/v1`
+
+To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
+
+```bash
+./stop.sh
+```
+
+> **First run note:** `llama-server` downloads the configured Hugging Face GGUF model shards into `./models/`. Click **Logs** in the sidebar (or run `docker compose logs -f llama-server`) to watch download and GPU offload progress.
+
+---
+
+## Core Features
+
+### Multi-Repo Model & Quant Switcher
+- **Hugging Face Cache Discovery:** Automatically scans `./models/models--*` for all locally cached GGUF repositories and quantizations (including multi-shard GGUFs and partial downloads).
+- **One-Click Switching:** Switch between cached repositories and quantizations directly from the sidebar dock, or enter any Hugging Face GGUF `owner/repo` in **Settings**.
+- **Model-Specific Flags (`LLAMA_EXTRA_ARGS`):** Universal `llama-server` flags (`--fit on`, `-fa on`, `-ctk q8_0`, `-ctv q8_0`, `--jinja`, `--metrics`) live in `docker-compose.yml`, while model-specific flags live in `LLAMA_EXTRA_ARGS` so any GGUF architecture can run cleanly.
+- **Hardware-Aware Max Context Estimator:** Estimates safe `CTX_SIZE` from live NVIDIA VRAM, host RAM, quant footprint, and `VRAM_FIT_TARGET_MIB`.
+
+### AI Chat & Agent Harness
+- **4 Mode Presets:**
+  - **Deep Thinking** (`temp 1.0`, `top_p 0.95`, thinking enabled)
+  - **Fast Chat** (`temp 0.7`, `top_p 0.80`, direct mode)
+  - **Coding Agent** (`temp 0.6`, Python + Workspace tools enabled)
+  - **Repo Sandbox** (`temp 0.4`, kernel-isolated Proposal Sandbox tools enabled)
+- **Built-In Agent Tools (toggleable per chat):**
+  - `web_search` — DuckDuckGo web search (no API key needed)
+  - `fetch_url` — fetches and extracts readable text from URLs
+  - `run_python` — executes Python 3 snippets with a 15s timeout inside `./data/workspace`
+  - `workspace_files` — lists, reads, and writes files inside `./data/workspace`
+  - `get_datetime` — current date/time awareness
+  - `repo_sandbox` — `sandbox_list_repos`, `sandbox_setup`, `sandbox_list_files`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_shell`, `sandbox_handoff`
+- **Studio UI:** Collapsible live **Thinking Process** stream, expandable **Tool Call / Result** cards, **tok/s & TTFT** telemetry, SQLite chat history (`./data/harness.db`), Markdown export, and file upload/download for `./data/workspace`.
+
+### Live Context Window Meter & Two-Pass Semantic Thread Compactor
+- **Live Context Meter:** Tracks exact token usage across system prompt, compacted memory, conversation turns, attachments, tool schemas, and draft input via `llama-server /tokenize` (with deterministic fallback).
+- **Two-Pass Thread Compactor:**
+  - **Pass 1:** Clusters non-contiguous turns into topic threads and recommends per-thread fidelity levels (`Preserve Intent`, `Standard`, `Vague`, `Discard`).
+  - **Pass 2:** Synthesizes an editable, color-coded summary checkpoint stored non-destructively in SQLite (preserving full history and supporting one-click **Undo**).
+
+### Kernel-Isolated Proposal Sandbox (`bwrap`)
+- **Read-Only Host Mounts & Secret Masking:** Host directories are never accessible until explicitly whitelisted in the **Sandbox** tab, mounted read-only via `bubblewrap`, with `.env`, SSH keys, certs, and token files masked with `/dev/null`.
+- **Isolated NVMe Workbenches:** All edits, builds, tests, and commits happen inside `./data/workbench/<repo>/` on `wmp/<slug>` branches (`git push`, `git rebase`, and history rewrites are blocked).
+- **Human-Reviewed Git Handoff:** Inspect diffs, commits, and potential conflicts in the **Handoff** modal, then merge into your host repository only when you confirm.
+
+### Linux System Monitor
+- **Live Hardware Strip:** Real-time CPU (total + per-core), Memory (RAM), Swap, and NVIDIA GPU (VRAM, utilization, temperature, power draw).
+- **Guarded Process Table:** Searchable, sortable process monitor (Grouped by App or All PIDs) enforcing current-UID ownership and a protected system/compositor guardlist, with two-click `SIGTERM` / `SIGKILL` controls for user apps.
+
+---
+
+## Example Model Configuration (`Qwen4-35B-A3B`) & Switching Models
+
+`.env.example` is pre-configured with **`unsloth/Qwen4-35B-A3B-GGUF`** (`UD-Q3_K_XL`) as an example model:
+- Uses `--fit on --fit-target 1024` to balance GPU VRAM and system RAM while leaving ~1 GB VRAM headroom for your desktop.
+- Uses `LLAMA_EXTRA_ARGS=--load-mode mmap --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2` for lazy memory-mapping and Multi-Token Prediction.
+
+| `MODEL_QUANT` (Qwen4-35B-A3B example) | Approx. Size | Notes |
+| :--- | :--- | :--- |
+| `UD-Q3_K_XL` *(example default)* | ~29 GB | Balanced quality/memory |
+| `UD-IQ2_XXS` | ~22 GB | Maximum memory headroom |
+| `UD-IQ4_XS` | ~33 GB | Higher quality |
+| `UD-Q4_K_XL` | ~36 GB | Max quality (XL) |
+
+**Using any other GGUF model:**
+1. Open **Settings** in the Web UI (or edit `.env`), set `MODEL_REPO` (e.g. `bartowski/Llama-3.3-70B-Instruct-GGUF`), `MODEL_QUANT` (e.g. `Q4_K_M`), and `MODEL_ALIAS`.
+2. **Clear `LLAMA_EXTRA_ARGS`** (leave it blank unless your target model supports those specific flags).
+3. Click **Save & Restart Model**.
+
+---
+
+## Security Note
+
+WMP Harness binds exclusively to `127.0.0.1` (`WEB_PORT=3000`, `LLAMA_PORT=8080`) with **no built-in authentication** by design, as it manages local Docker containers, processes, Python execution, and git repositories. **Do not expose it directly to a LAN or public network** without placing it behind an authenticated reverse proxy.
+
+---
+
+## Uninstall (Zero Residue)
+
+```bash
+./uninstall.sh
+```
+
+This stops the host harness, runs `docker compose down`, and removes `~/.local/share/applications/wmp-harness.desktop`. Deleting the repository directory leaves zero residue on your system.
+
+---
+
+## Optional Dockerized Web UI & Troubleshooting
+
+`harness-web` is also available in `docker-compose.yml` under an opt-in profile if you prefer running the Web UI in Docker instead of the local `.venv`:
+
+```bash
+docker compose --profile docker-web up -d --build
+```
+
+### Troubleshooting NVIDIA GPU in Docker
+If `docker compose up` reports an NVIDIA runtime error:
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+```
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 worstmageplayer

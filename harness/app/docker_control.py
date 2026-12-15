@@ -1,0 +1,1106 @@
+import asyncio
+import json
+import os
+import re
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, AsyncGenerator
+
+import psutil
+
+from . import system_monitor
+from .config import (
+    ENV_EXAMPLE_FILE,
+    ENV_FILE,
+    PROJECT_ROOT,
+    get_env,
+    get_runtime_config,
+    parse_env_file,
+)
+
+CONTAINER_NAME = "wmp-llama-server"
+SERVICE_NAME = "llama-server"
+
+SAFE_SETTINGS_KEYS: tuple[str, ...] = (
+    "MODEL_QUANT",
+    "CTX_SIZE",
+    "VRAM_FIT_TARGET_MIB",
+    "CPU_THREADS",
+    "MODEL_ALIAS",
+    "MODEL_REPO",
+    "IDLE_STOP_MINUTES",
+    "LLAMA_EXTRA_ARGS",
+)
+
+_INT_SETTING_BOUNDS: dict[str, tuple[int, int]] = {
+    "CTX_SIZE": (1024, 262144),
+    "VRAM_FIT_TARGET_MIB": (0, 65536),
+    "CPU_THREADS": (1, 256),
+    "IDLE_STOP_MINUTES": (0, 1440),
+}
+
+_DEFAULTS: dict[str, str] = {
+    "MODEL_REPO": "unsloth/Qwen4-35B-A3B-GGUF",
+    "MODEL_QUANT": "UD-Q3_K_XL",
+    "MODEL_ALIAS": "Qwen4-35B-A3B",
+    "CTX_SIZE": "32768",
+    "VRAM_FIT_TARGET_MIB": "1024",
+    "CPU_THREADS": "12",
+    "IDLE_STOP_MINUTES": "0",
+    "LLAMA_EXTRA_ARGS": "",
+}
+
+REPO_CURATED_QUANTS: dict[str, tuple[dict[str, Any], ...]] = {
+    "unsloth/qwen4-35b-a3b-gguf": (
+        {
+            "id": "UD-Q3_K_XL",
+            "label": "UD-Q3_K_XL",
+            "note": "Default balanced",
+            "est_gb": 29.0,
+        },
+        {
+            "id": "UD-IQ4_XS",
+            "label": "UD-IQ4_XS",
+            "note": "Higher quality",
+            "est_gb": 33.0,
+        },
+        {
+            "id": "UD-Q4_K_XL",
+            "label": "UD-Q4_K_XL",
+            "note": "Max quality (XL)",
+            "est_gb": 36.0,
+        },
+        {
+            "id": "UD-IQ2_XXS",
+            "label": "UD-IQ2_XXS",
+            "note": "Max headroom",
+            "est_gb": 22.0,
+        },
+    ),
+}
+CURATED_QUANT_PRESETS: tuple[dict[str, Any], ...] = REPO_CURATED_QUANTS["unsloth/qwen4-35b-a3b-gguf"]
+
+
+def get_curated_quants_for_repo(model_repo: str) -> tuple[dict[str, Any], ...]:
+    return REPO_CURATED_QUANTS.get((model_repo or "").strip().lower(), ())
+
+
+_QUANT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_EXTRA_ARGS_RE = re.compile(r"^[A-Za-z0-9._:=,/+\-\s]{0,512}$")
+_SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_ANY_SHARD_SUFFIX_RE = re.compile(r"-\d{4,5}-of-\d{4,5}$", re.IGNORECASE)
+
+_DOCKER_UNAVAILABLE_PATTERNS = (
+    "cannot connect to the docker daemon",
+    "failed to connect to the docker api",
+    "is the docker daemon running",
+    "permission denied while trying to connect",
+    "dial unix",
+    "executable file not found",
+)
+
+
+async def _run_cmd(*args: str, timeout: float = 30.0) -> tuple[int, str, str]:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=str(PROJECT_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        return 127, "", f"Command not found: {args[0]}"
+    except Exception as exc:
+        return 1, "", str(exc)
+
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+            await proc.communicate()
+        except Exception:
+            pass
+        return 124, "", f"Command timed out after {timeout:.0f}s: {' '.join(args)}"
+
+    return (
+        int(proc.returncode or 0),
+        stdout_b.decode("utf-8", errors="replace").strip(),
+        stderr_b.decode("utf-8", errors="replace").strip(),
+    )
+
+
+def _format_uptime(started_at: str) -> str:
+    if not started_at or started_at.startswith("0001-"):
+        return "running"
+    try:
+        cleaned = re.sub(r"\.\d+Z$", "+00:00", started_at)
+        if cleaned.endswith("Z"):
+            cleaned = cleaned[:-1] + "+00:00"
+        dt = datetime.fromisoformat(cleaned)
+        secs = max(0, int((datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()))
+        if secs < 60:
+            return f"Up {secs}s"
+        mins, rem_s = divmod(secs, 60)
+        if mins < 60:
+            return f"Up {mins}m {rem_s}s"
+        hours, rem_m = divmod(mins, 60)
+        if hours < 24:
+            return f"Up {hours}h {rem_m}m"
+        days, rem_h = divmod(hours, 24)
+        return f"Up {days}d {rem_h}h"
+    except Exception:
+        return "running"
+
+
+def _is_docker_unavailable(rc: int, stderr: str) -> bool:
+    if rc == 127:
+        return True
+    low = stderr.lower()
+    return any(pat in low for pat in _DOCKER_UNAVAILABLE_PATTERNS)
+
+
+async def get_container_status() -> dict[str, Any]:
+    rc, stdout, stderr = await _run_cmd(
+        "docker",
+        "inspect",
+        "--format",
+        "{{json .}}",
+        CONTAINER_NAME,
+        timeout=5.0,
+    )
+
+    if rc != 0:
+        if _is_docker_unavailable(rc, stderr):
+            return {
+                "state": "docker_unavailable",
+                "running": False,
+                "available": False,
+                "status_text": "Docker daemon unavailable",
+                "detail": stderr or "Cannot reach Docker daemon.",
+                "image": None,
+                "container_id": None,
+                "started_at": None,
+            }
+        low = stderr.lower()
+        if "no such object" in low or "no such container" in low:
+            return {
+                "state": "not_created",
+                "running": False,
+                "available": True,
+                "status_text": "Stopped (not created)",
+                "detail": "llama-server container is not running.",
+                "image": None,
+                "container_id": None,
+                "started_at": None,
+            }
+        return {
+            "state": "docker_unavailable",
+            "running": False,
+            "available": False,
+            "status_text": "Docker check failed",
+            "detail": stderr or f"docker inspect exited with code {rc}",
+            "image": None,
+            "container_id": None,
+            "started_at": None,
+        }
+
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        return {
+            "state": "docker_unavailable",
+            "running": False,
+            "available": False,
+            "status_text": "Invalid docker inspect output",
+            "detail": stdout[:200],
+            "image": None,
+            "container_id": None,
+            "started_at": None,
+        }
+
+    st = data.get("State") or {}
+    raw_status = str(st.get("Status") or "unknown").lower()
+    running = bool(st.get("Running", False))
+    started_at = st.get("StartedAt")
+    exit_code = st.get("ExitCode")
+    container_id = str(data.get("Id") or "")[:12] or None
+    image = (data.get("Config") or {}).get("Image")
+
+    if raw_status == "running":
+        status_text = _format_uptime(str(started_at or ""))
+    elif raw_status == "exited":
+        status_text = f"Exited ({exit_code})" if exit_code is not None else "Exited"
+    elif raw_status == "restarting":
+        status_text = "Restarting..."
+    elif raw_status == "created":
+        status_text = "Created (not started)"
+    else:
+        status_text = raw_status.capitalize()
+
+    return {
+        "state": raw_status,
+        "running": running,
+        "available": True,
+        "status_text": status_text,
+        "detail": status_text,
+        "image": image,
+        "container_id": container_id,
+        "started_at": started_at,
+    }
+
+
+async def start_llama() -> dict[str, Any]:
+    (PROJECT_ROOT / "models").mkdir(parents=True, exist_ok=True)
+    rc, stdout, stderr = await _run_cmd(
+        "docker",
+        "compose",
+        "up",
+        "-d",
+        SERVICE_NAME,
+        timeout=120.0,
+    )
+    status = await get_container_status()
+    return {
+        "ok": rc == 0,
+        "action": "start",
+        "exit_code": rc,
+        "stdout": stdout,
+        "stderr": stderr,
+        "status": status,
+    }
+
+
+async def stop_llama() -> dict[str, Any]:
+    # rm -sf stops and removes only llama-server, guaranteeing immediate GPU VRAM release
+    rc, stdout, stderr = await _run_cmd(
+        "docker",
+        "compose",
+        "rm",
+        "-sf",
+        SERVICE_NAME,
+        timeout=45.0,
+    )
+    if rc != 0 and not _is_docker_unavailable(rc, stderr):
+        rc, stdout, stderr = await _run_cmd(
+            "docker",
+            "compose",
+            "stop",
+            SERVICE_NAME,
+            timeout=30.0,
+        )
+    status = await get_container_status()
+    return {
+        "ok": rc == 0,
+        "action": "stop",
+        "exit_code": rc,
+        "stdout": stdout,
+        "stderr": stderr,
+        "status": status,
+    }
+
+
+async def restart_llama() -> dict[str, Any]:
+    (PROJECT_ROOT / "models").mkdir(parents=True, exist_ok=True)
+    rc, stdout, stderr = await _run_cmd(
+        "docker",
+        "compose",
+        "up",
+        "-d",
+        "--force-recreate",
+        SERVICE_NAME,
+        timeout=120.0,
+    )
+    status = await get_container_status()
+    return {
+        "ok": rc == 0,
+        "action": "restart",
+        "exit_code": rc,
+        "stdout": stdout,
+        "stderr": stderr,
+        "status": status,
+    }
+
+
+async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
+    tail = max(1, min(int(tail or 200), 2000))
+    status = await get_container_status()
+    if not status.get("available"):
+        yield f"[harness] Docker is unavailable: {status.get('detail', 'cannot connect to daemon')}"
+        return
+    if status.get("state") == "not_created":
+        yield f"[harness] Container '{CONTAINER_NAME}' is not created yet. Click Start to launch llama-server."
+        return
+
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "logs",
+            "-f",
+            "--tail",
+            str(tail),
+            CONTAINER_NAME,
+            cwd=str(PROJECT_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        assert proc.stdout is not None
+        while True:
+            line_b = await proc.stdout.readline()
+            if not line_b:
+                break
+            yield line_b.decode("utf-8", errors="replace").rstrip("\r\n")
+    except FileNotFoundError:
+        yield "[harness] docker CLI not found on PATH."
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        yield f"[harness] Log stream error: {exc}"
+    finally:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+
+
+def read_env_settings() -> dict[str, Any]:
+    raw_env = parse_env_file(ENV_FILE) if ENV_FILE.is_file() else parse_env_file(ENV_EXAMPLE_FILE)
+    settings: dict[str, Any] = {}
+    for key in SAFE_SETTINGS_KEYS:
+        if key == "LLAMA_EXTRA_ARGS":
+            val = raw_env[key] if key in raw_env else _DEFAULTS[key]
+            settings[key] = val
+            continue
+        val = raw_env.get(key)
+        if val is None or val == "":
+            val = _DEFAULTS[key]
+        if key in _INT_SETTING_BOUNDS:
+            try:
+                settings[key] = int(val)
+            except ValueError:
+                settings[key] = int(_DEFAULTS[key])
+        else:
+            settings[key] = val
+
+    hf_token = raw_env.get("HF_TOKEN", "").strip() or os.getenv("HF_TOKEN", "").strip()
+    settings["has_hf_token"] = bool(hf_token)
+    return settings
+
+
+def validate_repo_name(repo: Any) -> str:
+    """Validate MODEL_REPO strictly as <owner>/<repo> without traversal or whitespace."""
+    if not isinstance(repo, str):
+        raise ValueError("model_repo must be a string")
+    cleaned = repo.strip()
+    if not cleaned:
+        raise ValueError("model_repo cannot be empty")
+    if len(cleaned) > 200:
+        raise ValueError("model_repo is too long (max 200 characters)")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("model_repo contains invalid control characters")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("model_repo cannot contain whitespace")
+    if ".." in cleaned or "\\" in cleaned:
+        raise ValueError("model_repo cannot contain traversal sequences or backslashes")
+    if not _REPO_NAME_RE.fullmatch(cleaned):
+        raise ValueError("model_repo must be formatted as '<owner>/<repo>'")
+    return cleaned
+
+
+def validate_extra_args(args: Any) -> str:
+    """Validate LLAMA_EXTRA_ARGS strictly, rejecting shell metacharacters and control chars."""
+    if not isinstance(args, str):
+        raise ValueError("LLAMA_EXTRA_ARGS must be a string")
+    if any(ch in args for ch in ("\n", "\r", "\x00")) or any(ord(ch) < 32 and not ch.isspace() for ch in args):
+        raise ValueError("LLAMA_EXTRA_ARGS contains invalid control characters")
+    if any(ch in args for ch in (";", "&", "|", "`", "$", "(", ")", "<", ">", "\\", "'", '"')):
+        raise ValueError("LLAMA_EXTRA_ARGS contains disallowed shell characters")
+    if not _EXTRA_ARGS_RE.fullmatch(args):
+        raise ValueError("LLAMA_EXTRA_ARGS contains disallowed characters or exceeds 512 characters")
+    return " ".join(args.split())
+
+
+def derive_model_alias(model_repo: str) -> str:
+    """Derive a clean display alias from a Hugging Face repo ID."""
+    tail = (model_repo or "").strip().split("/")[-1].strip()
+    if not tail:
+        return "Local-Model"
+    alias = re.sub(r"(?i)[-_]gguf$", "", tail).strip("-_ ")
+    return alias or tail
+
+
+def validate_quant_name(quant: Any) -> str:
+    """Validate MODEL_QUANT strictly: non-empty, no control chars, whitespace, or path traversal."""
+    if not isinstance(quant, str):
+        raise ValueError("quant must be a string")
+    if not quant:
+        raise ValueError("quant cannot be empty")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in quant):
+        raise ValueError("quant contains invalid control characters")
+    if any(ch.isspace() for ch in quant):
+        raise ValueError("quant cannot contain whitespace")
+    if "/" in quant or "\\" in quant or ".." in quant or quant in (".", ".."):
+        raise ValueError("quant cannot contain path separators or traversal sequences")
+    if not _QUANT_NAME_RE.fullmatch(quant):
+        raise ValueError("quant contains invalid characters (allowed: letters, digits, '.', '_', '-')")
+    return quant
+
+
+def _validate_updates(updates: dict[str, Any]) -> dict[str, str]:
+    cleaned: dict[str, str] = {}
+    for key, raw_val in updates.items():
+        if key not in SAFE_SETTINGS_KEYS or raw_val is None:
+            continue
+        if key in _INT_SETTING_BOUNDS:
+            lo, hi = _INT_SETTING_BOUNDS[key]
+            try:
+                num = int(raw_val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} must be an integer") from exc
+            if num < lo or num > hi:
+                raise ValueError(f"{key} must be between {lo} and {hi}")
+            cleaned[key] = str(num)
+        elif key == "MODEL_QUANT":
+            cleaned[key] = validate_quant_name(str(raw_val))
+        elif key == "MODEL_REPO":
+            cleaned[key] = validate_repo_name(str(raw_val))
+        elif key == "LLAMA_EXTRA_ARGS":
+            cleaned[key] = validate_extra_args(str(raw_val))
+        else:
+            val_str = str(raw_val).strip()
+            if not val_str:
+                raise ValueError(f"{key} cannot be empty")
+            if any(ch in val_str for ch in ("\n", "\r", "\x00")):
+                raise ValueError(f"{key} contains invalid control characters")
+            cleaned[key] = val_str
+    return cleaned
+
+
+def write_env_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    cleaned = _validate_updates(updates)
+    if not cleaned:
+        return read_env_settings()
+
+    if ENV_FILE.is_file():
+        existing_lines = ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    elif ENV_EXAMPLE_FILE.is_file():
+        existing_lines = ENV_EXAMPLE_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    else:
+        existing_lines = []
+
+    updated_keys: set[str] = set()
+    new_lines: list[str] = []
+    key_pattern = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+    for line in existing_lines:
+        match = key_pattern.match(line)
+        if match and match.group(1) in cleaned:
+            key = match.group(1)
+            new_lines.append(f"{key}={cleaned[key]}")
+            updated_keys.add(key)
+        else:
+            new_lines.append(line)
+
+    for key, val in cleaned.items():
+        if key not in updated_keys:
+            new_lines.append(f"{key}={val}")
+
+    content = "\n".join(new_lines).rstrip("\n") + "\n"
+
+    # Atomic write preserving mode if .env already exists
+    existing_mode: int | None = None
+    if ENV_FILE.exists():
+        try:
+            existing_mode = ENV_FILE.stat().st_mode & 0o777
+        except OSError:
+            existing_mode = None
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".env.tmp.", dir=str(PROJECT_ROOT))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, ENV_FILE)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    return read_env_settings()
+
+
+def resolve_models_dir(models_dir: Path | None = None) -> Path:
+    """Resolve the local models cache directory (MODELS_DIR env or PROJECT_ROOT/models)."""
+    if models_dir is not None:
+        return Path(models_dir)
+    env_dir = get_env("MODELS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return PROJECT_ROOT / "models"
+
+
+def _bytes_to_gb(total_bytes: int) -> float:
+    if total_bytes <= 0:
+        return 0.0
+    gb = total_bytes / (1024**3)
+    if gb >= 0.05:
+        return round(gb, 1)
+    return round(gb, 4)
+
+
+def _is_mmproj_filename(filename: str) -> bool:
+    low = filename.lower()
+    return low.startswith(("mmproj-", "mmproj_")) or low in ("mmproj.gguf", "mmproj.gguf.incomplete")
+
+
+def _infer_quant_id_from_filename(filename: str, model_repo: str) -> str:
+    stem = filename
+    if stem.lower().endswith(".incomplete"):
+        stem = stem[: -len(".incomplete")]
+    if stem.lower().endswith(".gguf"):
+        stem = stem[: -len(".gguf")]
+    stem = _ANY_SHARD_SUFFIX_RE.sub("", stem)
+
+    repo_tail = model_repo.split("/")[-1].strip()
+    repo_base = re.sub(r"-gguf$", "", repo_tail, flags=re.IGNORECASE)
+    prefixes = sorted({p for p in (repo_tail, repo_base) if p}, key=len, reverse=True)
+    stem_low = stem.lower()
+    for prefix in prefixes:
+        for sep in ("-", "_"):
+            cand = prefix.lower() + sep
+            if stem_low.startswith(cand) and len(stem) > len(cand):
+                return stem[len(cand) :]
+
+    for preset in get_curated_quants_for_repo(model_repo):
+        pid = preset["id"]
+        if stem == pid or stem.endswith(f"-{pid}") or stem.endswith(f"_{pid}"):
+            return pid
+
+    return stem
+
+
+def _inspect_quant_entries(entries: list[Path]) -> dict[str, Any]:
+    total_bytes = 0
+    gguf_files: list[str] = []
+    shard_indices: set[int] = set()
+    shard_totals: set[int] = set()
+    has_incomplete = False
+    has_broken_or_empty = False
+
+    for entry in sorted(entries, key=lambda p: p.name):
+        if entry.is_dir():
+            continue
+        fname = entry.name
+        if _is_mmproj_filename(fname):
+            continue
+        fname_low = fname.lower()
+
+        symlink_incomplete = False
+        if entry.is_symlink():
+            try:
+                symlink_incomplete = os.readlink(entry).lower().endswith(".incomplete")
+            except OSError:
+                symlink_incomplete = False
+
+        if fname_low.endswith(".incomplete") or symlink_incomplete:
+            has_incomplete = True
+            if entry.exists():
+                try:
+                    total_bytes += entry.stat().st_size
+                except OSError:
+                    pass
+            continue
+
+        if not fname_low.endswith(".gguf"):
+            continue
+
+        gguf_files.append(fname)
+        if not entry.exists() or not entry.is_file():
+            has_broken_or_empty = True
+            continue
+
+        try:
+            fsize = entry.stat().st_size
+        except OSError:
+            fsize = 0
+
+        if fsize <= 0:
+            has_broken_or_empty = True
+        total_bytes += fsize
+
+        shard_match = _SHARD_RE.search(fname)
+        if shard_match:
+            shard_indices.add(int(shard_match.group(1)))
+            shard_totals.add(int(shard_match.group(2)))
+
+    downloaded = bool(gguf_files or has_incomplete or has_broken_or_empty)
+    if not gguf_files or has_incomplete or has_broken_or_empty:
+        complete = False
+    elif shard_indices:
+        if len(shard_totals) != 1:
+            complete = False
+        else:
+            expected_total = next(iter(shard_totals))
+            complete = expected_total >= 1 and shard_indices == set(range(1, expected_total + 1))
+    else:
+        complete = True
+
+    return {
+        "downloaded": downloaded,
+        "complete": complete,
+        "size_gb": _bytes_to_gb(total_bytes) if downloaded else 0.0,
+        "files": gguf_files,
+        "_total_bytes": total_bytes,
+    }
+
+
+def _discover_hf_cache_quants(models_dir: Path, model_repo: str) -> dict[str, dict[str, Any]]:
+    if not model_repo or not models_dir.is_dir():
+        return {}
+
+    repo_folder = f"models--{model_repo.replace('/', '--')}"
+    repo_cache_dir = models_dir / repo_folder
+    snapshots_dir = repo_cache_dir / "snapshots"
+    if not snapshots_dir.is_dir():
+        return {}
+
+    preferred_rev = ""
+    refs_main = repo_cache_dir / "refs" / "main"
+    if refs_main.is_file():
+        try:
+            preferred_rev = refs_main.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            preferred_rev = ""
+
+    best_by_quant: dict[str, tuple[tuple[int, int, int, int], dict[str, Any]]] = {}
+
+    for snap_dir in sorted(snapshots_dir.iterdir(), key=lambda p: p.name):
+        if not snap_dir.is_dir() or snap_dir.name.startswith("."):
+            continue
+
+        grouped_entries: dict[str, list[Path]] = {}
+        try:
+            children = sorted(snap_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+
+        for entry in children:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                try:
+                    sub_entries = [p for p in entry.rglob("*") if not p.is_dir()]
+                except OSError:
+                    sub_entries = []
+                grouped_entries.setdefault(entry.name, []).extend(sub_entries)
+            elif entry.is_file() or entry.is_symlink():
+                fname_low = entry.name.lower()
+                if _is_mmproj_filename(entry.name):
+                    continue
+                if fname_low.endswith(".gguf") or fname_low.endswith(".gguf.incomplete"):
+                    qid = _infer_quant_id_from_filename(entry.name, model_repo)
+                    if qid:
+                        grouped_entries.setdefault(qid, []).append(entry)
+
+        is_pref = int(bool(preferred_rev and snap_dir.name == preferred_rev))
+        for qid, entries in grouped_entries.items():
+            info = _inspect_quant_entries(entries)
+            if not info["downloaded"]:
+                continue
+            rank = (
+                int(info["complete"]),
+                is_pref,
+                int(info["_total_bytes"]),
+                len(info["files"]),
+            )
+            prev = best_by_quant.get(qid)
+            if prev is None or rank > prev[0]:
+                best_by_quant[qid] = (rank, info)
+
+    return {qid: info for qid, (_rank, info) in best_by_quant.items()}
+
+
+def list_model_quants(
+    models_dir: Path | None = None,
+    model_repo: str | None = None,
+    active_quant: str | None = None,
+) -> list[dict[str, Any]]:
+    """Discover cached HF GGUF quants and merge with curated presets and active MODEL_QUANT."""
+    cfg = get_runtime_config()
+    resolved_repo = (model_repo if model_repo is not None else cfg["model_repo"]).strip()
+    resolved_active = (active_quant if active_quant is not None else cfg["model_quant"]).strip()
+    resolved_dir = resolve_models_dir(models_dir)
+
+    curated = get_curated_quants_for_repo(resolved_repo)
+    discovered = _discover_hf_cache_quants(resolved_dir, resolved_repo)
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for preset in curated:
+        qid = preset["id"]
+        seen_ids.add(qid)
+        cached = discovered.get(qid)
+        items.append(
+            {
+                "id": qid,
+                "label": preset["label"],
+                "note": preset["note"],
+                "est_gb": preset["est_gb"],
+                "downloaded": cached["downloaded"] if cached else False,
+                "complete": cached["complete"] if cached else False,
+                "size_gb": cached["size_gb"] if cached else 0.0,
+                "files": list(cached["files"]) if cached else [],
+                "active": qid == resolved_active,
+            }
+        )
+
+    for qid in sorted(discovered):
+        if qid in seen_ids:
+            continue
+        seen_ids.add(qid)
+        cached = discovered[qid]
+        items.append(
+            {
+                "id": qid,
+                "label": qid,
+                "note": "Local cache" if cached["complete"] else "Partial cache",
+                "est_gb": None,
+                "downloaded": cached["downloaded"],
+                "complete": cached["complete"],
+                "size_gb": cached["size_gb"],
+                "files": list(cached["files"]),
+                "active": qid == resolved_active,
+            }
+        )
+
+    if resolved_active and resolved_active not in seen_ids:
+        items.append(
+            {
+                "id": resolved_active,
+                "label": resolved_active,
+                "note": "Configured in .env",
+                "est_gb": None,
+                "downloaded": False,
+                "complete": False,
+                "size_gb": 0.0,
+                "files": [],
+                "active": True,
+            }
+        )
+
+    return items
+
+
+def _decode_hf_repo_dirname(dirname: str) -> str | None:
+    if not dirname.startswith("models--"):
+        return None
+    rest = dirname[len("models--") :]
+    if "--" not in rest:
+        return None
+    owner, repo_name = rest.split("--", 1)
+    if not owner or not repo_name:
+        return None
+    candidate = f"{owner}/{repo_name}"
+    try:
+        return validate_repo_name(candidate)
+    except ValueError:
+        return None
+
+
+def _discover_all_cached_repos(models_dir: Path) -> list[str]:
+    if not models_dir.is_dir():
+        return []
+    repos: list[str] = []
+    try:
+        children = sorted(models_dir.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+
+    for entry in children:
+        if not entry.is_dir():
+            continue
+        repo = _decode_hf_repo_dirname(entry.name)
+        if not repo or not (entry / "snapshots").is_dir():
+            continue
+        if _discover_hf_cache_quants(models_dir, repo):
+            repos.append(repo)
+    return repos
+
+
+def list_model_repos(
+    models_dir: Path | None = None,
+    active_repo: str | None = None,
+    active_quant: str | None = None,
+    active_alias: str | None = None,
+) -> list[dict[str, Any]]:
+    """List the active repo and all cached HF GGUF repositories with their quants."""
+    cfg = get_runtime_config()
+    resolved_dir = resolve_models_dir(models_dir)
+    resolved_active_repo = (active_repo if active_repo is not None else cfg["model_repo"]).strip()
+    resolved_active_quant = (active_quant if active_quant is not None else cfg["model_quant"]).strip()
+    resolved_active_alias = (active_alias if active_alias is not None else cfg["model_alias"]).strip()
+
+    discovered_repos = _discover_all_cached_repos(resolved_dir)
+    ordered_repos: list[str] = []
+    seen_lower: set[str] = set()
+
+    if resolved_active_repo:
+        ordered_repos.append(resolved_active_repo)
+        seen_lower.add(resolved_active_repo.lower())
+
+    for repo in discovered_repos:
+        low = repo.lower()
+        if low in seen_lower:
+            continue
+        seen_lower.add(low)
+        ordered_repos.append(repo)
+
+    result: list[dict[str, Any]] = []
+    for repo in ordered_repos:
+        is_active = bool(resolved_active_repo and repo.lower() == resolved_active_repo.lower())
+        quants = list_model_quants(
+            models_dir=resolved_dir,
+            model_repo=repo,
+            active_quant=resolved_active_quant if is_active else "",
+        )
+        downloaded_quants = [q for q in quants if q.get("downloaded")]
+        total_size_gb = round(sum(float(q.get("size_gb") or 0.0) for q in downloaded_quants), 1)
+        alias = (resolved_active_alias or derive_model_alias(repo)) if is_active else derive_model_alias(repo)
+        result.append(
+            {
+                "repo": repo,
+                "alias": alias,
+                "active": is_active,
+                "cached_count": len(downloaded_quants),
+                "total_size_gb": total_size_gb,
+                "quants": quants,
+            }
+        )
+    return result
+
+
+def get_models_catalog(models_dir: Path | None = None) -> dict[str, Any]:
+    """Return active model repo, alias, active quant, cache path, and repo/quant catalog."""
+    cfg = get_runtime_config()
+    resolved_dir = resolve_models_dir(models_dir)
+    repos = list_model_repos(
+        models_dir=resolved_dir,
+        active_repo=cfg["model_repo"],
+        active_quant=cfg["model_quant"],
+        active_alias=cfg["model_alias"],
+    )
+    active_quants = next((r["quants"] for r in repos if r["active"]), None)
+    if active_quants is None:
+        active_quants = list_model_quants(
+            models_dir=resolved_dir,
+            model_repo=cfg["model_repo"],
+            active_quant=cfg["model_quant"],
+        )
+    return {
+        "model_repo": cfg["model_repo"],
+        "model_alias": cfg["model_alias"],
+        "active_quant": cfg["model_quant"],
+        "models_dir": str(resolved_dir),
+        "quants": active_quants,
+        "repos": repos,
+    }
+
+
+async def switch_model(
+    quant: str,
+    model_repo: str | None = None,
+    model_alias: str | None = None,
+) -> dict[str, Any]:
+    """Validate and persist MODEL_REPO/MODEL_ALIAS/MODEL_QUANT to .env, then recreate llama-server."""
+    cleaned_quant = validate_quant_name(quant)
+    current_settings = read_env_settings()
+    current_repo = str(current_settings.get("MODEL_REPO") or _DEFAULTS["MODEL_REPO"]).strip()
+
+    if model_repo is not None and str(model_repo).strip():
+        target_repo = validate_repo_name(str(model_repo))
+    else:
+        target_repo = current_repo
+
+    repo_changed = target_repo.lower() != current_repo.lower()
+    updates: dict[str, Any] = {"MODEL_QUANT": cleaned_quant}
+
+    if repo_changed:
+        updates["MODEL_REPO"] = target_repo
+        if isinstance(model_alias, str) and model_alias.strip():
+            updates["MODEL_ALIAS"] = model_alias.strip()
+        else:
+            updates["MODEL_ALIAS"] = derive_model_alias(target_repo)
+    elif isinstance(model_alias, str) and model_alias.strip():
+        updates["MODEL_ALIAS"] = model_alias.strip()
+
+    extra_args = str(current_settings.get("LLAMA_EXTRA_ARGS") or "").strip()
+    warning: str | None = None
+    if repo_changed and extra_args:
+        warning = (
+            "Model repo changed while LLAMA_EXTRA_ARGS is set. "
+            "Open Settings to verify or clear model-specific flags if llama-server fails to start."
+        )
+
+    saved = write_env_settings(updates)
+    restart = await restart_llama()
+    models = get_models_catalog()
+    return {
+        "ok": bool(restart.get("ok")),
+        "model_repo": saved.get("MODEL_REPO", target_repo),
+        "model_alias": saved.get("MODEL_ALIAS", derive_model_alias(target_repo)),
+        "quant": cleaned_quant,
+        "repo_changed": repo_changed,
+        "warning": warning,
+        "settings": saved,
+        "restart": restart,
+        "models": models,
+    }
+
+
+async def switch_model_quant(quant: str) -> dict[str, Any]:
+    """Backwards-compatible wrapper to switch MODEL_QUANT within the active repo."""
+    return await switch_model(quant=quant)
+
+
+MODEL_MAX_CTX = 262144
+MIN_CTX = 4096
+_CTX_PRESETS: tuple[int, ...] = (16384, 32768, 65536, 131072)
+
+
+def _resolve_quant_footprint_gb(
+    quant: str,
+    quants_list: list[dict[str, Any]],
+    model_repo: str | None = None,
+) -> float:
+    for item in quants_list:
+        if item.get("id") == quant:
+            if item.get("complete") and float(item.get("size_gb") or 0.0) > 0:
+                return float(item["size_gb"])
+            if item.get("est_gb") is not None and float(item["est_gb"]) > 0:
+                return float(item["est_gb"])
+    curated = get_curated_quants_for_repo(model_repo) if model_repo is not None else CURATED_QUANT_PRESETS
+    for preset in curated:
+        if preset["id"] == quant:
+            return float(preset["est_gb"])
+    if model_repo is None or model_repo.strip().lower() == "unsloth/qwen4-35b-a3b-gguf":
+        return 29.0
+    return 16.0
+
+
+async def estimate_max_context(
+    quant: str | None = None,
+    vram_fit_target_mib: int | None = None,
+    model_repo: str | None = None,
+) -> dict[str, Any]:
+    """Estimate maximum safe CTX_SIZE from live GPU VRAM, host RAM, quant footprint, and headroom."""
+    settings = read_env_settings()
+    resolved_repo = (model_repo.strip() if isinstance(model_repo, str) else "") or str(
+        settings.get("MODEL_REPO") or _DEFAULTS["MODEL_REPO"]
+    )
+    resolved_quant = (quant.strip() if isinstance(quant, str) else "") or str(
+        settings.get("MODEL_QUANT") or _DEFAULTS["MODEL_QUANT"]
+    )
+    if vram_fit_target_mib is None:
+        env_fit = settings.get("VRAM_FIT_TARGET_MIB")
+        raw_fit = int(_DEFAULTS["VRAM_FIT_TARGET_MIB"] if env_fit is None else env_fit)
+    else:
+        raw_fit = int(vram_fit_target_mib)
+    fit_target_mib = max(0, min(_INT_SETTING_BOUNDS["VRAM_FIT_TARGET_MIB"][1], raw_fit))
+
+    def _safe_quants() -> list[dict[str, Any]]:
+        try:
+            return list_model_quants(model_repo=resolved_repo, active_quant=resolved_quant)
+        except OSError:
+            return []
+
+    gpu, quants_list, vm = await asyncio.gather(
+        system_monitor.get_gpu_telemetry(),
+        asyncio.to_thread(_safe_quants),
+        asyncio.to_thread(psutil.virtual_memory),
+    )
+
+    est_gb = _resolve_quant_footprint_gb(resolved_quant, quants_list, resolved_repo)
+    gpu_base_mib = int(2400 + est_gb * 22)
+    kv_vram_mib_per_1k = 26.0
+    kv_ram_mib_per_1k = 28.0
+
+    gpu_available = bool(gpu.get("available")) and float(gpu.get("vram_total_mib") or 0.0) > 0.0
+    gpu_name = str(gpu.get("name") or "NVIDIA GPU") if gpu_available else None
+    vram_total_mib_f = float(gpu["vram_total_mib"]) if gpu_available else None
+    vram_total_mib = int(round(vram_total_mib_f)) if vram_total_mib_f is not None else None
+
+    vram_max_ctx: int | None = None
+    gpu_offload_credit_mib = 0.0
+    if vram_total_mib_f is not None:
+        vram_avail_for_ctx_mib = max(0.0, vram_total_mib_f - fit_target_mib - gpu_base_mib)
+        vram_max_ctx = int((vram_avail_for_ctx_mib / kv_vram_mib_per_1k) * 1024)
+        gpu_offload_credit_mib = min(max(0.0, vram_total_mib_f - fit_target_mib), gpu_base_mib + 1500)
+
+    ram_total_mib = float(vm.total) / (1024**2)
+    ram_total_gb = round(float(vm.total) / (1024**3), 1)
+    active_ram_mib = est_gb * 1024.0 * 0.62
+    ram_avail_for_ctx_mib = max(
+        0.0,
+        ram_total_mib - 5120.0 - max(0.0, active_ram_mib - gpu_offload_credit_mib),
+    )
+    ram_max_ctx = int((ram_avail_for_ctx_mib / kv_ram_mib_per_1k) * 1024)
+
+    if vram_max_ctx is not None:
+        raw_max = min(vram_max_ctx, ram_max_ctx, MODEL_MAX_CTX)
+        if min(vram_max_ctx, ram_max_ctx) >= MODEL_MAX_CTX:
+            limiting_factor = "model_ceiling"
+        elif vram_max_ctx <= ram_max_ctx:
+            limiting_factor = "vram"
+        else:
+            limiting_factor = "ram"
+    else:
+        raw_max = min(ram_max_ctx, MODEL_MAX_CTX)
+        limiting_factor = "model_ceiling" if ram_max_ctx >= MODEL_MAX_CTX else "ram"
+
+    step = 4096 if raw_max >= 8192 else 1024
+    rounded = (raw_max // step) * step
+    max_fit_ctx = max(MIN_CTX, min(MODEL_MAX_CTX, rounded))
+
+    presets = sorted({p for p in _CTX_PRESETS if p <= max_fit_ctx} | {max_fit_ctx})
+
+    if limiting_factor == "vram":
+        limit_label = "VRAM-limited"
+    elif limiting_factor == "ram":
+        limit_label = "RAM-limited"
+    else:
+        limit_label = "Model ceiling"
+
+    if vram_total_mib_f is not None:
+        vram_gb = vram_total_mib_f / 1024.0
+        hw_part = f"{vram_gb:.1f} GB VRAM − {fit_target_mib} MiB headroom · {ram_total_gb:.1f} GB RAM"
+    else:
+        hw_part = f"No GPU detected · {ram_total_gb:.1f} GB RAM"
+
+    summary = f"Max fit: {max_fit_ctx:,} tokens ({limit_label} · {hw_part} · {resolved_quant})"
+
+    return {
+        "max_fit_ctx": max_fit_ctx,
+        "model_max_ctx": MODEL_MAX_CTX,
+        "limiting_factor": limiting_factor,
+        "gpu_name": gpu_name,
+        "vram_total_mib": vram_total_mib,
+        "vram_fit_target_mib": fit_target_mib,
+        "ram_total_gb": ram_total_gb,
+        "model_repo": resolved_repo,
+        "quant": resolved_quant,
+        "quant_est_gb": round(est_gb, 2),
+        "presets": presets,
+        "summary": summary,
+    }

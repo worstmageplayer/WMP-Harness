@@ -1,0 +1,524 @@
+import json
+import logging
+import os
+import shutil
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+from .config import DATA_DIR, DB_PATH, PRESETS, WORKSPACE_DIR
+
+logger = logging.getLogger(__name__)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _copy_replace_writable(path: Path) -> None:
+    """Copy a readable file to a writable sibling temp file and atomically replace it."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        shutil.copyfile(path, tmp_path)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _ensure_writable_db(db_path: Path) -> None:
+    """Auto-heal a non-writable SQLite DB (e.g. root-owned from Docker) and its sidecars."""
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        return
+
+    if not os.access(db_path.parent, os.W_OK):
+        if not os.access(db_path, os.W_OK):
+            logger.warning(
+                "Database %s is non-writable and parent directory %s is not writable; cannot auto-heal.",
+                db_path,
+                db_path.parent,
+            )
+        return
+
+    wal_path = db_path.with_name(f"{db_path.name}-wal")
+    shm_path = db_path.with_name(f"{db_path.name}-shm")
+    healed: list[str] = []
+    db_healed = False
+
+    if not os.access(db_path, os.W_OK):
+        if not os.access(db_path, os.R_OK):
+            logger.warning(
+                "Database %s is neither writable nor readable; skipping auto-heal.",
+                db_path,
+            )
+            return
+        _copy_replace_writable(db_path)
+        db_healed = True
+        healed.append(db_path.name)
+
+    if wal_path.is_file():
+        wal_writable = os.access(wal_path, os.W_OK)
+        wal_size = wal_path.stat().st_size
+        if wal_size == 0:
+            if db_healed or not wal_writable:
+                wal_path.unlink(missing_ok=True)
+                healed.append(f"{wal_path.name} (removed empty)")
+        elif not wal_writable:
+            if os.access(wal_path, os.R_OK):
+                _copy_replace_writable(wal_path)
+                healed.append(f"{wal_path.name} (copy-replaced)")
+            else:
+                logger.warning(
+                    "WAL sidecar %s is non-empty and unreadable; skipping auto-heal.",
+                    wal_path,
+                )
+
+    if shm_path.is_file():
+        shm_writable = os.access(shm_path, os.W_OK)
+        if db_healed or not shm_writable:
+            shm_path.unlink(missing_ok=True)
+            healed.append(f"{shm_path.name} (removed)")
+
+    if healed:
+        logger.warning(
+            "Auto-healed non-writable SQLite file(s) in %s: %s",
+            db_path.parent,
+            ", ".join(healed),
+        )
+
+
+async def init_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_writable_db(DB_PATH)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode=WAL;")
+        await db.execute("PRAGMA foreign_keys=ON;")
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                preset TEXT NOT NULL DEFAULT 'thinking',
+                system_prompt TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                thinking TEXT NOT NULL DEFAULT '',
+                tool_events_json TEXT NOT NULL DEFAULT '[]',
+                metrics_json TEXT NOT NULL DEFAULT '{}',
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS context_compactions (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                summary_markdown TEXT NOT NULL,
+                sections_json TEXT NOT NULL DEFAULT '[]',
+                discarded_json TEXT NOT NULL DEFAULT '[]',
+                covered_message_ids_json TEXT NOT NULL DEFAULT '[]',
+                tokens_before INTEGER NOT NULL DEFAULT 0,
+                tokens_after INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            )
+            """
+        )
+        await db.commit()
+
+
+async def list_conversations() -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            """
+            SELECT c.id, c.title, c.preset, c.system_prompt, c.created_at, c.updated_at,
+                   COUNT(m.id) AS message_count
+            FROM conversations c
+            LEFT JOIN messages m ON m.conversation_id = c.id
+            GROUP BY c.id
+            ORDER BY c.updated_at DESC
+            """
+        )
+        rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+async def create_conversation(
+    title: str = "New Chat",
+    preset: str = "thinking",
+    system_prompt: str | None = None,
+) -> dict[str, Any]:
+    conv_id = uuid.uuid4().hex[:12]
+    now = _now_iso()
+    preset_cfg = PRESETS.get(preset, PRESETS["thinking"])
+    prompt = preset_cfg["system_prompt"] if system_prompt is None else system_prompt
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO conversations (id, title, preset, system_prompt, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (conv_id, title, preset_cfg["id"], prompt, now, now),
+        )
+        await db.commit()
+
+    return {
+        "id": conv_id,
+        "title": title,
+        "preset": preset_cfg["id"],
+        "system_prompt": prompt,
+        "created_at": now,
+        "updated_at": now,
+        "message_count": 0,
+    }
+
+
+def _row_to_compaction(row: aiosqlite.Row | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "active": bool(row["active"]),
+        "summary_markdown": row["summary_markdown"] or "",
+        "sections": json.loads(row["sections_json"] or "[]"),
+        "discarded": json.loads(row["discarded_json"] or "[]"),
+        "covered_message_ids": json.loads(row["covered_message_ids_json"] or "[]"),
+        "tokens_before": int(row["tokens_before"] or 0),
+        "tokens_after": int(row["tokens_after"] or 0),
+        "created_at": row["created_at"],
+    }
+
+
+async def _fetch_active_compaction(db: aiosqlite.Connection, conv_id: str) -> dict[str, Any] | None:
+    cursor = await db.execute(
+        """
+        SELECT * FROM context_compactions
+        WHERE conversation_id = ? AND active = 1
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT 1
+        """,
+        (conv_id,),
+    )
+    row = await cursor.fetchone()
+    return _row_to_compaction(row)
+
+
+async def get_active_compaction(conv_id: str) -> dict[str, Any] | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        return await _fetch_active_compaction(db, conv_id)
+
+
+async def save_compaction(
+    conv_id: str,
+    *,
+    summary_markdown: str,
+    sections: list[dict[str, Any]],
+    discarded: list[dict[str, Any]],
+    covered_message_ids: list[str],
+    tokens_before: int = 0,
+    tokens_after: int = 0,
+) -> dict[str, Any]:
+    comp_id = uuid.uuid4().hex[:12]
+    now = _now_iso()
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("PRAGMA foreign_keys=ON;")
+
+        # Union covered_message_ids with any currently active compaction(s) so chained compactions stay non-destructive
+        active_cursor = await db.execute(
+            """
+            SELECT covered_message_ids_json FROM context_compactions
+            WHERE conversation_id = ? AND active = 1
+            ORDER BY created_at ASC, rowid ASC
+            """,
+            (conv_id,),
+        )
+        active_rows = await active_cursor.fetchall()
+        merged_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for row in active_rows:
+            for mid in json.loads(row["covered_message_ids_json"] or "[]"):
+                mid_str = str(mid)
+                if mid_str and mid_str not in seen_ids:
+                    seen_ids.add(mid_str)
+                    merged_ids.append(mid_str)
+        for mid in covered_message_ids or []:
+            mid_str = str(mid)
+            if mid_str and mid_str not in seen_ids:
+                seen_ids.add(mid_str)
+                merged_ids.append(mid_str)
+
+        await db.execute(
+            "UPDATE context_compactions SET active = 0 WHERE conversation_id = ? AND active = 1",
+            (conv_id,),
+        )
+        await db.execute(
+            """
+            INSERT INTO context_compactions (
+                id, conversation_id, active, summary_markdown,
+                sections_json, discarded_json, covered_message_ids_json,
+                tokens_before, tokens_after, created_at
+            ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                comp_id,
+                conv_id,
+                summary_markdown,
+                json.dumps(sections),
+                json.dumps(discarded),
+                json.dumps(merged_ids),
+                int(tokens_before),
+                int(tokens_after),
+                now,
+            ),
+        )
+        await db.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (now, conv_id),
+        )
+        await db.commit()
+
+    return {
+        "id": comp_id,
+        "conversation_id": conv_id,
+        "active": True,
+        "summary_markdown": summary_markdown,
+        "sections": sections,
+        "discarded": discarded,
+        "covered_message_ids": merged_ids,
+        "tokens_before": int(tokens_before),
+        "tokens_after": int(tokens_after),
+        "created_at": now,
+    }
+
+
+async def undo_active_compaction(conv_id: str) -> dict[str, Any] | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("PRAGMA foreign_keys=ON;")
+        existing = await _fetch_active_compaction(db, conv_id)
+        if not existing:
+            return None
+
+        await db.execute(
+            "DELETE FROM context_compactions WHERE conversation_id = ? AND active = 1",
+            (conv_id,),
+        )
+        prev_cursor = await db.execute(
+            """
+            SELECT id FROM context_compactions
+            WHERE conversation_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (conv_id,),
+        )
+        prev_row = await prev_cursor.fetchone()
+        if prev_row:
+            await db.execute(
+                "UPDATE context_compactions SET active = 1 WHERE id = ?",
+                (prev_row["id"],),
+            )
+        await db.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (_now_iso(), conv_id),
+        )
+        await db.commit()
+        return await _fetch_active_compaction(db, conv_id)
+
+
+async def get_conversation(conv_id: str) -> dict[str, Any] | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM conversations WHERE id = ?",
+            (conv_id,),
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return None
+        conv = dict(row)
+
+        msg_cursor = await db.execute(
+            """
+            SELECT * FROM messages
+            WHERE conversation_id = ?
+            ORDER BY created_at ASC, rowid ASC
+            """,
+            (conv_id,),
+        )
+        msg_rows = await msg_cursor.fetchall()
+        messages = []
+        for m in msg_rows:
+            messages.append(
+                {
+                    "id": m["id"],
+                    "conversation_id": m["conversation_id"],
+                    "role": m["role"],
+                    "content": m["content"],
+                    "thinking": m["thinking"],
+                    "tool_events": json.loads(m["tool_events_json"] or "[]"),
+                    "metrics": json.loads(m["metrics_json"] or "{}"),
+                    "attachments": json.loads(m["attachments_json"] or "[]"),
+                    "created_at": m["created_at"],
+                }
+            )
+        conv["messages"] = messages
+        conv["active_compaction"] = await _fetch_active_compaction(db, conv_id)
+        return conv
+
+
+async def update_conversation(
+    conv_id: str,
+    *,
+    title: str | None = None,
+    preset: str | None = None,
+    system_prompt: str | None = None,
+) -> dict[str, Any] | None:
+    fields: list[str] = []
+    values: list[Any] = []
+    if title is not None:
+        fields.append("title = ?")
+        values.append(title.strip() or "Untitled Chat")
+    if preset is not None and preset in PRESETS:
+        fields.append("preset = ?")
+        values.append(preset)
+    if system_prompt is not None:
+        fields.append("system_prompt = ?")
+        values.append(system_prompt)
+    if not fields:
+        return await get_conversation(conv_id)
+
+    fields.append("updated_at = ?")
+    values.append(_now_iso())
+    values.append(conv_id)
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            f"UPDATE conversations SET {', '.join(fields)} WHERE id = ?",
+            values,
+        )
+        await db.commit()
+    return await get_conversation(conv_id)
+
+
+async def delete_conversation(conv_id: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA foreign_keys=ON;")
+        cursor = await db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def add_message(
+    conversation_id: str,
+    role: str,
+    content: str,
+    *,
+    thinking: str = "",
+    tool_events: list[dict[str, Any]] | None = None,
+    metrics: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    msg_id = uuid.uuid4().hex[:12]
+    now = _now_iso()
+    tool_events = tool_events or []
+    metrics = metrics or {}
+    attachments = attachments or []
+
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO messages (
+                id, conversation_id, role, content, thinking,
+                tool_events_json, metrics_json, attachments_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                msg_id,
+                conversation_id,
+                role,
+                content,
+                thinking,
+                json.dumps(tool_events),
+                json.dumps(metrics),
+                json.dumps(attachments),
+                now,
+            ),
+        )
+        await db.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (now, conversation_id),
+        )
+        await db.commit()
+
+    return {
+        "id": msg_id,
+        "conversation_id": conversation_id,
+        "role": role,
+        "content": content,
+        "thinking": thinking,
+        "tool_events": tool_events,
+        "metrics": metrics,
+        "attachments": attachments,
+        "created_at": now,
+    }
+
+
+def export_markdown(conv: dict[str, Any], assistant_label: str = "Assistant") -> str:
+    lines = [
+        f"# {conv['title']}",
+        "",
+        f"- **Preset:** `{conv['preset']}`",
+        f"- **Created:** `{conv['created_at']}`",
+        "",
+        "---",
+        "",
+    ]
+    for msg in conv.get("messages", []):
+        role_label = "User" if msg["role"] == "user" else assistant_label
+        lines.append(f"## {role_label}")
+        lines.append("")
+        if msg.get("thinking"):
+            lines.append("<details><summary>Thinking</summary>")
+            lines.append("")
+            lines.append(msg["thinking"])
+            lines.append("")
+            lines.append("</details>")
+            lines.append("")
+        if msg.get("tool_events"):
+            for ev in msg["tool_events"]:
+                lines.append(f"> **Tool `{ev.get('name', 'tool')}`**")
+                lines.append(f"> Args: `{json.dumps(ev.get('arguments', {}))}`")
+                lines.append("")
+        lines.append(msg.get("content", ""))
+        lines.append("")
+    return "\n".join(lines)
