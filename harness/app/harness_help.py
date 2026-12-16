@@ -181,7 +181,7 @@ def _chat(context: dict[str, Any]) -> dict[str, Any]:
     preset = PRESETS.get(context.get("preset") or "", {})
     gen = context.get("gen") or {}
     out: dict[str, Any] = {
-        "preset": preset.get("name", context.get("preset")),
+        "preset": context.get("preset_name") or preset.get("name", context.get("preset")),
         "thinking": gen.get("enable_thinking"),
         "temperature": gen.get("temperature"),
         "top_p": gen.get("top_p"),

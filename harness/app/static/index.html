@@ -162,9 +162,17 @@
         <div class="group">
           <div class="group-head">
             <h3 class="group-title">Preset</h3>
-            <span class="preset-state" id="preset-state" aria-live="polite"><span class="muted">Modified</span><button type="button" class="btn-link" id="btn-preset-reset">Reset</button></span>
+            <span class="preset-slot">
+              <span class="preset-state" id="preset-state" aria-live="polite"><span class="muted">Modified</span><button type="button" class="btn-link" id="btn-preset-reset">Reset</button><button type="button" class="btn-link" id="btn-preset-save" aria-label="Save as preset">Save</button></span>
+              <span class="preset-state" id="preset-custom-state"><button type="button" class="btn-link danger-hover" id="btn-preset-delete">Delete preset</button></span>
+            </span>
           </div>
           <div class="seg seg-full" id="preset-pills" role="radiogroup" aria-label="Preset"></div>
+          <form class="row hidden" id="preset-save-form">
+            <input type="text" class="input grow" id="preset-save-name" maxlength="24" placeholder="Preset name" aria-label="Preset name" />
+            <button type="submit" class="btn" id="btn-preset-save-confirm">Save</button>
+            <button type="button" class="btn-quiet" id="btn-preset-save-cancel">Cancel</button>
+          </form>
         </div>
 
         <div class="group">
@@ -199,6 +207,13 @@
             <span class="group-title">System prompt</span>
             <textarea id="system-prompt-input" class="input" rows="5"></textarea>
           </label>
+        </div>
+
+        <div class="group">
+          <details class="disclosure" id="settings-history">
+            <summary>Changes</summary>
+            <div class="settings-history-list" id="settings-history-list"><p class="muted">No changes.</p></div>
+          </details>
         </div>
       </div>
 
@@ -420,7 +435,7 @@
   <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="modal">
       <div class="modal-head">
-        <h2 id="settings-modal-title">Server settings</h2>
+        <h2 id="settings-modal-title">Settings</h2>
         <div class="bar-spacer"></div>
         <button type="button" id="btn-settings-close" class="btn-quiet" aria-label="Close">Close</button>
       </div>
@@ -450,6 +465,16 @@
           </div>
           <span class="muted" id="ctx-fit-hint"></span>
           <div class="row wrap" id="ctx-quick-chips" role="group" aria-label="Context presets"></div>
+        </div>
+        <div class="cols">
+          <label class="field">
+            <span class="label">Preset for new chats</span>
+            <select id="set-default-preset" class="input"></select>
+          </label>
+          <label class="switch-row">
+            <span>Auto chat titles</span>
+            <input type="checkbox" class="switch" id="set-auto-titles" checked />
+          </label>
         </div>
         <details class="disclosure">
           <summary>Advanced</summary>

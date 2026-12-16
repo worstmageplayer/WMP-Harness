@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from . import harness_help, sandbox
+from . import harness_help, harness_settings, sandbox
 from .config import WORKSPACE_DIR
 from .file_extract import extract_text_from_bytes
 
@@ -49,11 +49,68 @@ TOOL_GROUPS: list[dict[str, str]] = [
         "name": "Harness help",
         "description": "Let the model read the WMP Harness guide and its live settings to answer questions about the harness.",
     },
+    {
+        "id": "harness_settings",
+        "name": "Change settings",
+        "description": "Let the model change this chat's settings when you ask. Harness-wide changes wait for you to press Apply.",
+    },
 ]
 
 _HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
 
 _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
+    "harness_settings": [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_settings",
+                "description": (
+                    "Read this chat's settings, the harness settings, the presets, every setting name you can change "
+                    "with its allowed values, and the last few changes. Call this before change_settings if unsure."
+                ),
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "change_settings",
+                "description": (
+                    "Change settings when the user asks in plain words, such as 'be more creative', 'turn off web search' "
+                    "or 'use the Coding preset for new chats'. Only change what the user asked for. "
+                    "Names: preset, thinking, temperature, top_p, top_k, min_p, presence_penalty, max_output, tool_steps, "
+                    "system_prompt, tools.<group>, default_preset, auto_titles, idle_stop_minutes, sandbox_add_folder, "
+                    "sandbox_remove_folder. To undo, set the old values shown by get_settings."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "changes": {
+                            "type": "object",
+                            "description": "Setting name to new value, for example {\"temperature\": 0.3, \"tools.web_search\": false}.",
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "One short sentence on why, in the user's terms.",
+                        },
+                    },
+                    "required": ["changes"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "save_preset",
+                "description": "Save this chat's current settings as a named custom preset. The user confirms it on a card.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string", "description": "Short preset name, such as 'Coding fast'."}},
+                    "required": ["name"],
+                },
+            },
+        },
+    ],
     "harness_help": [
         {
             "type": "function",
@@ -596,6 +653,33 @@ async def _tool_workspace_write(path: str, content: str) -> str:
     return f"Saved {len(content)} characters to workspace/{path}"
 
 
+async def _tool_settings(name: str, arguments: dict[str, Any], context: dict[str, Any]) -> str:
+    conv_id = context.get("conv_id")
+    if name == "get_settings":
+        return await harness_settings.describe(conv_id)
+    try:
+        if name == "save_preset":
+            result = await harness_settings.save_preset(conv_id, str(arguments.get("name", "")), source="model")
+        else:
+            changes = arguments.get("changes")
+            if isinstance(changes, str):
+                changes = json.loads(changes)
+            if not isinstance(changes, dict) or not changes:
+                return "Error: changes must be an object of setting name to value"
+            result = await harness_settings.propose(
+                conv_id,
+                changes,
+                source="model",
+                reason=str(arguments.get("reason", "")),
+                untrusted_input=bool(context.get("untrusted_input")),
+            )
+    except harness_settings.SettingError as exc:
+        return f"Error: {exc}"
+    if result.get("change"):
+        context.setdefault("events", []).append(("settings_change", harness_settings.card_for_ui(result["change"])))
+    return harness_settings.tool_result(result)
+
+
 async def execute_tool(
     name: str,
     arguments: dict[str, Any],
@@ -606,6 +690,8 @@ async def execute_tool(
             return harness_help.lookup(str(arguments.get("topic", "")))
         if name == "harness_status":
             return await harness_help.status_text(str(arguments.get("part") or "overview"), context)
+        if name in ("get_settings", "change_settings", "save_preset"):
+            return await _tool_settings(name, arguments, context or {})
         if name == "get_datetime":
             return await _tool_get_datetime()
         if name == "web_search":

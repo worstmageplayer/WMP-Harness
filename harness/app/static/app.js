@@ -9,7 +9,9 @@ const state = {
   presets: {},
   toolGroups: [],
   activePreset: "thinking",
-  enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help"]),
+  harnessSettings: { default_preset: "thinking", auto_titles: true },
+  paramsSave: null,
+  enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"]),
   attachments: [],
   abortController: null,
   streaming: false,
@@ -756,10 +758,23 @@ async function fetchStatus() {
     const res = await fetch("/api/status");
     const data = await res.json();
 
+    if (Object.keys(state.presets).length > 0 && data.presets) {
+      const sig = JSON.stringify(data.presets);
+      if (sig !== state.presetsSig) {
+        state.presetsSig = sig;
+        setPresets(data.presets);
+        updatePresetState();
+      }
+      if (data.harness_settings) state.harnessSettings = data.harness_settings;
+    }
     if (Object.keys(state.presets).length === 0 && data.presets) {
-      data.presets.forEach((p) => (state.presets[p.id] = p));
+      state.presetsSig = JSON.stringify(data.presets);
+      setPresets(data.presets);
       state.toolGroups = data.tool_groups || [];
-      renderPresetPills();
+      if (data.harness_settings) state.harnessSettings = data.harness_settings;
+      if (!state.activeConvId && state.presets[state.harnessSettings.default_preset]) {
+        state.activePreset = state.harnessSettings.default_preset;
+      }
       renderToolToggles();
       applyPreset(state.activePreset, false, !$("#system-prompt-input").value.trim());
     }
@@ -1394,6 +1409,168 @@ async function startSandboxChat(repo) {
 // ---------------------------------------------------------------------------
 // Structured Git Handoff Card & Diff/Merge Modal
 // ---------------------------------------------------------------------------
+function parseSettingsPayload(ev) {
+  if (!ev || !["change_settings", "save_preset"].includes(ev.name) || !ev.result) return null;
+  try {
+    const parsed = JSON.parse(ev.result);
+    return parsed && parsed.settings_card && parsed.change_id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const SETTINGS_STATUS_TEXT = {
+  pending: "Waiting for you",
+  applied: "Applied",
+  dismissed: "Dismissed",
+  undone: "Undone",
+};
+
+function createSettingsCard(change, fetchFirst = false) {
+  const card = document.createElement("div");
+  card.className = "settings-card";
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", "Settings change");
+  card.dataset.changeId = change.id;
+  card.innerHTML = `
+    <ul class="sc-items"></ul>
+    <p class="sc-note hidden"><span aria-hidden="true">!</span><span class="sc-note-text"></span></p>
+    <div class="sc-foot">
+      <span class="sc-status" aria-live="polite"></span>
+      <button type="button" class="btn-quiet sc-dismiss hidden">Dismiss</button>
+      <button type="button" class="btn sc-apply hidden">Apply</button>
+      <button type="button" class="btn sc-undo hidden">Undo</button>
+    </div>
+  `;
+  card.querySelector(".sc-apply").onclick = () => settingsAction(card, "apply");
+  card.querySelector(".sc-dismiss").onclick = () => settingsAction(card, "dismiss");
+  card.querySelector(".sc-undo").onclick = () => settingsAction(card, "undo");
+  if (change.items) renderSettingsCard(card, change);
+  else card.querySelector(".sc-status").textContent = "Loading…";
+  if (fetchFirst) {
+    fetch(`/api/settings/changes/${change.id}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((data) => renderSettingsCard(card, data.change))
+      .catch(() => {
+        const st = card.querySelector(".sc-status");
+        st.classList.add("error");
+        st.textContent = "! Couldn't load this change";
+      });
+  }
+  return card;
+}
+
+function renderSettingsCard(card, change) {
+  const list = card.querySelector(".sc-items");
+  list.innerHTML = "";
+  (change.items || []).forEach((it) => {
+    const li = document.createElement("li");
+    li.className = "sc-item";
+    const oldPart = it.old ? `<span class="sc-old">${escapeHtml(it.old)}</span><span class="sc-arrow" aria-label="to">→</span>` : "";
+    li.innerHTML = `<span class="sc-label">${escapeHtml(it.label)}</span><span class="sc-diff">${oldPart}<span class="sc-new">${escapeHtml(it.new)}</span></span>`;
+    list.appendChild(li);
+  });
+  const notes = (change.items || []).map((it) => it.note).filter(Boolean);
+  card.querySelector(".sc-note").classList.toggle("hidden", !notes.length);
+  card.querySelector(".sc-note-text").textContent = notes.join(" ");
+  const status = card.querySelector(".sc-status");
+  status.classList.remove("error");
+  status.textContent = SETTINGS_STATUS_TEXT[change.status] || change.status;
+  card.querySelector(".sc-apply").classList.toggle("hidden", change.status !== "pending");
+  card.querySelector(".sc-dismiss").classList.toggle("hidden", change.status !== "pending");
+  card.querySelector(".sc-undo").classList.toggle("hidden", change.status !== "applied");
+  card.querySelectorAll("button").forEach((b) => (b.disabled = false));
+}
+
+async function settingsAction(card, action) {
+  const id = card.dataset.changeId;
+  const status = card.querySelector(".sc-status");
+  card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  status.classList.remove("error");
+  status.textContent = { apply: "Applying…", dismiss: "Dismissing…", undo: "Undoing…" }[action];
+  try {
+    const data = await runSettingsAction(id, action);
+    document.querySelectorAll(`.settings-card[data-change-id="${CSS.escape(id)}"]`).forEach((c) => renderSettingsCard(c, data.change));
+  } catch (err) {
+    status.classList.add("error");
+    status.textContent = `! ${err.message}`;
+    showToast(err.message, "err");
+    card.querySelectorAll("button").forEach((b) => (b.disabled = false));
+  }
+}
+
+async function runSettingsAction(id, action) {
+  const res = await fetch(`/api/settings/changes/${id}/${action}`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+  if (data.presets) setPresets(data.presets);
+  if (data.harness_settings) state.harnessSettings = data.harness_settings;
+  if (data.chat && data.change.conversation_id === state.activeConvId) {
+    cancelParamsSave();
+    applyChatParams(data.chat);
+  } else {
+    updatePresetState();
+  }
+  if (data.harness_settings && data.change.items.some((it) => it.name.startsWith("sandbox_"))) {
+    fetchSandboxStatus({ silent: true });
+  }
+  loadSettingsHistory();
+  return data;
+}
+
+function formatChangeTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+async function loadSettingsHistory() {
+  const box = $("#settings-history");
+  if (!box || !box.open) return;
+  const list = $("#settings-history-list");
+  const qs = state.activeConvId ? `?conversation_id=${encodeURIComponent(state.activeConvId)}` : "";
+  let changes = [];
+  try {
+    const res = await fetch(`/api/settings/changes${qs}`);
+    if (res.ok) changes = (await res.json()).changes || [];
+  } catch {
+    list.innerHTML = `<p class="muted">Couldn't load changes.</p>`;
+    return;
+  }
+  list.innerHTML = "";
+  const shown = changes.filter((c) => c.status === "applied" || c.status === "undone");
+  if (!shown.length) {
+    list.innerHTML = `<p class="muted">No changes.</p>`;
+    return;
+  }
+  shown.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "sh-row";
+    const text = c.items.map((it) => (it.old ? `${it.label} ${it.old} → ${it.new}` : `${it.label} ${it.new}`)).join(", ");
+    const who = c.source === "model" ? "Model" : "You";
+    const meta = c.status === "undone" ? "Undone" : `${who} · ${formatChangeTime(c.created_at)}`;
+    row.innerHTML = `<div class="sh-text"><span></span> <span class="sh-meta"></span></div>`;
+    row.querySelector(".sh-text span").textContent = text;
+    row.querySelector(".sh-meta").textContent = meta;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-link";
+    btn.textContent = "Undo";
+    btn.style.visibility = c.status === "applied" ? "visible" : "hidden";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const data = await runSettingsAction(c.id, "undo");
+        document.querySelectorAll(`.settings-card[data-change-id="${CSS.escape(c.id)}"]`).forEach((el) => renderSettingsCard(el, data.change));
+      } catch (err) {
+        showToast(err.message, "err");
+        btn.disabled = false;
+      }
+    };
+    row.appendChild(btn);
+    list.appendChild(row);
+  });
+}
+
 function parseHandoffPayload(ev) {
   if (!ev || ev.name !== "sandbox_handoff" || !ev.result) return null;
   try {
@@ -1979,6 +2156,7 @@ async function openSettingsModal() {
   const modal = $("#settings-modal");
   modal.classList.remove("hidden");
   state.settingsAliasManuallyEdited = false;
+  fillHarnessSettingsFields();
   if (state.maxContextDebounceTimer) {
     clearTimeout(state.maxContextDebounceTimer);
     state.maxContextDebounceTimer = null;
@@ -2037,6 +2215,37 @@ function closeSettingsModal() {
   $("#settings-modal").classList.add("hidden");
 }
 
+function fillHarnessSettingsFields() {
+  const sel = $("#set-default-preset");
+  sel.innerHTML = "";
+  Object.values(state.presets).forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = PRESET_SHORT_NAMES[p.id] || p.name;
+    sel.appendChild(opt);
+  });
+  sel.value = state.harnessSettings.default_preset;
+  $("#set-auto-titles").checked = Boolean(state.harnessSettings.auto_titles);
+}
+
+async function saveHarnessSettingsFields() {
+  const changes = {};
+  const preset = $("#set-default-preset").value;
+  const autoTitles = $("#set-auto-titles").checked;
+  if (preset && preset !== state.harnessSettings.default_preset) changes.default_preset = preset;
+  if (autoTitles !== Boolean(state.harnessSettings.auto_titles)) changes.auto_titles = autoTitles;
+  if (!Object.keys(changes).length) return;
+  const res = await fetch("/api/settings/harness", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ changes }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+  if (data.harness_settings) state.harnessSettings = data.harness_settings;
+  loadSettingsHistory();
+}
+
 async function saveSettings(applyRestart) {
   const quantSel = $("#set-quant-select").value;
   const quant = quantSel === "custom" ? $("#set-quant-custom").value.trim() : quantSel;
@@ -2073,6 +2282,7 @@ async function saveSettings(applyRestart) {
       throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     }
     state.sidebarQuantDirty = false;
+    await saveHarnessSettingsFields();
     closeSettingsModal();
     if (applyRestart) {
       if (data.restart && data.restart.ok === false) {
@@ -2439,6 +2649,10 @@ async function loadConversations() {
 
 function startDraftChat() {
   if (state.streaming) return;
+  flushParamsSave();
+  if (state.presets[state.harnessSettings.default_preset]) {
+    applyPreset(state.harnessSettings.default_preset, true, true);
+  }
   if (state.view !== "chat") setView("chat");
   if (state.compactModal.open) closeCompactModal();
   state.activeConvId = null;
@@ -2456,16 +2670,21 @@ async function createNewConversation(presetOverride = null) {
   if (state.view !== "chat") setView("chat");
   const chosenKey = presetOverride && state.presets[presetOverride] ? presetOverride : state.activePreset;
   const preset = state.presets[chosenKey] || { id: chosenKey || "thinking", system_prompt: "" };
+  const draftParams = presetOverride ? null : generationParams();
   const res = await fetch("/api/conversations", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       title: ($("#chat-title-input").value || "").trim() || "New chat",
       preset: preset.id,
-      system_prompt: preset.system_prompt,
+      system_prompt: draftParams ? draftParams.system_prompt : preset.system_prompt,
     }),
   });
   const conv = await res.json();
+  if (draftParams) {
+    state.paramsSave = { convId: conv.id, body: draftParams, timer: null };
+    await flushParamsSave();
+  }
   state.conversations.unshift(conv);
   state.activeConvId = conv.id;
   renderConversationList();
@@ -2473,6 +2692,7 @@ async function createNewConversation(presetOverride = null) {
 }
 
 async function selectConversation(convId) {
+  flushParamsSave();
   if (state.view !== "chat") setView("chat");
   if (state.compactModal.open) closeCompactModal();
   state.activeConvId = convId;
@@ -2488,7 +2708,9 @@ async function selectConversation(convId) {
   if (conv.system_prompt !== undefined) {
     $("#system-prompt-input").value = conv.system_prompt;
   }
+  if (conv.params) applyChatParams(conv.params);
   updatePresetState();
+  loadSettingsHistory();
   renderMessages(conv.messages || [], state.activeCompaction);
   refreshContextUsage();
 }
@@ -2615,9 +2837,77 @@ function renderPresetPills() {
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", active ? "true" : "false");
     btn.textContent = PRESET_SHORT_NAMES[p.id] || p.name;
-    btn.onclick = () => applyPreset(p.id, true);
+    btn.onclick = () => {
+      applyPreset(p.id, true);
+      scheduleParamsSave();
+    };
     wrap.appendChild(btn);
   });
+}
+
+function setPresets(list) {
+  state.presets = {};
+  (list || []).forEach((p) => (state.presets[p.id] = p));
+  if (!state.presets[state.activePreset]) state.activePreset = "thinking";
+  renderPresetPills();
+}
+
+function applyChatParams(p) {
+  if (p.preset && state.presets[p.preset]) state.activePreset = p.preset;
+  $("#chk-thinking").checked = Boolean(p.enable_thinking);
+  $("#rng-temp").value = p.temperature;
+  $("#val-temp").textContent = Number(p.temperature).toFixed(2);
+  $("#num-top-p").value = p.top_p;
+  $("#num-top-k").value = p.top_k;
+  $("#num-min-p").value = p.min_p;
+  $("#num-presence").value = p.presence_penalty;
+  $("#num-max-tokens").value = p.max_tokens > 0 ? p.max_tokens : "";
+  $("#num-tool-steps").value = p.max_tool_steps;
+  if (typeof p.system_prompt === "string") $("#system-prompt-input").value = p.system_prompt;
+  state.enabledTools = new Set(p.enabled_tools || []);
+  syncRanges();
+  renderPresetPills();
+  renderToolToggles();
+  updateToolsSummary();
+  updateSecurityIndicators();
+  updatePresetState();
+  if (state.activeConvId) scheduleContextUsageRefresh(80);
+}
+
+async function refreshChatParams(convId) {
+  if (convId !== state.activeConvId) return;
+  cancelParamsSave();
+  const res = await fetch(`/api/conversations/${convId}`);
+  if (!res.ok) return;
+  const conv = await res.json();
+  if (convId !== state.activeConvId) return;
+  applyChatParams({ ...(conv.params || {}), preset: conv.preset, system_prompt: conv.system_prompt });
+}
+
+function cancelParamsSave() {
+  if (state.paramsSave) clearTimeout(state.paramsSave.timer);
+  state.paramsSave = null;
+}
+
+function scheduleParamsSave() {
+  if (!state.activeConvId) return;
+  if (state.paramsSave) clearTimeout(state.paramsSave.timer);
+  const convId = state.activeConvId;
+  const body = generationParams();
+  state.paramsSave = { convId, body, timer: setTimeout(flushParamsSave, 400) };
+}
+
+function flushParamsSave() {
+  const pending = state.paramsSave;
+  if (!pending) return Promise.resolve();
+  clearTimeout(pending.timer);
+  state.paramsSave = null;
+  return fetch(`/api/conversations/${pending.convId}/params`, {
+    method: "PUT",
+    keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(pending.body),
+  }).catch(() => {});
 }
 
 function readNumber(sel, fallback) {
@@ -2676,7 +2966,62 @@ function presetModified() {
 }
 
 function updatePresetState() {
-  $("#preset-state").classList.toggle("on", presetModified());
+  const modified = presetModified();
+  $("#preset-state").classList.toggle("on", modified);
+  $("#preset-custom-state").classList.toggle("on", !modified && Boolean(currentPreset().custom));
+}
+
+function openPresetSaveForm() {
+  const form = $("#preset-save-form");
+  form.classList.remove("hidden");
+  $("#preset-save-name").value = "";
+  $("#preset-save-name").focus();
+}
+
+function closePresetSaveForm() {
+  $("#preset-save-form").classList.add("hidden");
+}
+
+async function savePresetFromForm(ev) {
+  ev.preventDefault();
+  const name = $("#preset-save-name").value.trim();
+  if (!name) return;
+  const btn = $("#btn-preset-save-confirm");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, params: generationParams() }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+    setPresets(data.presets);
+    const saved = Object.values(state.presets).find((p) => p.custom && p.name === name.replace(/\s+/g, " "));
+    if (saved) applyPreset(saved.id, true, true);
+    scheduleParamsSave();
+    closePresetSaveForm();
+    loadSettingsHistory();
+  } catch (err) {
+    showToast(`Save failed: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function deleteActivePreset() {
+  const p = currentPreset();
+  if (!p.custom) return;
+  const res = await fetch(`/api/presets/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+  if (!res.ok) {
+    showToast("Delete failed", "err");
+    return;
+  }
+  const data = await res.json();
+  setPresets(data.presets);
+  if (state.harnessSettings.default_preset === p.id) state.harnessSettings.default_preset = "thinking";
+  updatePresetState();
+  scheduleParamsSave();
 }
 
 function applyPreset(presetId, updatePrompt = true, forcePrompt = false) {
@@ -3036,6 +3381,10 @@ function buildMessageNode(msg) {
         if (handoff) {
           handoffWrap.appendChild(createHandoffCard(handoff));
         }
+        const settingsRef = parseSettingsPayload(ev);
+        if (settingsRef) {
+          handoffWrap.appendChild(createSettingsCard({ id: settingsRef.change_id, status: settingsRef.status }, true));
+        }
       });
     }
     bubble.appendChild(toolWrap);
@@ -3250,6 +3599,7 @@ async function sendMessage() {
   if (!state.activeConvId) {
     await createNewConversation();
   }
+  cancelParamsSave();
 
   const attachments = [...state.attachments];
   state.attachments = [];
@@ -3409,6 +3759,11 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
           if (toolName.startsWith("sandbox_")) {
             fetchSandboxStatus({ silent: true });
           }
+        } else if (evName === "settings_change") {
+          handoffWrap.appendChild(createSettingsCard(payload));
+          if (payload.status === "applied" && payload.conversation_id) refreshChatParams(payload.conversation_id);
+          loadSettingsHistory();
+          scrollToBottom();
         } else if (evName === "metrics") {
           fillMetrics(metricsEl, payload);
         } else if (evName === "error") {
@@ -3463,6 +3818,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
 }
 
 async function requestAutoTitle(convId) {
+  if (!state.harnessSettings.auto_titles) return;
   let data;
   try {
     const res = await fetch(`/api/conversations/${convId}/auto-title`, { method: "POST" });
@@ -4474,9 +4830,24 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   $("#rng-temp").oninput = (ev) => ($("#val-temp").textContent = Number(ev.target.value).toFixed(2));
-  $("#tab-panel-controls").addEventListener("input", updatePresetState);
-  $("#tab-panel-controls").addEventListener("change", updatePresetState);
-  $("#btn-preset-reset").onclick = () => applyPreset(state.activePreset, true, true);
+  $("#tab-panel-controls").addEventListener("input", (ev) => {
+    updatePresetState();
+    if (!ev.target.closest("#preset-save-form")) scheduleParamsSave();
+  });
+  $("#tab-panel-controls").addEventListener("change", (ev) => {
+    updatePresetState();
+    if (!ev.target.closest("#preset-save-form")) scheduleParamsSave();
+  });
+  $("#btn-preset-reset").onclick = () => {
+    applyPreset(state.activePreset, true, true);
+    scheduleParamsSave();
+  };
+  $("#btn-preset-save").onclick = openPresetSaveForm;
+  $("#btn-preset-save-cancel").onclick = closePresetSaveForm;
+  $("#preset-save-form").onsubmit = savePresetFromForm;
+  $("#btn-preset-delete").onclick = deleteActivePreset;
+  $("#settings-history").addEventListener("toggle", loadSettingsHistory);
+  window.addEventListener("beforeunload", flushParamsSave);
 
   $("#chat-form").onsubmit = (ev) => {
     ev.preventDefault();

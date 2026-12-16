@@ -125,7 +125,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "max_tokens": 0,
         "enable_thinking": True,
         "max_tool_steps": MAX_TOOL_STEPS,
-        "default_tools": ["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help"],
+        "default_tools": ["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"],
         "system_prompt": (
             "You are a helpful AI assistant running locally inside WMP Harness. "
             "Be clear, accurate, and practical. When tools are enabled and genuinely helpful "
@@ -146,7 +146,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "max_tokens": 0,
         "enable_thinking": False,
         "max_tool_steps": MAX_TOOL_STEPS,
-        "default_tools": ["get_datetime", "harness_help"],
+        "default_tools": ["get_datetime", "harness_help", "harness_settings"],
         "system_prompt": (
             "You are a concise, helpful local AI assistant. "
             "Give direct, well-structured answers without unnecessary filler. "
@@ -165,7 +165,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "max_tokens": 0,
         "enable_thinking": True,
         "max_tool_steps": MAX_TOOL_STEPS,
-        "default_tools": ["run_python", "workspace_files", "web_search", "fetch_url", "get_datetime", "harness_help"],
+        "default_tools": ["run_python", "workspace_files", "web_search", "fetch_url", "get_datetime", "harness_help", "harness_settings"],
         "system_prompt": (
             "You are an expert software engineering assistant running locally with access to a Python "
             "execution sandbox and a persistent workspace directory (./data/workspace). "
@@ -186,7 +186,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "max_tokens": 0,
         "enable_thinking": True,
         "max_tool_steps": 25,
-        "default_tools": ["repo_sandbox", "run_python", "get_datetime", "harness_help"],
+        "default_tools": ["repo_sandbox", "run_python", "get_datetime", "harness_help", "harness_settings"],
         "system_prompt": (
             "You are an AI coding assistant operating in the kernel-isolated Proposal Sandbox.\n\n"
             "Security & Isolation Model:\n"

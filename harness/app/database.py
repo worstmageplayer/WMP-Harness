@@ -141,6 +141,10 @@ async def init_db() -> None:
             await db.execute(
                 "UPDATE conversations SET title_state = 'manual' WHERE lower(trim(title)) NOT IN ('new chat', '')"
             )
+        if "params_json" not in conv_cols:
+            await db.execute(
+                "ALTER TABLE conversations ADD COLUMN params_json TEXT NOT NULL DEFAULT ''"
+            )
         col_cursor = await db.execute("PRAGMA table_info(messages)")
         msg_cols = {row[1] for row in await col_cursor.fetchall()}
         if "continuation_json" not in msg_cols:
@@ -164,7 +168,156 @@ async def init_db() -> None:
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS setting_changes (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT,
+                status TEXT NOT NULL,
+                source TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                items_json TEXT NOT NULL DEFAULT '[]',
+                before_json TEXT NOT NULL DEFAULT '{}',
+                after_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
         await db.commit()
+
+
+def _valid_preset_id(preset: str | None) -> bool:
+    return bool(preset) and (preset in PRESETS or str(preset).startswith("custom-"))
+
+
+async def get_app_setting(key: str, default: Any = None) -> Any:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,))
+        row = await cursor.fetchone()
+    if not row:
+        return default
+    try:
+        return json.loads(row[0])
+    except json.JSONDecodeError:
+        return default
+
+
+async def set_app_setting(key: str, value: Any) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+            """,
+            (key, json.dumps(value), _now_iso()),
+        )
+        await db.commit()
+
+
+def _row_to_change(row: aiosqlite.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "status": row["status"],
+        "source": row["source"],
+        "reason": row["reason"],
+        "items": json.loads(row["items_json"] or "[]"),
+        "before": json.loads(row["before_json"] or "{}"),
+        "after": json.loads(row["after_json"] or "{}"),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+async def add_setting_change(
+    *,
+    conversation_id: str | None,
+    status: str,
+    source: str,
+    reason: str,
+    items: list[dict[str, Any]],
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> dict[str, Any]:
+    change_id = uuid.uuid4().hex[:12]
+    now = _now_iso()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO setting_changes
+            (id, conversation_id, status, source, reason, items_json, before_json, after_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                change_id,
+                conversation_id,
+                status,
+                source,
+                reason,
+                json.dumps(items),
+                json.dumps(before),
+                json.dumps(after),
+                now,
+                now,
+            ),
+        )
+        await db.commit()
+    return await get_setting_change(change_id)
+
+
+async def get_setting_change(change_id: str) -> dict[str, Any] | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM setting_changes WHERE id = ?", (change_id,))
+        row = await cursor.fetchone()
+    return _row_to_change(row) if row else None
+
+
+async def update_setting_change(change_id: str, **fields: Any) -> dict[str, Any] | None:
+    cols: list[str] = []
+    values: list[Any] = []
+    for key in ("status", "items", "before", "after"):
+        if key in fields:
+            cols.append(f"{key}_json = ?" if key != "status" else "status = ?")
+            values.append(fields[key] if key == "status" else json.dumps(fields[key]))
+    cols.append("updated_at = ?")
+    values.append(_now_iso())
+    values.append(change_id)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(f"UPDATE setting_changes SET {', '.join(cols)} WHERE id = ?", values)
+        await db.commit()
+    return await get_setting_change(change_id)
+
+
+async def list_setting_changes(conversation_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        if conversation_id:
+            cursor = await db.execute(
+                """
+                SELECT * FROM setting_changes
+                WHERE conversation_id = ? OR conversation_id IS NULL
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                (conversation_id, limit),
+            )
+        else:
+            cursor = await db.execute(
+                "SELECT * FROM setting_changes ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            )
+        rows = await cursor.fetchall()
+    return [_row_to_change(r) for r in rows]
 
 
 async def list_conversations() -> list[dict[str, Any]]:
@@ -199,7 +352,8 @@ async def create_conversation(
     conv_id = uuid.uuid4().hex[:12]
     title_state = "pending" if is_placeholder_title(title) else "manual"
     now = _now_iso()
-    preset_cfg = PRESETS.get(preset, PRESETS["thinking"])
+    preset_id = preset if _valid_preset_id(preset) else "thinking"
+    preset_cfg = PRESETS.get(preset_id, PRESETS["thinking"])
     prompt = preset_cfg["system_prompt"] if system_prompt is None else system_prompt
 
     async with aiosqlite.connect(DB_PATH) as db:
@@ -208,7 +362,7 @@ async def create_conversation(
             INSERT INTO conversations (id, title, title_state, preset, system_prompt, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (conv_id, title, title_state, preset_cfg["id"], prompt, now, now),
+            (conv_id, title, title_state, preset_id, prompt, now, now),
         )
         await db.commit()
 
@@ -216,7 +370,7 @@ async def create_conversation(
         "id": conv_id,
         "title": title,
         "title_state": title_state,
-        "preset": preset_cfg["id"],
+        "preset": preset_id,
         "system_prompt": prompt,
         "created_at": now,
         "updated_at": now,
@@ -392,6 +546,10 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
         if not row:
             return None
         conv = dict(row)
+        try:
+            conv["params"] = json.loads(conv.pop("params_json", "") or "null")
+        except json.JSONDecodeError:
+            conv["params"] = None
 
         msg_cursor = await db.execute(
             """
@@ -444,6 +602,8 @@ async def update_conversation(
     title_state: str | None = None,
     preset: str | None = None,
     system_prompt: str | None = None,
+    params: dict[str, Any] | None = None,
+    touch: bool = True,
 ) -> dict[str, Any] | None:
     fields: list[str] = []
     values: list[Any] = []
@@ -453,17 +613,21 @@ async def update_conversation(
     if title_state is not None:
         fields.append("title_state = ?")
         values.append(title_state)
-    if preset is not None and preset in PRESETS:
+    if preset is not None and _valid_preset_id(preset):
         fields.append("preset = ?")
         values.append(preset)
     if system_prompt is not None:
         fields.append("system_prompt = ?")
         values.append(system_prompt)
+    if params is not None:
+        fields.append("params_json = ?")
+        values.append(json.dumps(params))
     if not fields:
         return await get_conversation(conv_id)
 
-    fields.append("updated_at = ?")
-    values.append(_now_iso())
+    if touch:
+        fields.append("updated_at = ?")
+        values.append(_now_iso())
     values.append(conv_id)
 
     async with aiosqlite.connect(DB_PATH) as db:

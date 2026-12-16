@@ -83,6 +83,7 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
   - `workspace_files` — lists, reads, and writes files inside `./data/workspace`
   - `get_datetime` — current date/time awareness
   - `harness_help` — `harness_help` reads the built-in guide (`harness/app/docs/harness-guide.md`) and `harness_status` reads live settings, so the model can answer questions about the harness itself
+  - `harness_settings` — `get_settings`, `change_settings` and `save_preset` let you change chat and harness settings in plain words; harness-wide changes wait for Apply on a card, and every change can be undone
   - `repo_sandbox` — `sandbox_list_repos`, `sandbox_setup`, `sandbox_list_files`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_shell`, `sandbox_handoff`
 - **Studio UI:** Collapsible live **Thinking Process** stream, expandable **Tool Call / Result** cards, **tok/s & TTFT** telemetry, SQLite chat history (`./data/harness.db`), Markdown export, and file upload/download for `./data/workspace`.
 

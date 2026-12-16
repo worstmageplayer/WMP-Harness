@@ -638,3 +638,32 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
   .notice > button, .notice > a { margin-left: 26px; }
   .notice > span:not(.notice-mark) ~ :is(button, a) ~ :is(button, a) { margin-left: 0; }
 }
+
+.preset-slot { display: grid; justify-items: end; }
+.preset-slot > .preset-state { grid-area: 1 / 1; }
+#preset-custom-state { visibility: hidden; }
+#preset-custom-state.on { visibility: visible; }
+#preset-save-form { margin-top: var(--s2); gap: var(--s2); }
+
+.settings-card { background: var(--raised); box-shadow: var(--shadow); border-radius: var(--r); padding: var(--s3); margin-top: var(--s3); display: grid; gap: var(--s2); }
+.sc-items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
+.sc-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s3); align-items: baseline; font-size: 14px; }
+.sc-label { color: var(--text-2); }
+.sc-diff { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.sc-old { color: var(--text-3); text-decoration: line-through; text-decoration-color: var(--line-2); }
+.sc-arrow { color: var(--text-3); padding: 0 var(--s1); }
+.sc-new { color: var(--text); }
+.sc-note { display: flex; gap: var(--s2); color: var(--warn); font-size: 13px; margin: 0; }
+.sc-foot { display: flex; align-items: center; gap: var(--s2); min-height: var(--h-control); }
+.sc-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 13px; }
+.sc-status.error { color: var(--bad); }
+
+.settings-history-list { display: grid; gap: var(--s1); }
+.sh-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: center; min-height: 28px; font-size: 13px; }
+.sh-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-meta { color: var(--text-3); }
+.btn-link.danger-hover:hover { color: var(--bad); }
+.seg-full .preset-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#settings-form > .cols:has(#set-default-preset) { align-items: end; }
+#settings-form > .cols:has(#set-default-preset) > .switch-row { height: var(--h-control); }
+.preset-state { white-space: nowrap; }

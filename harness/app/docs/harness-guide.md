@@ -27,11 +27,11 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 
 ## Presets
 Presets are in the Parameters tab. Picking one sets thinking, sampling, tools and the system prompt.
-- Deep Thinking: thinking on, temperature 1.0, top-p 0.95. Tools: date/time, web search, fetch webpage, Python, workspace files, harness help.
-- Fast Chat: thinking off, temperature 0.7, top-p 0.8, presence penalty 1.2. Tools: date/time, harness help.
-- Coding Agent: thinking on, temperature 0.6. Tools: Python, workspace files, web search, fetch webpage, date/time, harness help.
-- Repo Sandbox: thinking on, temperature 0.4, 25 tool steps. Tools: repo sandbox, Python, date/time, harness help. Its system prompt describes the sandbox workflow.
-Any change shows "Modified" next to the preset with a Reset link that restores the preset.
+- Deep Thinking: thinking on, temperature 1.0, top-p 0.95. Tools: date/time, web search, fetch webpage, Python, workspace files, harness help, change settings.
+- Fast Chat: thinking off, temperature 0.7, top-p 0.8, presence penalty 1.2. Tools: date/time, harness help, change settings.
+- Coding Agent: thinking on, temperature 0.6. Tools: Python, workspace files, web search, fetch webpage, date/time, harness help, change settings.
+- Repo Sandbox: thinking on, temperature 0.4, 25 tool steps. Tools: repo sandbox, Python, date/time, harness help, change settings. Its system prompt describes the sandbox workflow.
+Any change shows "Modified" next to the preset with Reset (restore the preset) and Save as preset (save the current values as your own preset, which then appears after the built-in ones; a custom preset has Delete preset). Each chat remembers its own settings.
 Parameters:
 - Thinking: lets the model reason before answering. Slower, better for hard problems.
 - Temperature: randomness. Lower is more focused and repeatable.
@@ -48,11 +48,12 @@ Tools are toggled per chat in Parameters > Tools. The model only sees tools that
 - Workspace files (`workspace_list`, `workspace_read`, `workspace_write`): files in `./data/workspace`.
 - Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones (see the sandbox topic).
 - Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state: an overview (server, model, this chat's settings), system specs (CPU, RAM, GPU, disk), the model library (downloaded models, quants, sizes, max context estimate) and sandbox state (folders, repos, workbench branches, pending changes).
+- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Chat settings change at once and show a card with the old and new values and Undo. Harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders), the system prompt, saving a preset, and any change after a web or file tool ran in the same reply wait for Apply on the card. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
 Tool results are used only within the reply that called them. They are not sent again on later turns, so they don't fill up the context.
 If web tools are on while host folders are readable in the sandbox, a warning appears above the composer with a "Turn off web tools" button, because a web page could trick the model into leaking file contents.
 
 ## Context
-The context window is how many tokens the model can see at once: the system prompt, tool descriptions, the conversation and attachments. It is set by Context size in Server settings (default 32768).
+The context window is how many tokens the model can see at once: the system prompt, tool descriptions, the conversation and attachments. It is set by Context size in Settings (default 32768).
 - The context meter under the composer shows used / total. Click it, or Compact, to see the breakdown.
 - When a chat gets long, Compact replaces older turns with a summary so there is room again.
 Compact has two steps:
@@ -63,14 +64,15 @@ Compaction never deletes messages. They stay visible in the chat, the summary is
 ## Model
 The Model tab controls `llama-server` and shows its state.
 - Start/stop and Restart buttons control the container. The status line explains what is happening, including download progress.
-- Logs opens a live log of the server, useful on first run while the model downloads and loads. Settings opens Server settings.
+- Logs opens a live log of the server, useful on first run while the model downloads and loads. Settings opens Settings.
 - The list shows the model name, quant, context size, idle stop and API address. RAM and VRAM bars show memory use.
 - Model and Quant dropdowns list GGUF models already downloaded in `./models`. Pick one and press Switch: it updates `.env` and restarts the server with that model.
 - A quant is a compression level for model weights. Lower (Q2, IQ2) uses less memory but is less accurate; higher (Q4, Q5, Q8) is more accurate and uses more memory. UD-Q3_K_XL is the default.
 - Other apps (IDEs, CLIs) can use the model at `http://127.0.0.1:8080/v1` like any OpenAI-compatible API.
 
 ## Settings
-Server settings opens from the gear in the Model tab. It edits `.env`.
+Settings opens from the gear in the Model tab. Most fields edit `.env`.
+- Preset for new chats and Auto chat titles (name new chats from the first reply).
 - Downloaded models: quick pick from the local cache.
 - Hugging Face repo (owner/name-GGUF), Display name, and Quant. A new repo is downloaded on next start.
 - Context size: tokens the model can see. More context uses more VRAM and RAM. "Max that fits" estimates the largest size that fits from free VRAM, RAM and the quant size, and the chips offer common sizes.
@@ -132,7 +134,7 @@ Model-specific flags go in Extra llama-server args. The default Qwen setup uses 
 ## Qwen
 Reference for the default model, Qwen4-35B-A3B (from the Qwen and Unsloth model cards).
 - Mixture of experts: 35B parameters in total but only about 3B active per token (8 of 256 experts plus 1 shared), so it runs much faster than a dense 35B model. It mixes linear attention (Gated DeltaNet) with sparse attention, which keeps long context cheap. 40 layers. It also has a vision encoder and a built-in MTP head for speculative decoding.
-- Native context is 1,048,576 tokens. In practice the limit is VRAM and RAM; use "Max that fits" in Server settings.
+- Native context is 1,048,576 tokens. In practice the limit is VRAM and RAM; use "Max that fits" in Settings.
 - Official sampling, thinking on: temperature 1.0, top-p 0.95, top-k 20, min-p 0, presence penalty 0.
 - Official sampling, thinking off: temperature 0.7, top-p 0.8, top-k 20, min-p 0, presence penalty 1.5.
 - The harness presets follow these closely: Deep Thinking matches thinking-on, Fast Chat matches thinking-off but with presence penalty 1.2, and all presets use min-p 0.01 instead of 0. Coding Agent (0.6) and Repo Sandbox (0.4) use lower temperatures for steadier code.

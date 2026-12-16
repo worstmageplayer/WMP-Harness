@@ -14,9 +14,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import database as db
-from . import sandbox
+from . import harness_settings, sandbox
 from .chat_titles import first_exchange, generate_title
-from .config import MAX_TOOL_STEPS, PID_FILE, PRESETS, get_runtime_config
+from .config import MAX_TOOL_STEPS, PID_FILE, get_runtime_config
 from .context_compactor import (
     analyze_conversation_threads,
     assemble_summary_markdown,
@@ -153,6 +153,30 @@ class GenerationParams(BaseModel):
 class ChatRequest(GenerationParams):
     message: str
     attachments: list[AttachmentItem] = Field(default_factory=list)
+
+
+class ChatParamsReq(BaseModel):
+    preset: str
+    system_prompt: str
+    enabled_tools: list[str] = Field(default_factory=list)
+    temperature: float
+    top_p: float
+    top_k: int
+    min_p: float
+    presence_penalty: float
+    max_tokens: int = 0
+    enable_thinking: bool
+    max_tool_steps: int = Field(ge=1, le=50)
+
+
+class HarnessSettingsReq(BaseModel):
+    changes: dict[str, Any]
+
+
+class SavePresetReq(BaseModel):
+    name: str
+    conversation_id: str | None = None
+    params: ChatParamsReq | None = None
 
 
 class UpdateSettingsReq(BaseModel):
@@ -315,7 +339,8 @@ async def api_status():
             "ram_used_gb": round(mem.used / (1024**3), 1),
             "ram_percent": mem.percent,
         },
-        "presets": list(PRESETS.values()),
+        "presets": list((await harness_settings.all_presets()).values()),
+        "harness_settings": await harness_settings.harness_snapshot(),
         "tool_groups": TOOL_GROUPS,
         "workspace_count": len(list_workspace_files()),
         "models": models,
@@ -501,10 +526,11 @@ async def api_list_conversations():
 
 @app.post("/api/conversations")
 async def api_create_conversation(req: CreateConversationReq):
+    preset = await harness_settings.get_preset(req.preset)
     return await db.create_conversation(
         title=req.title,
-        preset=req.preset,
-        system_prompt=req.system_prompt,
+        preset=preset["id"],
+        system_prompt=req.system_prompt if req.system_prompt is not None else preset["system_prompt"],
     )
 
 
@@ -533,12 +559,94 @@ async def api_update_conversation(conv_id: str, req: UpdateConversationReq):
 _titles_in_flight: set[str] = set()
 
 
+@app.put("/api/conversations/{conv_id}/params")
+async def api_save_chat_params(conv_id: str, req: ChatParamsReq):
+    if not await db.get_conversation(conv_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    await harness_settings.save_chat_snapshot(conv_id, req.model_dump())
+    return {"ok": True}
+
+
+def _change_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/api/settings/changes")
+async def api_list_setting_changes(conversation_id: str | None = None, limit: int = Query(default=30, ge=1, le=200)):
+    changes = await db.list_setting_changes(conversation_id, limit)
+    return {"changes": [harness_settings.card_for_ui(c) for c in changes]}
+
+
+async def _change_response(change: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"change": harness_settings.card_for_ui(change)}
+    if change.get("conversation_id"):
+        conv = await db.get_conversation(change["conversation_id"])
+        if conv:
+            out["chat"] = await harness_settings.chat_snapshot(conv)
+    out["harness_settings"] = await harness_settings.harness_snapshot()
+    out["presets"] = list((await harness_settings.all_presets()).values())
+    return out
+
+
+@app.get("/api/settings/changes/{change_id}")
+async def api_get_setting_change(change_id: str):
+    change = await db.get_setting_change(change_id)
+    if not change:
+        raise HTTPException(status_code=404, detail="Change not found")
+    return {"change": harness_settings.card_for_ui(change)}
+
+
+@app.post("/api/settings/changes/{change_id}/{action}")
+async def api_setting_change_action(change_id: str, action: str):
+    handlers = {"apply": harness_settings.apply, "dismiss": harness_settings.dismiss, "undo": harness_settings.undo}
+    if action not in handlers:
+        raise HTTPException(status_code=404, detail="Unknown action")
+    try:
+        change = await handlers[action](change_id)
+    except harness_settings.SettingError as exc:
+        raise _change_error(exc)
+    return await _change_response(change)
+
+
+@app.post("/api/settings/harness")
+async def api_change_harness_settings(req: HarnessSettingsReq):
+    result = await harness_settings.propose(None, req.changes, source="user")
+    if result["errors"]:
+        raise HTTPException(status_code=400, detail="; ".join(result["errors"]))
+    if not result["change"]:
+        return {"change": None, "harness_settings": await harness_settings.harness_snapshot()}
+    return await _change_response(result["change"])
+
+
+@app.post("/api/presets")
+async def api_save_preset(req: SavePresetReq):
+    try:
+        result = await harness_settings.save_preset(
+            req.conversation_id,
+            req.name,
+            source="user",
+            snapshot=req.params.model_dump() if req.params else None,
+        )
+    except harness_settings.SettingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return await _change_response(result["change"])
+
+
+@app.delete("/api/presets/{preset_id}")
+async def api_delete_preset(preset_id: str):
+    if not await harness_settings.delete_preset(preset_id):
+        raise HTTPException(status_code=404, detail="Custom preset not found")
+    return {"presets": list((await harness_settings.all_presets()).values())}
+
+
 @app.post("/api/conversations/{conv_id}/auto-title")
 async def api_auto_title(conv_id: str):
     conv = await db.get_conversation(conv_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     result = {"title": conv["title"], "title_state": conv.get("title_state"), "generated": False}
+    if not await db.get_app_setting("auto_titles", True):
+        return result
     if conv.get("title_state") != "pending" or conv_id in _titles_in_flight or _active_chats > 0:
         return result
     exchange = first_exchange(conv.get("messages") or [])
@@ -1012,7 +1120,11 @@ def _tool_context(
     extra_messages: int = 0,
 ) -> dict[str, Any]:
     return {
+        "conv_id": conv["id"],
+        "untrusted_input": bool(conv.get("_untrusted_input")),
+        "events": [],
         "preset": req.preset,
+        "preset_name": conv.get("_preset_name"),
         "gen": gen,
         "step_limit": step_limit,
         "enabled_tools": list(req.enabled_tools),
@@ -1043,6 +1155,8 @@ async def _run_agent_turn(
     recorded_tool_events: list[dict[str, Any]] = list(continuation.get("tool_events") or [])
     partial: dict[str, Any] | None = continuation.get("partial")
     start_step = int(continuation.get("step") or 0)
+    if tool_context is not None and continuation.get("untrusted_input"):
+        tool_context["untrusted_input"] = True
     enable_thinking = gen["enable_thinking"]
     last_metrics: dict[str, Any] = {}
     next_continuation: dict[str, Any] | None = None
@@ -1099,6 +1213,7 @@ async def _run_agent_turn(
                     "tool_events": recorded_tool_events,
                     "partial": {"thinking": raw_thinking, "content": raw_content},
                     "step": step,
+                    "untrusted_input": bool(tool_context and tool_context.get("untrusted_input")),
                 }
                 if raw_thinking.strip():
                     thinking_parts = thinking_parts + [raw_thinking.strip()]
@@ -1147,6 +1262,11 @@ async def _run_agent_turn(
                 )
 
                 result_text = await execute_tool(tool_name, parsed_args, tool_context)
+                if tool_context is not None:
+                    if tool_name in harness_settings.UNTRUSTED_TOOLS:
+                        tool_context["untrusted_input"] = True
+                    for ev_name, ev_data in tool_context.pop("events", []):
+                        yield _sse(ev_name, ev_data)
 
                 event_record = {
                     "id": tc["id"],
@@ -1224,9 +1344,20 @@ async def api_chat(conv_id: str, req: ChatRequest):
     if not req.message.strip() and not req.attachments:
         raise HTTPException(status_code=400, detail="Message or attachment is required")
 
-    preset = PRESETS.get(req.preset, PRESETS["thinking"])
+    preset = await harness_settings.get_preset(req.preset)
     system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
     gen = _resolve_generation(req, preset)
+    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
+    await harness_settings.save_chat_snapshot(
+        conv_id,
+        {
+            **{k: gen[k] for k in gen},
+            "max_tool_steps": step_limit,
+            "preset": preset["id"],
+            "enabled_tools": list(req.enabled_tools),
+            "system_prompt": system_prompt,
+        },
+    )
 
     if conv.get("title_state") == "pending" and not conv.get("messages"):
         seed = req.message.strip() or (req.attachments[0].name if req.attachments else "")
@@ -1236,12 +1367,13 @@ async def api_chat(conv_id: str, req: ChatRequest):
     else:
         await db.update_conversation(conv_id, preset=req.preset, system_prompt=system_prompt)
 
+    conv["_untrusted_input"] = bool(req.attachments)
+    conv["_preset_name"] = harness_settings.preset_label(preset)
     att_dicts = [a.model_dump(exclude_none=True) for a in req.attachments]
     await db.add_message(conv_id, "user", req.message, attachments=att_dicts)
 
     llm_messages = _build_llm_messages(conv, system_prompt, req.message, req.attachments)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
 
     return StreamingResponse(
         _run_agent_turn(
@@ -1269,10 +1401,11 @@ async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
     if not continuation:
         raise HTTPException(status_code=409, detail="This message finished normally; nothing to continue")
 
-    preset = PRESETS.get(req.preset, PRESETS["thinking"])
+    preset = await harness_settings.get_preset(req.preset)
     system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
     gen = _resolve_generation(req, preset)
 
+    conv["_preset_name"] = harness_settings.preset_label(preset)
     llm_messages = _build_history_messages(conv, system_prompt, stop_at_message_id=message_id)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
     step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
