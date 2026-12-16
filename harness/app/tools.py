@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 
 from . import sandbox
 from .config import WORKSPACE_DIR
+from .file_extract import extract_text_from_bytes
 
 TOOL_GROUPS: list[dict[str, str]] = [
     {
@@ -319,7 +320,7 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
             "type": "function",
             "function": {
                 "name": "workspace_read",
-                "description": "Read a text file from the shared workspace directory.",
+                "description": "Read a text, PDF, DOCX, or ODT file from the shared workspace directory.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -517,9 +518,17 @@ async def _tool_workspace_read(path: str) -> str:
     target = safe_workspace_path(path)
     if not target.exists() or not target.is_file():
         return f"Error: File '{path}' does not exist in workspace."
+    if target.suffix.lower() in (".pdf", ".docx", ".odt"):
+        extracted = await asyncio.to_thread(
+            extract_text_from_bytes,
+            target.name,
+            target.read_bytes(),
+            max_chars=32000,
+        )
+        return extracted["content"]
     text = target.read_text(encoding="utf-8", errors="replace")
-    if len(text) > 16000:
-        text = text[:16000] + "\n\n[...truncated to 16,000 characters...]"
+    if len(text) > 32000:
+        text = text[:32000] + "\n\n[...truncated to 32,000 characters...]"
     return text
 
 

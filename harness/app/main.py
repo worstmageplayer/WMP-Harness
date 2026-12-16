@@ -41,6 +41,7 @@ from .docker_control import (
     write_env_settings,
 )
 from .llm_client import get_llama_status, stream_chat_completion, tokenize_texts
+from .file_extract import MAX_UPLOAD_BYTES, extract_text_from_bytes, format_attachment_block
 from .system_monitor import (
     ProtectedProcessError,
     get_gpu_telemetry,
@@ -129,6 +130,10 @@ class UpdateConversationReq(BaseModel):
 class AttachmentItem(BaseModel):
     name: str
     content: str
+    kind: str | None = None
+    size: int | None = None
+    pages: int | None = None
+    truncated: bool = False
 
 
 class GenerationParams(BaseModel):
@@ -860,13 +865,32 @@ async def api_workspace_files():
     return {"files": list_workspace_files()}
 
 
+@app.post("/api/attachments/extract")
+async def api_extract_attachment(file: UploadFile = File(...)):
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+        raise HTTPException(status_code=413, detail=f"File exceeds {limit_mb} MB upload limit")
+    try:
+        return await asyncio.to_thread(
+            extract_text_from_bytes,
+            file.filename or "file.txt",
+            data,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/api/workspace/upload")
 async def api_workspace_upload(file: UploadFile = File(...)):
     name = Path(file.filename or "uploaded.txt").name
     target = safe_workspace_path(name)
-    data = await file.read()
-    if len(data) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File exceeds 5 MB upload limit")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+        raise HTTPException(status_code=413, detail=f"File exceeds {limit_mb} MB upload limit")
     target.write_bytes(data)
     return {"path": name, "size": len(data)}
 
@@ -899,7 +923,7 @@ async def api_workspace_delete(file_path: str):
 # ---------------------------------------------------------------------------
 def _attachment_blocks(attachments: list[dict[str, Any]]) -> str:
     return "\n\n".join(
-        f"[Attached file: {a['name']}]\n```\n{a['content'][:12000]}\n```" for a in attachments
+        format_attachment_block(a["name"], a["content"]) for a in attachments
     )
 
 
@@ -935,7 +959,8 @@ def _build_history_messages(
             continue
         content = m.get("content", "")
         if role == "user" and m.get("attachments"):
-            content = _attachment_blocks(m["attachments"]) + "\n\n" + content
+            att_text = _attachment_blocks(m["attachments"])
+            content = f"{att_text}\n\n{content}" if content else att_text
         llm_msgs.append({"role": role, "content": content})
     return llm_msgs
 
@@ -949,11 +974,8 @@ def _build_llm_messages(
     llm_msgs = _build_history_messages(conv, system_prompt)
     final_user = user_text
     if attachments:
-        final_user = (
-            _attachment_blocks([{"name": a.name, "content": a.content} for a in attachments])
-            + "\n\n"
-            + user_text
-        )
+        att_text = _attachment_blocks([{"name": a.name, "content": a.content} for a in attachments])
+        final_user = f"{att_text}\n\n{user_text}" if user_text else att_text
     llm_msgs.append({"role": "user", "content": final_user})
     return llm_msgs
 
@@ -1180,18 +1202,22 @@ async def api_chat(conv_id: str, req: ChatRequest):
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
+    if not req.message.strip() and not req.attachments:
+        raise HTTPException(status_code=400, detail="Message or attachment is required")
+
     preset = PRESETS.get(req.preset, PRESETS["thinking"])
     system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
     gen = _resolve_generation(req, preset)
 
     if conv.get("title_state") == "pending" and not conv.get("messages"):
-        auto_title = " ".join(req.message.strip().split())[:52]
+        seed = req.message.strip() or (req.attachments[0].name if req.attachments else "")
+        auto_title = " ".join(seed.split())[:52]
         if auto_title:
             await db.update_conversation(conv_id, title=auto_title, preset=req.preset, system_prompt=system_prompt)
     else:
         await db.update_conversation(conv_id, preset=req.preset, system_prompt=system_prompt)
 
-    att_dicts = [{"name": a.name, "content": a.content} for a in req.attachments]
+    att_dicts = [a.model_dump(exclude_none=True) for a in req.attachments]
     await db.add_message(conv_id, "user", req.message, attachments=att_dicts)
 
     llm_messages = _build_llm_messages(conv, system_prompt, req.message, req.attachments)

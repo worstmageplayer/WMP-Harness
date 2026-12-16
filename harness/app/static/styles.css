@@ -175,7 +175,11 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
   height: 22px; padding: 0 var(--s2); border: 0; border-radius: 4px;
   font-size: 12px; color: var(--text-2); background: var(--tint); white-space: nowrap;
 }
-.badge svg, .risk-badge svg, .kernel-badge svg, .chip svg { width: 12px; height: 12px; }
+.badge svg, .risk-badge svg, .kernel-badge svg, .chip svg { width: 12px; height: 12px; flex: none; }
+.chip-meta { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.chip button { display: inline-grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--text-3); cursor: pointer; }
+.chip button:hover { color: var(--text); background: var(--tint-2); }
+.chip button:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 .risk-badge.warn, .risk-badge.dirty { color: var(--warn); background: var(--warn-bg); }
 
 .notice { display: flex; align-items: center; gap: var(--s2); min-height: 32px; padding: var(--s1) var(--s3); border-radius: var(--r); background: var(--tint); color: var(--text); font-size: 13px; }
@@ -283,7 +287,10 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .notice-slot { min-height: 32px; margin-bottom: var(--s2); display: flex; flex-direction: column; gap: var(--s1); justify-content: flex-end; }
 .attachments-bar { display: flex; flex-wrap: wrap; gap: var(--s1); margin-bottom: var(--s2); }
 .composer { display: flex; align-items: flex-end; gap: var(--s2); padding: var(--s1); border-radius: calc(var(--r) + 4px); background: var(--sunken); box-shadow: var(--inset); }
-.composer:focus-within { outline: 2px solid var(--focus); outline-offset: 0; }
+.composer:focus-within, .composer.drag-over { outline: 2px solid var(--focus); outline-offset: 0; }
+.composer.drag-over { background: var(--tint); }
+#attach-file-label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+#attach-file-label.is-busy { opacity: 0.5; pointer-events: none; }
 .composer textarea { border: 0; box-shadow: none; background: transparent; resize: none; min-height: var(--h-control); max-height: 280px; padding: var(--s2) var(--s1); font-size: 15px; }
 .composer textarea:focus-visible { outline: none; }
 .send-slot { width: 88px; flex: none; display: grid; }

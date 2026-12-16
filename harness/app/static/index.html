@@ -66,11 +66,16 @@
             <button type="button" id="btn-exfil-disable-web" class="btn-link">Turn off web tools</button>
             <button type="button" id="btn-exfil-open-sandbox" class="btn-link">Sandbox</button>
           </div>
+          <div class="notice hidden" id="attachment-notice" role="status" aria-live="polite">
+            <span class="notice-mark" aria-hidden="true">!</span>
+            <span id="attachment-notice-text"></span>
+            <button type="button" id="btn-dismiss-attachment-notice" class="btn-link">Dismiss</button>
+          </div>
         </div>
         <div class="attachments-bar hidden" id="attachments-bar"></div>
         <form class="composer" id="chat-form">
-          <label class="btn-icon" title="Attach a text file" aria-label="Attach file">
-            <input type="file" id="attach-file-input" hidden accept=".txt,.md,.py,.js,.ts,.json,.yaml,.yml,.toml,.csv,.html,.css,.sh,.log,.sql,.rs,.go,.c,.cpp,.h" />
+          <label class="btn-icon" id="attach-file-label" title="Attach files (PDF, DOCX, text, code)" aria-label="Attach files">
+            <input type="file" id="attach-file-input" hidden multiple accept=".pdf,.docx,.odt,.txt,.md,.py,.js,.ts,.tsx,.jsx,.json,.yaml,.yml,.toml,.csv,.tsv,.xml,.html,.htm,.css,.sh,.log,.sql,.rs,.go,.c,.cpp,.h,.hpp,.java,.kt,.swift,.rb,.php,.r,.tex,.ini,.cfg,.conf,.rtf" />
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </label>
           <textarea id="prompt-input" rows="1" placeholder="Message"></textarea>
@@ -117,6 +122,7 @@
             <span class="muted download-progress-meta" id="download-progress-meta"></span>
           </div>
           <dl class="kv">
+            <dt>Model</dt><dd id="status-model-name">—</dd>
             <dt>Quant</dt><dd id="model-badge-sub">—</dd>
             <dt>Context</dt><dd id="status-ctx">—</dd>
             <dt>Idle stop</dt><dd id="status-idle">—</dd>

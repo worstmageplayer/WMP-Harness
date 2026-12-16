@@ -7,3 +7,4 @@ python-multipart>=0.0.12
 beautifulsoup4>=4.12.3
 psutil>=6.1.0
 ddgs
+pypdf>=5.0.0

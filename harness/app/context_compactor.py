@@ -54,8 +54,11 @@ def _make_preview(text: str, limit: int = 180) -> str:
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
 
 
+from .file_extract import format_attachment_block
+
+
 def _format_attachment_block(name: str, content: str) -> str:
-    return f"[Attached file: {name}]\n```\n{(content or '')[:12000]}\n```"
+    return format_attachment_block(name, content)
 
 
 def format_compacted_memory_system_text(summary_markdown: str) -> str:

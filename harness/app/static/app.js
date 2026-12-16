@@ -798,6 +798,7 @@ async function fetchStatus() {
     $("#status-label").textContent = labelMap[llama.state] || "Unknown";
     $("#status-detail").textContent = llama.detail || docker.status_text || "";
     $("#model-badge-sub").textContent = cfg.model_quant || "GGUF";
+    $("#status-model-name").textContent = llama.model || cfg.model_alias || "—";
     const promptInp = $("#prompt-input");
     if (promptInp) {
       promptInp.placeholder = `Message ${getActiveModelLabel()}`;
@@ -2959,14 +2960,17 @@ function buildMessageNode(msg) {
       msg.attachments.forEach((a) => {
         const c = document.createElement("span");
         c.className = "chip";
-        c.innerHTML = `${iconSvg("paperclip")}<span>${escapeHtml(a.name)}</span>`;
+        const meta = formatAttachmentMeta(a);
+        c.innerHTML = `${iconSvg("paperclip")}<span>${escapeHtml(a.name)}</span>${meta ? `<span class="chip-meta">${escapeHtml(meta)}</span>` : ""}`;
         chips.appendChild(c);
       });
       bubble.appendChild(chips);
     }
-    const txt = document.createElement("div");
-    txt.textContent = msg.content;
-    bubble.appendChild(txt);
+    if (msg.content) {
+      const txt = document.createElement("div");
+      txt.textContent = msg.content;
+      bubble.appendChild(txt);
+    }
   } else {
     const statusLine = document.createElement("div");
     statusLine.className = `msg-status-line ${msg.truncated ? "" : "hidden"}`;
@@ -3191,11 +3195,11 @@ function initScrollFollow() {
 // Chat Streaming
 // ---------------------------------------------------------------------------
 async function sendMessage() {
-  if (state.streaming) return;
+  if (state.streaming || state.attachingFiles) return;
   state.stickToBottom = true;
   const input = $("#prompt-input");
   const text = input.value.trim();
-  if (!text) return;
+  if (!text && !state.attachments.length) return;
 
   const truncatedEl = lastTruncatedAssistant();
   if (truncatedEl && CONTINUE_WORDS.test(text) && !state.attachments.length) {
@@ -3446,6 +3450,87 @@ function setStreaming(active) {
   $("#btn-stop").classList.toggle("hidden", !active);
 }
 
+function formatAttachmentMeta(a) {
+  const parts = [];
+  if (Number.isFinite(a.pages) && a.pages > 0) {
+    parts.push(`${a.pages}p`);
+  }
+  if (a.truncated) {
+    parts.push("truncated");
+  }
+  return parts.join(" · ");
+}
+
+function showAttachmentNotice(message, { error = false, dismissible = true } = {}) {
+  const box = $("#attachment-notice");
+  const txt = $("#attachment-notice-text");
+  const btn = $("#btn-dismiss-attachment-notice");
+  if (!box || !txt) return;
+  if (!message) {
+    box.classList.add("hidden");
+    box.classList.remove("error");
+    txt.textContent = "";
+    return;
+  }
+  txt.textContent = message;
+  box.classList.toggle("error", error);
+  box.classList.remove("hidden");
+  if (btn) btn.classList.toggle("hidden", !dismissible);
+}
+
+async function attachFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  const label = $("#attach-file-label");
+  const input = $("#attach-file-input");
+  state.attachingFiles = true;
+  if (label) label.classList.add("is-busy");
+  if (input) input.disabled = true;
+
+  const errors = [];
+  try {
+    for (const file of files) {
+      showAttachmentNotice(`Reading ${file.name}…`, { error: false, dismissible: false });
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await fetch("/api/attachments/extract", { method: "POST", body: fd });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!res.ok) {
+          errors.push((data && data.detail) || `Could not attach ${file.name}`);
+          continue;
+        }
+        state.attachments.push({
+          name: data.name || file.name,
+          content: data.content || "",
+          kind: data.kind || "text",
+          size: data.size ?? file.size,
+          pages: data.pages ?? null,
+          truncated: Boolean(data.truncated),
+        });
+      } catch (err) {
+        errors.push(`Could not attach ${file.name}: ${err.message || err}`);
+      }
+    }
+  } finally {
+    state.attachingFiles = false;
+    if (label) label.classList.remove("is-busy");
+    if (input) input.disabled = false;
+    renderAttachmentsBar();
+    scheduleContextUsageRefresh(60);
+    if (errors.length) {
+      showAttachmentNotice(errors.join(" · "), { error: true, dismissible: true });
+    } else {
+      showAttachmentNotice("");
+    }
+  }
+}
+
 function renderAttachmentsBar() {
   const bar = $("#attachments-bar");
   bar.innerHTML = "";
@@ -3457,7 +3542,8 @@ function renderAttachmentsBar() {
   state.attachments.forEach((a, idx) => {
     const chip = document.createElement("span");
     chip.className = "chip";
-    chip.innerHTML = `${iconSvg("paperclip")}<span>${escapeHtml(a.name)}</span><button type="button" aria-label="Remove attachment">${iconSvg("x")}</button>`;
+    const meta = formatAttachmentMeta(a);
+    chip.innerHTML = `${iconSvg("paperclip")}<span>${escapeHtml(a.name)}</span>${meta ? `<span class="chip-meta">${escapeHtml(meta)}</span>` : ""}<button type="button" aria-label="Remove attachment">${iconSvg("x")}</button>`;
     chip.querySelector("button").onclick = () => {
       state.attachments.splice(idx, 1);
       renderAttachmentsBar();
@@ -4378,15 +4464,52 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#system-prompt-input").addEventListener("input", () => scheduleContextUsageRefresh(280));
   $("#system-prompt-input").addEventListener("change", () => scheduleContextUsageRefresh(100));
 
+  $("#btn-dismiss-attachment-notice").onclick = () => showAttachmentNotice("");
+
   $("#attach-file-input").onchange = async (ev) => {
-    const file = ev.target.files[0];
-    if (!file) return;
-    const content = await file.text();
-    state.attachments.push({ name: file.name, content });
-    renderAttachmentsBar();
-    scheduleContextUsageRefresh(60);
+    const files = Array.from(ev.target.files || []);
     ev.target.value = "";
+    if (!files.length) return;
+    await attachFiles(files);
   };
+
+  const chatView = $("#chat-view");
+  const composerEl = $("#chat-form");
+  let dragDepth = 0;
+  const hasFiles = (ev) =>
+    ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files");
+
+  chatView.addEventListener("dragenter", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth += 1;
+    composerEl.classList.add("drag-over");
+  });
+  chatView.addEventListener("dragover", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "copy";
+  });
+  chatView.addEventListener("dragleave", (ev) => {
+    if (!hasFiles(ev)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) composerEl.classList.remove("drag-over");
+  });
+  chatView.addEventListener("drop", async (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    composerEl.classList.remove("drag-over");
+    const files = Array.from(ev.dataTransfer.files || []);
+    if (files.length) await attachFiles(files);
+  });
+
+  promptInput.addEventListener("paste", async (ev) => {
+    const files = Array.from(ev.clipboardData?.files || []);
+    if (!files.length) return;
+    ev.preventDefault();
+    await attachFiles(files);
+  });
 
   $("#workspace-upload-input").onchange = async (ev) => {
     const file = ev.target.files[0];
