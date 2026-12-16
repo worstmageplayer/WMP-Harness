@@ -72,10 +72,10 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 
 ### AI Chat & Agent Harness
 - **4 Mode Presets:**
-  - **Deep Thinking** (`temp 1.0`, `top_p 0.95`, thinking enabled)
-  - **Fast Chat** (`temp 0.7`, `top_p 0.80`, direct mode)
-  - **Coding Agent** (`temp 0.6`, Python + Workspace tools enabled)
-  - **Repo Sandbox** (`temp 0.4`, kernel-isolated Proposal Sandbox tools enabled)
+  - **General** (`temp 1.0`, `top_p 0.95`, thinking enabled)
+  - **Fast** (`temp 0.7`, `top_p 0.80`, direct mode)
+  - **Coding** (`temp 0.6`, Python + Workspace tools enabled)
+  - **Repo** (`temp 0.4`, kernel-isolated Proposal Sandbox tools enabled)
 - **Built-In Agent Tools (toggleable per chat):**
   - `web_search` — DuckDuckGo web search (no API key needed)
   - `fetch_url` — fetches and extracts readable text from URLs

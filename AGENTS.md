@@ -41,7 +41,12 @@ For frontend-only work you can run uvicorn without Docker or a GPU: `cd harness 
 
 ## Harness guide
 
-`harness/app/docs/harness-guide.md` is the manual the local model reads through the `harness_help` tool to answer questions about the harness. Each `## ` heading is one topic. When you add, remove or rename a feature, button, setting or default, update the matching section in the same change, using the names shown in the UI. Keep sections short, because a section is loaded into the model's context when it is asked for. Live values (current model, context size, enabled tools) come from `harness_status` in `harness_help.py`, so the guide describes what things do, not what they are set to.
+`harness/app/docs/harness-guide.md` is the manual the local model reads through the `harness_help` tool to answer questions about the harness. Each `## ` heading is one topic.
+
+- Any change that adds, removes or renames a feature, button, setting, preset, tool or server flag must update the matching guide section in the same commit. Use the names shown in the UI.
+- Don't write values that can change into the guide: preset numbers and tools, defaults, limits, ports, the default model or quant. `harness_status` in `harness_help.py` reports them live, so add a field there instead. The guide says what things do, not what they are set to.
+- Keep sections short, because a whole section is loaded into the model's context when it is asked for.
+- `harness/tests/test_guide_drift.py` fails when the guide falls behind the code. It checks button labels (`BUTTON_IDS`), every Parameters and Settings field label, preset names, tool groups and tool names, `harness_status` parts, the docker-compose flags, the `.env.example` extra args, and that defaults aren't written in. When you add an important button, add its id to `BUTTON_IDS`. Fix the guide to make it pass; don't loosen the test.
 
 ## Security model
 

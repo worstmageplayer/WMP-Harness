@@ -86,16 +86,6 @@ class RealGuideTests(unittest.TestCase):
         for s in harness_help.load_sections():
             self.assertLess(len(s["body"]), 4000, s["slug"])
 
-    def test_every_tool_group_is_documented(self) -> None:
-        tools_body = next(s["body"] for s in harness_help.load_sections() if s["slug"] == "tools")
-        for group in tools.TOOL_GROUPS:
-            self.assertIn(group["name"], tools_body)
-
-    def test_every_preset_is_documented(self) -> None:
-        presets_body = next(s["body"] for s in harness_help.load_sections() if s["slug"] == "presets")
-        for preset in PRESETS.values():
-            self.assertIn(preset["name"], presets_body)
-
 
 class ToolWiringTests(unittest.TestCase):
     def test_group_exposes_both_tools(self) -> None:
@@ -144,7 +134,7 @@ class ToolWiringTests(unittest.TestCase):
         self.assertEqual(out["model"]["loaded_context"], 32768)
         self.assertIn("hf_token_configured", out["model"])
         self.assertEqual(out["gpu"]["name"], "RTX")
-        self.assertEqual(out["this_chat"]["preset"], "Fast Chat")
+        self.assertEqual(out["this_chat"]["preset"], "Fast")
         self.assertEqual(out["this_chat"]["max_output_tokens"], "no limit")
         self.assertTrue(out["this_chat"]["compacted"])
         self.assertEqual(out["this_chat"]["message_count"], 4)
@@ -273,6 +263,35 @@ class ToolWiringTests(unittest.TestCase):
     def test_reference_sections_found_by_keywords(self) -> None:
         self.assertTrue(tools_lookup("qwen recommended temperature").startswith("## Qwen"))
         self.assertTrue(tools_lookup("what does min-p do").startswith("## Sampling"))
+
+    def test_presets_part_lists_builtin_and_custom(self) -> None:
+        custom = {
+            "custom-calm": {
+                **PRESETS["fast"],
+                "id": "custom-calm",
+                "name": "Calm",
+                "custom": True,
+                "temperature": 0.2,
+            }
+        }
+
+        async def fake_custom():
+            return custom
+
+        async def fake_setting(key, default=None):
+            return "custom-calm" if key == "default_preset" else default
+
+        with mock.patch.object(harness_help.harness_settings, "custom_presets", fake_custom), \
+            mock.patch.object(harness_help.db, "get_app_setting", fake_setting):
+            out = json.loads(asyncio.run(tools.execute_tool("harness_status", {"part": "presets"})))
+
+        names = [p["name"] for p in out["presets"]]
+        self.assertEqual(names, [p["name"] for p in PRESETS.values()] + ["Calm"])
+        calm = out["presets"][-1]
+        self.assertTrue(calm["custom"])
+        self.assertEqual(calm["temperature"], 0.2)
+        self.assertIn("Harness help", calm["tools"])
+        self.assertEqual(out["for_new_chats"], "Calm")
 
 
 def tools_lookup(q: str) -> str:

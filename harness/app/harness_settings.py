@@ -46,11 +46,8 @@ def taints(tool_name: str) -> bool:
     return tool_name not in TRUSTED_TOOLS
 
 
-PRESET_LABELS = {"thinking": "General", "fast": "Fast", "coding": "Coding", "sandbox": "Repo"}
-
-
 def preset_label(preset: dict[str, Any]) -> str:
-    return PRESET_LABELS.get(preset.get("id", ""), preset.get("name", ""))
+    return str(preset.get("name", ""))
 
 
 def find_preset(presets: dict[str, dict[str, Any]], value: Any) -> dict[str, Any] | None:

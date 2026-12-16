@@ -142,6 +142,7 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                 "description": (
                     "Get live WMP Harness state. part='overview' (default): llama-server state, loaded model, quant, "
                     "context size, GPU/RAM use and this chat's preset, parameters and enabled tools. "
+                    "part='presets': every preset's values and tools, and the preset for new chats. "
                     "part='system': CPU, RAM, swap, GPU and disk specs. part='models': downloaded models and quants "
                     "with sizes and the estimated max context. part='sandbox': readable folders, repos, workbench "
                     "branches and pending changes. part='all': everything. Use it for questions about current "
@@ -152,7 +153,7 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                     "properties": {
                         "part": {
                             "type": "string",
-                            "enum": ["overview", "system", "models", "sandbox", "all"],
+                            "enum": list(harness_help.PARTS),
                             "description": "Which part of the state to return.",
                         }
                     },

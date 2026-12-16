@@ -115,7 +115,7 @@ MAX_TOOL_STEPS = _safe_int(get_env("MAX_TOOL_STEPS", "6"), 6)
 PRESETS: dict[str, dict[str, Any]] = {
     "thinking": {
         "id": "thinking",
-        "name": "Deep Thinking",
+        "name": "General",
         "description": "Best for complex questions, logic, research, and multi-step problems.",
         "temperature": 1.0,
         "top_p": 0.95,
@@ -136,7 +136,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "fast": {
         "id": "fast",
-        "name": "Fast Chat",
+        "name": "Fast",
         "description": "Snappy, direct answers with minimal reasoning overhead.",
         "temperature": 0.7,
         "top_p": 0.80,
@@ -155,7 +155,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "coding": {
         "id": "coding",
-        "name": "Coding Agent",
+        "name": "Coding",
         "description": "Tuned for programming, debugging, running Python, and managing workspace files.",
         "temperature": 0.6,
         "top_p": 0.95,
@@ -176,7 +176,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
     "sandbox": {
         "id": "sandbox",
-        "name": "Repo Sandbox",
+        "name": "Repo",
         "description": "Kernel-isolated Proposal Sandbox for editing whitelisted git repos and preparing human-reviewed merge handoffs.",
         "temperature": 0.4,
         "top_p": 0.95,

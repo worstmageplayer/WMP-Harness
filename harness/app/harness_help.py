@@ -9,7 +9,8 @@ from typing import Any
 
 import psutil
 
-from . import sandbox
+from . import database as db
+from . import harness_settings, sandbox
 from .config import DATA_DIR, PRESETS, get_env, get_runtime_config
 from .docker_control import estimate_max_context, get_container_status, get_models_catalog, resolve_models_dir
 from .llm_client import get_llama_status
@@ -127,7 +128,7 @@ def lookup(topic: str, path: Path | None = None) -> str:
     return "\n\n".join(_render(s) for s in picked) + f"\n\nOther topics: {others}"
 
 
-PARTS = ("overview", "system", "models", "sandbox", "all")
+PARTS = ("overview", "presets", "system", "models", "sandbox", "all")
 
 
 def _ok(value: Any) -> dict[str, Any]:
@@ -404,6 +405,36 @@ async def _sandbox(include_paths: bool = False) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+async def _presets() -> dict[str, Any]:
+    from .tools import TOOL_GROUPS
+
+    group_names = {g["id"]: g["name"] for g in TOOL_GROUPS}
+    try:
+        presets = await harness_settings.all_presets()
+        default_id = await db.get_app_setting("default_preset", "thinking")
+    except Exception as exc:
+        return {"error": str(exc)}
+    items = []
+    for p in presets.values():
+        items.append(
+            {
+                "name": harness_settings.preset_label(p),
+                "custom": bool(p.get("custom")),
+                "thinking": p.get("enable_thinking"),
+                "temperature": p.get("temperature"),
+                "top_p": p.get("top_p"),
+                "top_k": p.get("top_k"),
+                "min_p": p.get("min_p"),
+                "presence_penalty": p.get("presence_penalty"),
+                "max_output_tokens": p.get("max_tokens") or "no limit",
+                "tool_steps": p.get("max_tool_steps"),
+                "tools": [group_names.get(t, t) for t in p.get("default_tools") or []],
+            }
+        )
+    default = presets.get(default_id) or {}
+    return {"for_new_chats": harness_settings.preset_label(default) or default_id, "presets": items}
+
+
 async def status(part: str = "overview", context: dict[str, Any] | None = None) -> dict[str, Any]:
     key = (part or "overview").strip().lower()
     if key not in PARTS:
@@ -411,19 +442,22 @@ async def status(part: str = "overview", context: dict[str, Any] | None = None) 
     include_paths = _expose_host_paths(context)
     if key == "overview":
         return await _overview(context)
+    if key == "presets":
+        return await _presets()
     if key == "system":
         return await _system(include_paths)
     if key == "models":
         return await _models(include_paths)
     if key == "sandbox":
         return await _sandbox(include_paths)
-    overview, system, models, sb = await asyncio.gather(
+    overview, presets, system, models, sb = await asyncio.gather(
         _overview(context, include_hw=False),
+        _presets(),
         _system(include_paths),
         _models(include_paths),
         _sandbox(include_paths),
     )
-    return {**overview, "system": system, "models": models, "sandbox": sb}
+    return {**overview, "presets": presets, "system": system, "models": models, "sandbox": sb}
 
 
 async def status_text(part: str = "overview", context: dict[str, Any] | None = None) -> str:

@@ -96,13 +96,6 @@ function deriveModelAliasFromRepo(repo) {
   return tail.replace(/[-_]gguf$/i, "").replace(/^[-_]+|[-_]+$/g, "") || tail;
 }
 
-const PRESET_SHORT_NAMES = {
-  thinking: "General",
-  fast: "Fast",
-  coding: "Coding",
-  sandbox: "Repo",
-};
-
 const STARTERS = [
   {
     icon: "git-branch",
@@ -1173,7 +1166,7 @@ function renderDrawerWorkbench() {
     : [];
 
   if (!workbenches.length) {
-    listEl.innerHTML = `<div class="empty-muted">No active workbench clones. Start a Repo Sandbox chat to isolate edits here.</div>`;
+    listEl.innerHTML = `<div class="empty-muted">No active workbench clones. Start a Repo chat to isolate edits here.</div>`;
     return;
   }
 
@@ -1404,7 +1397,7 @@ async function startSandboxChat(repo) {
   input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
-  showToast(`Started Repo Sandbox chat for ${repo.name || repoPath}`, "ok", 3000);
+  showToast(`Started Repo chat for ${repo.name || repoPath}`, "ok", 3000);
 }
 
 // ---------------------------------------------------------------------------
@@ -2227,7 +2220,7 @@ function fillHarnessSettingsFields() {
   Object.values(state.presets).forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.id;
-    opt.textContent = PRESET_SHORT_NAMES[p.id] || p.name;
+    opt.textContent = p.name;
     sel.appendChild(opt);
   });
   sel.value = state.harnessSettings.default_preset;
@@ -2841,7 +2834,7 @@ function renderPresetPills() {
     btn.className = `preset-pill${active ? " active" : ""}${p.custom ? " custom" : ""}`;
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", active ? "true" : "false");
-    btn.textContent = PRESET_SHORT_NAMES[p.id] || p.name;
+    btn.textContent = p.name;
     btn.onclick = () => {
       applyPreset(p.id, true);
       scheduleParamsSave();
