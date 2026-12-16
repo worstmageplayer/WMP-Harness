@@ -27,6 +27,7 @@ from .context_compactor import (
 from .docker_control import (
     estimate_max_context,
     get_container_status,
+    get_download_progress,
     get_models_catalog,
     read_env_settings,
     restart_llama,
@@ -256,6 +257,7 @@ async def api_status():
     )
 
     # Clarify offline state when Docker reports llama-server is stopped/not created
+    download: dict[str, Any] | None = None
     if llama.get("state") != "ready":
         d_state = docker.get("state")
         if d_state in ("exited", "not_created", "created"):
@@ -264,12 +266,25 @@ async def api_status():
         elif d_state == "docker_unavailable" and llama.get("state") == "loading":
             llama["state"] = "offline"
             llama["detail"] = "llama-server unreachable (Docker daemon unavailable)."
+        elif docker.get("running"):
+            try:
+                prog = await get_download_progress(
+                    model_repo=cfg["model_repo"],
+                    active_quant=cfg["model_quant"],
+                    models_catalog=models,
+                )
+                if prog.get("active"):
+                    download = prog
+                    llama["detail"] = prog["summary"]
+            except Exception:
+                download = None
 
     mem = psutil.virtual_memory()
     idle_seconds = int(max(0.0, time.monotonic() - _last_activity_ts))
     return {
         "llama": llama,
         "docker": docker,
+        "download": download,
         "gpu": gpu,
         "config": {
             "model_repo": cfg["model_repo"],

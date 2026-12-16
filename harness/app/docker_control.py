@@ -1,12 +1,15 @@
 import asyncio
+from collections import deque
 import json
 import os
 import re
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator
 
+import httpx
 import psutil
 
 from . import system_monitor
@@ -335,6 +338,8 @@ async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
         return
 
     proc: asyncio.subprocess.Process | None = None
+    reader_task: asyncio.Task[None] | None = None
+    progress_task: asyncio.Task[None] | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             "docker",
@@ -348,11 +353,52 @@ async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
             stderr=asyncio.subprocess.STDOUT,
         )
         assert proc.stdout is not None
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def _read_stdout() -> None:
+            try:
+                assert proc is not None and proc.stdout is not None
+                while True:
+                    line_b = await proc.stdout.readline()
+                    if not line_b:
+                        break
+                    await queue.put(line_b.decode("utf-8", errors="replace").rstrip("\r\n"))
+            finally:
+                await queue.put(None)
+
+        async def _poll_download_progress() -> None:
+            last_emitted_bytes: int | None = None
+            last_emitted_oid: str | None = None
+            try:
+                # Give initial tailed docker logs a brief moment to flush first
+                await asyncio.sleep(0.4)
+                while True:
+                    try:
+                        prog = await get_download_progress()
+                    except Exception:
+                        prog = None
+                    if prog and prog.get("active"):
+                        cur_bytes = int(prog.get("downloaded_bytes") or 0)
+                        cur_oid = str(prog.get("active_oid") or "")
+                        if cur_bytes != last_emitted_bytes or cur_oid != last_emitted_oid:
+                            last_emitted_bytes = cur_bytes
+                            last_emitted_oid = cur_oid
+                            await queue.put(f"[harness] {prog['summary']}")
+                    else:
+                        last_emitted_bytes = None
+                        last_emitted_oid = None
+                    await asyncio.sleep(3.0)
+            except asyncio.CancelledError:
+                raise
+
+        reader_task = asyncio.create_task(_read_stdout())
+        progress_task = asyncio.create_task(_poll_download_progress())
+
         while True:
-            line_b = await proc.stdout.readline()
-            if not line_b:
+            item = await queue.get()
+            if item is None:
                 break
-            yield line_b.decode("utf-8", errors="replace").rstrip("\r\n")
+            yield item
     except FileNotFoundError:
         yield "[harness] docker CLI not found on PATH."
     except asyncio.CancelledError:
@@ -360,6 +406,15 @@ async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
     except Exception as exc:
         yield f"[harness] Log stream error: {exc}"
     finally:
+        for task in (progress_task, reader_task):
+            if task is not None and not task.done():
+                task.cancel()
+        for task in (progress_task, reader_task):
+            if task is not None:
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
         if proc is not None and proc.returncode is None:
             try:
                 proc.terminate()
@@ -1102,5 +1157,331 @@ async def estimate_max_context(
         "quant": resolved_quant,
         "quant_est_gb": round(est_gb, 2),
         "presets": presets,
+        "summary": summary,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Live Model Download Progress Tracking (HF cache blobs + HF repo tree API)
+# ---------------------------------------------------------------------------
+_HF_TREE_CACHE_TTL_S = 600.0
+_HF_TREE_FAIL_TTL_S = 60.0
+_hf_tree_cache: dict[str, tuple[float, list[dict[str, Any]] | None]] = {}
+
+_DOWNLOAD_SPEED_WINDOW_S = 15.0
+_download_speed_key: tuple[str, str] | None = None
+_download_speed_samples: deque[tuple[float, int]] = deque(maxlen=64)
+
+
+def _format_gb(num_bytes: int) -> str:
+    if num_bytes <= 0:
+        return "0.0 GB"
+    gb = num_bytes / (1024**3)
+    if gb >= 1.0:
+        return f"{gb:.1f} GB"
+    mb = num_bytes / (1024**2)
+    return f"{mb:.0f} MB"
+
+
+def _format_speed(bps: float) -> str:
+    if bps <= 0:
+        return ""
+    mbps = bps / (1024**2)
+    if mbps >= 1.0:
+        return f"{mbps:.1f} MB/s"
+    kbps = bps / 1024.0
+    return f"{kbps:.0f} KB/s"
+
+
+def _format_eta(seconds: int | None) -> str:
+    if seconds is None or seconds < 0:
+        return ""
+    if seconds < 60:
+        return f"{seconds}s"
+    mins, rem_s = divmod(seconds, 60)
+    if mins < 60:
+        return f"{mins}m {rem_s:02d}s"
+    hours, rem_m = divmod(mins, 60)
+    return f"{hours}h {rem_m:02d}m"
+
+
+async def _fetch_hf_repo_tree(model_repo: str) -> list[dict[str, Any]] | None:
+    """Fetch recursive file tree from Hugging Face Hub with an in-memory TTL cache."""
+    repo_key = (model_repo or "").strip()
+    if not repo_key or "/" not in repo_key:
+        return None
+
+    now = time.monotonic()
+    cached = _hf_tree_cache.get(repo_key)
+    if cached is not None:
+        ts, data = cached
+        ttl = _HF_TREE_CACHE_TTL_S if data is not None else _HF_TREE_FAIL_TTL_S
+        if now - ts < ttl:
+            return data
+
+    url = f"https://huggingface.co/api/models/{repo_key}/tree/main"
+    headers: dict[str, str] = {"Accept": "application/json"}
+    hf_token = get_env("HF_TOKEN", "").strip()
+    if hf_token:
+        headers["Authorization"] = f"Bearer {hf_token}"
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+            resp = await client.get(url, params={"recursive": "true"}, headers=headers)
+            if resp.status_code != 200:
+                _hf_tree_cache[repo_key] = (now, None)
+                return None
+            payload = resp.json()
+            if not isinstance(payload, list):
+                _hf_tree_cache[repo_key] = (now, None)
+                return None
+            entries = [item for item in payload if isinstance(item, dict) and item.get("type") == "file"]
+            _hf_tree_cache[repo_key] = (now, entries)
+            return entries
+    except Exception:
+        _hf_tree_cache[repo_key] = (now, None)
+        return None
+
+
+def _tree_entry_quant_id(path_str: str, model_repo: str) -> str:
+    parts = [p for p in path_str.strip("/").split("/") if p]
+    if not parts:
+        return ""
+    filename = parts[-1]
+    if len(parts) >= 2:
+        return parts[0]
+    return _infer_quant_id_from_filename(filename, model_repo)
+
+
+def _scan_active_download_blobs(repo_cache_dir: Path) -> list[dict[str, Any]]:
+    blobs_dir = repo_cache_dir / "blobs"
+    if not blobs_dir.is_dir():
+        return []
+
+    found: list[dict[str, Any]] = []
+    try:
+        entries = list(blobs_dir.iterdir())
+    except OSError:
+        return []
+
+    for entry in entries:
+        name = entry.name
+        oid: str | None = None
+        if name.endswith(".downloadInProgress"):
+            oid = name[: -len(".downloadInProgress")]
+        elif name.endswith(".incomplete"):
+            oid = name[: -len(".incomplete")]
+        if not oid:
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        found.append(
+            {
+                "oid": oid,
+                "path": entry,
+                "size_bytes": int(st.st_size),
+                "mtime": float(st.st_mtime),
+            }
+        )
+
+    found.sort(key=lambda item: item["mtime"], reverse=True)
+    return found
+
+
+def _update_download_speed(key: tuple[str, str], downloaded_bytes: int, now: float | None = None) -> float:
+    global _download_speed_key
+    ts = time.monotonic() if now is None else now
+    if _download_speed_key != key:
+        _download_speed_key = key
+        _download_speed_samples.clear()
+    elif _download_speed_samples and downloaded_bytes < _download_speed_samples[-1][1]:
+        _download_speed_samples.clear()
+
+    if not _download_speed_samples or ts - _download_speed_samples[-1][0] >= 0.4:
+        _download_speed_samples.append((ts, downloaded_bytes))
+
+    while len(_download_speed_samples) > 2 and ts - _download_speed_samples[0][0] > _DOWNLOAD_SPEED_WINDOW_S:
+        _download_speed_samples.popleft()
+
+    if len(_download_speed_samples) < 2:
+        return 0.0
+    oldest_ts, oldest_bytes = _download_speed_samples[0]
+    newest_ts, newest_bytes = _download_speed_samples[-1]
+    dt = newest_ts - oldest_ts
+    delta = newest_bytes - oldest_bytes
+    if dt < 0.4 or delta <= 0:
+        return 0.0
+    return delta / dt
+
+
+async def get_download_progress(
+    models_dir: Path | None = None,
+    model_repo: str | None = None,
+    active_quant: str | None = None,
+    models_catalog: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Inspect HF cache blobs/*.downloadInProgress + HF repo metadata for live download progress."""
+    cfg = get_runtime_config()
+    resolved_repo = (model_repo if model_repo is not None else cfg["model_repo"]).strip()
+    resolved_quant = (active_quant if active_quant is not None else cfg["model_quant"]).strip()
+    resolved_dir = resolve_models_dir(models_dir)
+
+    inactive: dict[str, Any] = {
+        "active": False,
+        "model_repo": resolved_repo,
+        "quant": resolved_quant,
+        "downloaded_bytes": 0,
+        "total_bytes": 0,
+        "total_estimated": False,
+        "percent": 0.0,
+        "speed_bps": 0.0,
+        "eta_seconds": None,
+        "current_file": None,
+        "active_oid": None,
+        "shards_completed": 0,
+        "shards_total": 0,
+        "summary": "",
+    }
+    if not resolved_repo:
+        return inactive
+
+    repo_folder = f"models--{resolved_repo.replace('/', '--')}"
+    repo_cache_dir = resolved_dir / repo_folder
+    active_blobs = await asyncio.to_thread(_scan_active_download_blobs, repo_cache_dir)
+    if not active_blobs:
+        return inactive
+
+    primary_blob = active_blobs[0]
+    active_oid = str(primary_blob["oid"])
+    blobs_dir = repo_cache_dir / "blobs"
+
+    tree = await _fetch_hf_repo_tree(resolved_repo)
+
+    downloaded_bytes = 0
+    total_bytes = 0
+    total_estimated = False
+    current_file: str | None = None
+    shards_completed = 0
+    shards_total = 0
+
+    if tree:
+        oid_map: dict[str, dict[str, Any]] = {}
+        quant_entries: list[dict[str, Any]] = []
+        quant_low = resolved_quant.lower()
+
+        for item in tree:
+            path_str = str(item.get("path") or "")
+            fname = path_str.rsplit("/", 1)[-1]
+            if not fname.lower().endswith(".gguf") or _is_mmproj_filename(fname):
+                continue
+            lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
+            oid = str(lfs.get("oid") or "").strip()
+            size_val = int(lfs.get("size") or item.get("size") or 0)
+            rec = {"path": path_str, "filename": fname, "oid": oid, "size": size_val}
+            if oid:
+                oid_map[oid] = rec
+            entry_qid = _tree_entry_quant_id(path_str, resolved_repo)
+            if quant_low and entry_qid.lower() == quant_low:
+                quant_entries.append(rec)
+
+        matched_active = oid_map.get(active_oid)
+        if matched_active:
+            current_file = matched_active["filename"]
+            # If the actively downloading blob belongs to a different quant than active_quant,
+            # or if active_quant didn't match tree entries, group by the matched file's quant.
+            if not quant_entries or not any(e["oid"] == active_oid for e in quant_entries):
+                inferred_q = _tree_entry_quant_id(matched_active["path"], resolved_repo)
+                if inferred_q:
+                    quant_entries = [
+                        {
+                            "path": str(item.get("path") or ""),
+                            "filename": str(item.get("path") or "").rsplit("/", 1)[-1],
+                            "oid": str((item.get("lfs") or {}).get("oid") or "").strip(),
+                            "size": int((item.get("lfs") or {}).get("size") or item.get("size") or 0),
+                        }
+                        for item in tree
+                        if str(item.get("path") or "").lower().endswith(".gguf")
+                        and not _is_mmproj_filename(str(item.get("path") or "").rsplit("/", 1)[-1])
+                        and _tree_entry_quant_id(str(item.get("path") or ""), resolved_repo).lower()
+                        == inferred_q.lower()
+                    ]
+
+        if quant_entries:
+            shards_total = len(quant_entries)
+            active_by_oid = {b["oid"]: b["size_bytes"] for b in active_blobs}
+            for rec in quant_entries:
+                rec_oid = rec["oid"]
+                rec_size = rec["size"]
+                total_bytes += rec_size
+                if rec_oid and (blobs_dir / rec_oid).is_file():
+                    try:
+                        downloaded_bytes += (blobs_dir / rec_oid).stat().st_size
+                    except OSError:
+                        downloaded_bytes += rec_size
+                    shards_completed += 1
+                elif rec_oid and rec_oid in active_by_oid:
+                    downloaded_bytes += active_by_oid[rec_oid]
+        elif matched_active:
+            shards_total = 1
+            total_bytes = matched_active["size"]
+            downloaded_bytes = int(primary_blob["size_bytes"])
+
+    if total_bytes <= 0:
+        # Fallback when HF API is offline or blob isn't in tree: use active blobs + estimated quant footprint
+        downloaded_bytes = sum(int(b["size_bytes"]) for b in active_blobs)
+        quants_list = (
+            list(models_catalog.get("quants") or [])
+            if isinstance(models_catalog, dict)
+            else list_model_quants(models_dir=resolved_dir, model_repo=resolved_repo, active_quant=resolved_quant)
+        )
+        # Include any already-completed shards in snapshots for this quant
+        for q in quants_list:
+            if q.get("id") == resolved_quant and q.get("downloaded") and not q.get("complete"):
+                downloaded_bytes += int(float(q.get("size_gb") or 0.0) * (1024**3))
+                break
+        est_gb = _resolve_quant_footprint_gb(resolved_quant, quants_list, resolved_repo)
+        total_bytes = max(downloaded_bytes, int(est_gb * (1024**3)))
+        total_estimated = True
+
+    percent = round(min(100.0, (downloaded_bytes / total_bytes) * 100.0), 1) if total_bytes > 0 else 0.0
+    speed_bps = _update_download_speed((resolved_repo, resolved_quant), downloaded_bytes)
+    eta_seconds: int | None = None
+    if speed_bps > 0 and total_bytes > downloaded_bytes:
+        eta_seconds = int((total_bytes - downloaded_bytes) / speed_bps)
+
+    shard_str = ""
+    if shards_total > 1:
+        active_shard_num = min(shards_total, shards_completed + 1)
+        shard_str = f" (shard {active_shard_num}/{shards_total})"
+
+    approx_prefix = "~" if total_estimated else ""
+    parts = [
+        f"Downloading {resolved_quant}{shard_str}: "
+        f"{_format_gb(downloaded_bytes)} / {approx_prefix}{_format_gb(total_bytes)} ({percent:.1f}%)"
+    ]
+    speed_str = _format_speed(speed_bps)
+    if speed_str:
+        parts.append(speed_str)
+    eta_str = _format_eta(eta_seconds)
+    if eta_str:
+        parts.append(f"ETA {eta_str}")
+    summary = " · ".join(parts)
+
+    return {
+        "active": True,
+        "model_repo": resolved_repo,
+        "quant": resolved_quant,
+        "downloaded_bytes": downloaded_bytes,
+        "total_bytes": total_bytes,
+        "total_estimated": total_estimated,
+        "percent": percent,
+        "speed_bps": round(speed_bps, 1),
+        "eta_seconds": eta_seconds,
+        "current_file": current_file,
+        "active_oid": active_oid,
+        "shards_completed": shards_completed,
+        "shards_total": shards_total,
         "summary": summary,
     }

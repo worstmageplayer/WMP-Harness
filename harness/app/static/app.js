@@ -791,9 +791,11 @@ async function fetchStatus() {
 
     const llama = data.llama || {};
     const docker = data.docker || {};
+    const download = data.download && data.download.active ? data.download : null;
     const gpu = data.gpu || {};
     const cfg = data.config || {};
     const sys = data.system || {};
+    state.downloadProgress = download;
 
     if (data.sandbox !== undefined) {
       const prevSum = state.sandboxSummary;
@@ -887,19 +889,34 @@ async function fetchStatus() {
 
     updateSecurityIndicators();
 
+    renderDownloadProgress(download);
+
     const banner = $("#server-banner");
-    if (state.switchingModel) {
+    const bannerMeter = $("#banner-download-meter");
+    const bannerBar = $("#banner-download-bar");
+    if (download) {
       banner.classList.remove("hidden");
+      $("#server-banner-text").textContent = download.summary || "Downloading model weights...";
+      if (bannerMeter && bannerBar) {
+        bannerMeter.classList.remove("hidden");
+        const pct = Math.min(100, Math.max(0, Number(download.percent || 0)));
+        bannerBar.style.width = `${pct}%`;
+      }
+    } else if (state.switchingModel) {
+      banner.classList.remove("hidden");
+      if (bannerMeter) bannerMeter.classList.add("hidden");
       $("#server-banner-text").textContent =
         `Switching to ${state.switchingModel}... downloading/loading in llama-server. Click View Logs to watch progress.`;
     } else if (llama.state !== "ready") {
       banner.classList.remove("hidden");
+      if (bannerMeter) bannerMeter.classList.add("hidden");
       $("#server-banner-text").textContent =
         llama.state === "offline"
           ? `${llama.detail} Click Start in the sidebar when you're ready to chat.`
           : `${llama.detail} Click View Logs to watch download & GPU offload progress.`;
     } else {
       banner.classList.add("hidden");
+      if (bannerMeter) bannerMeter.classList.add("hidden");
     }
   } catch {
     if (!state.shuttingDown) {
@@ -1705,9 +1722,42 @@ function sendConflictToAssistant() {
 // ---------------------------------------------------------------------------
 // Live Server Logs Modal (SSE)
 // ---------------------------------------------------------------------------
+function renderDownloadProgress(download) {
+  const wrap = $("#download-progress-wrap");
+  const bar = $("#download-progress-bar");
+  const meta = $("#download-progress-meta");
+  const logsStrip = $("#logs-download-strip");
+  const logsText = $("#logs-download-text");
+  const logsBar = $("#logs-download-bar");
+
+  if (!download || !download.active) {
+    if (wrap) wrap.classList.add("hidden");
+    if (logsStrip) logsStrip.classList.add("hidden");
+    return;
+  }
+
+  const pct = Math.min(100, Math.max(0, Number(download.percent || 0)));
+  if (wrap && bar) {
+    wrap.classList.remove("hidden");
+    bar.style.width = `${pct}%`;
+    if (meta) {
+      meta.textContent = download.current_file
+        ? download.current_file
+        : `${pct.toFixed(1)}% downloaded`;
+      meta.title = download.summary || "";
+    }
+  }
+  if (logsStrip && logsText && logsBar) {
+    logsStrip.classList.remove("hidden");
+    logsText.textContent = download.summary || `Downloading (${pct.toFixed(1)}%)`;
+    logsBar.style.width = `${pct}%`;
+  }
+}
+
 function openLogsModal() {
   const modal = $("#logs-modal");
   modal.classList.remove("hidden");
+  renderDownloadProgress(state.downloadProgress || null);
   startLogsStream();
 }
 

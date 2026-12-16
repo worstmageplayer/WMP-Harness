@@ -53,6 +53,7 @@
           <div class="notice hidden" id="server-banner">
             <span class="notice-mark" aria-hidden="true">!</span>
             <span id="server-banner-text">Model is loading</span>
+            <span class="meter banner-download-meter hidden" id="banner-download-meter" aria-hidden="true"><span class="meter-fill bar-download" id="banner-download-bar" style="width:0%"></span></span>
             <button type="button" id="btn-banner-logs" class="btn-link">Logs</button>
           </div>
           <div class="notice warn hidden" id="security-exfil-banner" role="alert">
@@ -99,6 +100,10 @@
       <div class="panel hidden" id="tab-panel-model">
         <div class="group" id="status-card">
           <p class="status-detail" id="status-detail">Checking llama-server</p>
+          <div class="download-progress hidden" id="download-progress-wrap">
+            <span class="meter"><span class="meter-fill bar-download" id="download-progress-bar" style="width:0%"></span></span>
+            <span class="muted download-progress-meta" id="download-progress-meta"></span>
+          </div>
           <dl class="kv">
             <dt>Quant</dt><dd><span id="model-badge-sub"></span> <span class="muted" id="sidebar-quant-badge">—</span></dd>
             <dt>Context</dt><dd id="status-ctx">—</dd>
@@ -385,6 +390,10 @@
         <label class="check-row"><input type="checkbox" id="chk-logs-autoscroll" checked /><span>Follow</span></label>
         <button type="button" id="btn-logs-clear" class="btn-quiet">Clear</button>
         <button type="button" id="btn-logs-close" class="btn-quiet">Close</button>
+      </div>
+      <div class="logs-download-strip hidden" id="logs-download-strip">
+        <span id="logs-download-text">Downloading...</span>
+        <span class="meter logs-download-meter"><span class="meter-fill bar-download" id="logs-download-bar" style="width:0%"></span></span>
       </div>
       <pre class="pre logs" id="logs-output"></pre>
     </div>

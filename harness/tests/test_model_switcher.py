@@ -201,6 +201,72 @@ class ModelSwitcherTests(unittest.TestCase):
             self.assertEqual(sw_body["model_alias"], "Mistral-Small-24B-Instruct-2501")
             self.assertEqual(sw_body["quant"], "Q4_K_M")
 
+    def test_download_progress_with_hf_tree_and_offline_fallback(self) -> None:
+        blobs_dir = self.models_dir / "models--unsloth--Qwen4-35B-A3B-GGUF" / "blobs"
+        blobs_dir.mkdir(parents=True, exist_ok=True)
+        # Shard 2 is already complete in blobs; shard 1 is actively downloading
+        (blobs_dir / "oid_shard2").write_bytes(b"\x00" * 1000)
+        (blobs_dir / "oid_shard1.downloadInProgress").write_bytes(b"\x00" * 500)
+
+        fake_tree = [
+            {
+                "type": "file",
+                "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                "size": 2000,
+                "lfs": {"oid": "oid_shard1", "size": 2000},
+            },
+            {
+                "type": "file",
+                "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                "size": 1000,
+                "lfs": {"oid": "oid_shard2", "size": 1000},
+            },
+        ]
+
+        docker_control._download_speed_samples.clear()
+        with mock.patch.object(
+            docker_control,
+            "_fetch_hf_repo_tree",
+            new=mock.AsyncMock(return_value=fake_tree),
+        ):
+            prog = asyncio.run(
+                docker_control.get_download_progress(
+                    models_dir=self.models_dir,
+                    model_repo="unsloth/Qwen4-35B-A3B-GGUF",
+                    active_quant="UD-Q4_K_XL",
+                )
+            )
+            self.assertTrue(prog["active"])
+            self.assertEqual(prog["downloaded_bytes"], 1500)
+            self.assertEqual(prog["total_bytes"], 3000)
+            self.assertFalse(prog["total_estimated"])
+            self.assertEqual(prog["percent"], 50.0)
+            self.assertEqual(prog["shards_completed"], 1)
+            self.assertEqual(prog["shards_total"], 2)
+            self.assertEqual(prog["current_file"], "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
+            self.assertIn("50.0%", prog["summary"])
+            self.assertIn("shard 2/2", prog["summary"])
+
+        # Offline fallback when HF tree API returns None
+        docker_control._download_speed_samples.clear()
+        with mock.patch.object(
+            docker_control,
+            "_fetch_hf_repo_tree",
+            new=mock.AsyncMock(return_value=None),
+        ):
+            prog_offline = asyncio.run(
+                docker_control.get_download_progress(
+                    models_dir=self.models_dir,
+                    model_repo="unsloth/Qwen4-35B-A3B-GGUF",
+                    active_quant="UD-Q4_K_XL",
+                )
+            )
+            self.assertTrue(prog_offline["active"])
+            self.assertTrue(prog_offline["total_estimated"])
+            self.assertEqual(prog_offline["downloaded_bytes"], 500)
+            self.assertGreater(prog_offline["total_bytes"], 500)
+            self.assertIn("Downloading UD-Q4_K_XL", prog_offline["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()
