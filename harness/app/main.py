@@ -130,8 +130,7 @@ class AttachmentItem(BaseModel):
     content: str
 
 
-class ChatRequest(BaseModel):
-    message: str
+class GenerationParams(BaseModel):
     preset: str = "thinking"
     system_prompt: str | None = None
     enabled_tools: list[str] = Field(default_factory=list)
@@ -142,6 +141,10 @@ class ChatRequest(BaseModel):
     presence_penalty: float | None = None
     max_tokens: int | None = None
     enable_thinking: bool | None = None
+
+
+class ChatRequest(GenerationParams):
+    message: str
     attachments: list[AttachmentItem] = Field(default_factory=list)
 
 
@@ -860,11 +863,16 @@ async def api_workspace_delete(file_path: str):
 # ---------------------------------------------------------------------------
 # Streaming Agent Harness Chat Endpoint (SSE)
 # ---------------------------------------------------------------------------
-def _build_llm_messages(
+def _attachment_blocks(attachments: list[dict[str, Any]]) -> str:
+    return "\n\n".join(
+        f"[Attached file: {a['name']}]\n```\n{a['content'][:12000]}\n```" for a in attachments
+    )
+
+
+def _build_history_messages(
     conv: dict[str, Any],
     system_prompt: str,
-    user_text: str,
-    attachments: list[AttachmentItem],
+    stop_at_message_id: str | None = None,
 ) -> list[dict[str, Any]]:
     llm_msgs: list[dict[str, Any]] = []
     if system_prompt.strip():
@@ -884,6 +892,8 @@ def _build_llm_messages(
             )
 
     for m in conv.get("messages", []):
+        if stop_at_message_id is not None and m.get("id") == stop_at_message_id:
+            break
         if m.get("id") in covered_ids:
             continue
         role = m["role"]
@@ -891,21 +901,243 @@ def _build_llm_messages(
             continue
         content = m.get("content", "")
         if role == "user" and m.get("attachments"):
-            att_blocks = []
-            for a in m["attachments"]:
-                att_blocks.append(f"[Attached file: {a['name']}]\n```\n{a['content'][:12000]}\n```")
-            content = "\n\n".join(att_blocks) + "\n\n" + content
+            content = _attachment_blocks(m["attachments"]) + "\n\n" + content
         llm_msgs.append({"role": role, "content": content})
+    return llm_msgs
 
+
+def _build_llm_messages(
+    conv: dict[str, Any],
+    system_prompt: str,
+    user_text: str,
+    attachments: list[AttachmentItem],
+) -> list[dict[str, Any]]:
+    llm_msgs = _build_history_messages(conv, system_prompt)
     final_user = user_text
     if attachments:
-        att_blocks = [
-            f"[Attached file: {a.name}]\n```\n{a.content[:12000]}\n```"
-            for a in attachments
-        ]
-        final_user = "\n\n".join(att_blocks) + "\n\n" + user_text
+        final_user = (
+            _attachment_blocks([{"name": a.name, "content": a.content} for a in attachments])
+            + "\n\n"
+            + user_text
+        )
     llm_msgs.append({"role": "user", "content": final_user})
     return llm_msgs
+
+
+def _prefill_message(partial: dict[str, Any]) -> dict[str, Any]:
+    msg: dict[str, Any] = {"role": "assistant", "content": partial.get("content") or ""}
+    if partial.get("thinking"):
+        msg["reasoning_content"] = partial["thinking"]
+    return msg
+
+
+def _resolve_generation(req: GenerationParams, preset: dict[str, Any]) -> dict[str, Any]:
+    def pick(name: str) -> Any:
+        value = getattr(req, name)
+        return value if value is not None else preset[name]
+
+    return {
+        "temperature": pick("temperature"),
+        "top_p": pick("top_p"),
+        "top_k": pick("top_k"),
+        "min_p": pick("min_p"),
+        "presence_penalty": pick("presence_penalty"),
+        "max_tokens": pick("max_tokens"),
+        "enable_thinking": pick("enable_thinking"),
+    }
+
+
+async def _run_agent_turn(
+    *,
+    conv_id: str,
+    llm_messages: list[dict[str, Any]],
+    tool_schemas: list[dict[str, Any]],
+    step_limit: int,
+    gen: dict[str, Any],
+    continuation: dict[str, Any] | None = None,
+    existing_message_id: str | None = None,
+) -> AsyncGenerator[str, None]:
+    global _active_chats
+    _active_chats += 1
+    _touch_activity()
+
+    continuation = continuation or {}
+    turn_messages: list[dict[str, Any]] = list(continuation.get("turn_messages") or [])
+    thinking_parts: list[str] = list(continuation.get("thinking_parts") or [])
+    content_parts: list[str] = list(continuation.get("content_parts") or [])
+    recorded_tool_events: list[dict[str, Any]] = list(continuation.get("tool_events") or [])
+    partial: dict[str, Any] | None = continuation.get("partial")
+    start_step = int(continuation.get("step") or 0)
+    enable_thinking = gen["enable_thinking"]
+    last_metrics: dict[str, Any] = {}
+    next_continuation: dict[str, Any] | None = None
+
+    try:
+        for step in range(start_step, step_limit + 1):
+            yield _sse(
+                "status",
+                {
+                    "text": "Thinking..." if enable_thinking else "Generating...",
+                    "step": step + 1,
+                },
+            )
+
+            prefill = partial
+            partial = None
+            request_messages = llm_messages + turn_messages
+            if prefill:
+                request_messages = request_messages + [_prefill_message(prefill)]
+
+            raw_thinking = ""
+            raw_content = ""
+            finish_reason: str | None = None
+            step_tool_calls: list[dict[str, Any]] = []
+
+            async for ev in stream_chat_completion(
+                request_messages,
+                tools=tool_schemas if (tool_schemas and step < step_limit) else None,
+                continue_final_message=bool(prefill),
+                **gen,
+            ):
+                _touch_activity()
+                etype = ev["type"]
+                if etype == "thinking_delta":
+                    yield _sse("thinking_delta", {"text": ev["text"]})
+                elif etype == "content_delta":
+                    yield _sse("content_delta", {"text": ev["text"]})
+                elif etype == "completion_end":
+                    raw_thinking = ev.get("raw_thinking", ev["thinking"])
+                    raw_content = ev.get("raw_content", ev["content"])
+                    finish_reason = ev.get("finish_reason")
+                    step_tool_calls = ev["tool_calls"]
+                    last_metrics = ev["metrics"]
+
+            if prefill:
+                raw_thinking = (prefill.get("thinking") or "") + raw_thinking
+                raw_content = (prefill.get("content") or "") + raw_content
+
+            if finish_reason == "length":
+                next_continuation = {
+                    "turn_messages": turn_messages,
+                    "thinking_parts": thinking_parts,
+                    "content_parts": content_parts,
+                    "tool_events": recorded_tool_events,
+                    "partial": {"thinking": raw_thinking, "content": raw_content},
+                    "step": step,
+                }
+                if raw_thinking.strip():
+                    thinking_parts = thinking_parts + [raw_thinking.strip()]
+                if raw_content.strip():
+                    content_parts = content_parts + [raw_content.strip()]
+                break
+
+            if raw_thinking.strip():
+                thinking_parts.append(raw_thinking.strip())
+            if raw_content.strip():
+                content_parts.append(raw_content.strip())
+
+            if not step_tool_calls:
+                break
+
+            turn_messages.append(
+                {
+                    "role": "assistant",
+                    "content": raw_content.strip() or None,
+                    "tool_calls": step_tool_calls,
+                }
+            )
+
+            for tc in step_tool_calls:
+                fn = tc.get("function") or {}
+                tool_name = fn.get("name", "")
+                raw_args = fn.get("arguments", "{}")
+                try:
+                    parsed_args = json.loads(raw_args) if raw_args else {}
+                    if not isinstance(parsed_args, dict):
+                        parsed_args = {"raw": parsed_args}
+                except json.JSONDecodeError:
+                    parsed_args = {"raw": raw_args}
+
+                yield _sse(
+                    "status",
+                    {"text": f"Running tool: {tool_name}...", "step": step + 1},
+                )
+                yield _sse(
+                    "tool_call",
+                    {
+                        "id": tc["id"],
+                        "name": tool_name,
+                        "arguments": parsed_args,
+                    },
+                )
+
+                result_text = await execute_tool(tool_name, parsed_args)
+
+                event_record = {
+                    "id": tc["id"],
+                    "name": tool_name,
+                    "arguments": parsed_args,
+                    "result": result_text,
+                }
+                recorded_tool_events.append(event_record)
+                yield _sse("tool_result", event_record)
+
+                turn_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": result_text,
+                    }
+                )
+
+            if raw_content.strip():
+                yield _sse("content_delta", {"text": "\n\n"})
+
+        combined_thinking = "\n\n---\n\n".join(thinking_parts).strip()
+        combined_content = "\n\n".join(content_parts).strip()
+        truncated = next_continuation is not None
+        last_metrics = {**last_metrics, "truncated": truncated}
+
+        if existing_message_id:
+            await db.update_message(
+                conv_id,
+                existing_message_id,
+                content=combined_content,
+                thinking=combined_thinking,
+                tool_events=recorded_tool_events,
+                metrics=last_metrics,
+                continuation=next_continuation,
+            )
+            message_id = existing_message_id
+        else:
+            saved = await db.add_message(
+                conv_id,
+                "assistant",
+                combined_content,
+                thinking=combined_thinking,
+                tool_events=recorded_tool_events,
+                metrics=last_metrics,
+                continuation=next_continuation,
+            )
+            message_id = saved["id"]
+
+        yield _sse("metrics", last_metrics)
+        yield _sse(
+            "done",
+            {"message_id": message_id, "metrics": last_metrics, "truncated": truncated},
+        )
+    except Exception as exc:
+        yield _sse("error", {"message": str(exc)})
+    finally:
+        _active_chats = max(0, _active_chats - 1)
+        _touch_activity()
+
+
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
 
 
 @app.post("/api/conversations/{conv_id}/chat")
@@ -916,19 +1148,8 @@ async def api_chat(conv_id: str, req: ChatRequest):
 
     preset = PRESETS.get(req.preset, PRESETS["thinking"])
     system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
-    temperature = req.temperature if req.temperature is not None else preset["temperature"]
-    top_p = req.top_p if req.top_p is not None else preset["top_p"]
-    top_k = req.top_k if req.top_k is not None else preset["top_k"]
-    min_p = req.min_p if req.min_p is not None else preset["min_p"]
-    presence_penalty = (
-        req.presence_penalty if req.presence_penalty is not None else preset["presence_penalty"]
-    )
-    max_tokens = req.max_tokens if req.max_tokens is not None else preset["max_tokens"]
-    enable_thinking = (
-        req.enable_thinking if req.enable_thinking is not None else preset["enable_thinking"]
-    )
+    gen = _resolve_generation(req, preset)
 
-    # Auto-title new conversations from the first user prompt
     if conv["title"] == "New Chat" and not conv.get("messages"):
         auto_title = " ".join(req.message.strip().split())[:52]
         if auto_title:
@@ -936,153 +1157,56 @@ async def api_chat(conv_id: str, req: ChatRequest):
     else:
         await db.update_conversation(conv_id, preset=req.preset, system_prompt=system_prompt)
 
-    # Save user message immediately
     att_dicts = [{"name": a.name, "content": a.content} for a in req.attachments]
     await db.add_message(conv_id, "user", req.message, attachments=att_dicts)
 
     llm_messages = _build_llm_messages(conv, system_prompt, req.message, req.attachments)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-
-    async def event_stream() -> AsyncGenerator[str, None]:
-        global _active_chats
-        _active_chats += 1
-        _touch_activity()
-
-        all_thinking: list[str] = []
-        final_content_parts: list[str] = []
-        recorded_tool_events: list[dict[str, Any]] = []
-        last_metrics: dict[str, Any] = {}
-
-        try:
-            step_limit = int(preset.get("max_tool_steps") or MAX_TOOL_STEPS)
-            for step in range(step_limit + 1):
-                yield _sse(
-                    "status",
-                    {
-                        "text": "Thinking..." if enable_thinking else "Generating...",
-                        "step": step + 1,
-                    },
-                )
-
-                step_content = ""
-                step_thinking = ""
-                step_tool_calls: list[dict[str, Any]] = []
-
-                async for ev in stream_chat_completion(
-                    llm_messages,
-                    tools=tool_schemas if (tool_schemas and step < step_limit) else None,
-                    temperature=temperature,
-                    top_p=top_p,
-                    top_k=top_k,
-                    min_p=min_p,
-                    presence_penalty=presence_penalty,
-                    max_tokens=max_tokens,
-                    enable_thinking=enable_thinking,
-                ):
-                    _touch_activity()
-                    etype = ev["type"]
-                    if etype == "thinking_delta":
-                        yield _sse("thinking_delta", {"text": ev["text"]})
-                    elif etype == "content_delta":
-                        yield _sse("content_delta", {"text": ev["text"]})
-                    elif etype == "completion_end":
-                        step_content = ev["content"]
-                        step_thinking = ev["thinking"]
-                        step_tool_calls = ev["tool_calls"]
-                        last_metrics = ev["metrics"]
-
-                if step_thinking:
-                    all_thinking.append(step_thinking)
-                if step_content:
-                    final_content_parts.append(step_content)
-
-                # If no tool calls, we are done!
-                if not step_tool_calls:
-                    break
-
-                # Append assistant message with tool_calls for the next turn
-                llm_messages.append(
-                    {
-                        "role": "assistant",
-                        "content": step_content or None,
-                        "tool_calls": step_tool_calls,
-                    }
-                )
-
-                # Execute each requested tool call
-                for tc in step_tool_calls:
-                    fn = tc.get("function") or {}
-                    tool_name = fn.get("name", "")
-                    raw_args = fn.get("arguments", "{}")
-                    try:
-                        parsed_args = json.loads(raw_args) if raw_args else {}
-                        if not isinstance(parsed_args, dict):
-                            parsed_args = {"raw": parsed_args}
-                    except json.JSONDecodeError:
-                        parsed_args = {"raw": raw_args}
-
-                    yield _sse(
-                        "status",
-                        {"text": f"Running tool: {tool_name}...", "step": step + 1},
-                    )
-                    yield _sse(
-                        "tool_call",
-                        {
-                            "id": tc["id"],
-                            "name": tool_name,
-                            "arguments": parsed_args,
-                        },
-                    )
-
-                    result_text = await execute_tool(tool_name, parsed_args)
-
-                    event_record = {
-                        "id": tc["id"],
-                        "name": tool_name,
-                        "arguments": parsed_args,
-                        "result": result_text,
-                    }
-                    recorded_tool_events.append(event_record)
-                    yield _sse("tool_result", event_record)
-
-                    llm_messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": result_text,
-                        }
-                    )
-
-                # Visual separator if the model outputs more text after tool calls
-                if step_content:
-                    yield _sse("content_delta", {"text": "\n\n"})
-
-            combined_thinking = "\n\n---\n\n".join(all_thinking).strip()
-            combined_content = "\n\n".join(final_content_parts).strip()
-
-            saved = await db.add_message(
-                conv_id,
-                "assistant",
-                combined_content,
-                thinking=combined_thinking,
-                tool_events=recorded_tool_events,
-                metrics=last_metrics,
-            )
-
-            yield _sse("metrics", last_metrics)
-            yield _sse("done", {"message_id": saved["id"], "metrics": last_metrics})
-        except Exception as exc:
-            yield _sse("error", {"message": str(exc)})
-        finally:
-            _active_chats = max(0, _active_chats - 1)
-            _touch_activity()
+    step_limit = int(preset.get("max_tool_steps") or MAX_TOOL_STEPS)
 
     return StreamingResponse(
-        event_stream(),
+        _run_agent_turn(
+            conv_id=conv_id,
+            llm_messages=llm_messages,
+            tool_schemas=tool_schemas,
+            step_limit=step_limit,
+            gen=gen,
+        ),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=_SSE_HEADERS,
+    )
+
+
+@app.post("/api/conversations/{conv_id}/messages/{message_id}/continue")
+async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
+    conv = await db.get_conversation(conv_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    messages = conv.get("messages") or []
+    if not messages or messages[-1]["id"] != message_id or messages[-1]["role"] != "assistant":
+        raise HTTPException(status_code=409, detail="Only the latest assistant message can be continued")
+    continuation = await db.get_message_continuation(conv_id, message_id)
+    if not continuation:
+        raise HTTPException(status_code=409, detail="This message finished normally; nothing to continue")
+
+    preset = PRESETS.get(req.preset, PRESETS["thinking"])
+    system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
+    gen = _resolve_generation(req, preset)
+
+    llm_messages = _build_history_messages(conv, system_prompt, stop_at_message_id=message_id)
+    tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
+    step_limit = int(preset.get("max_tool_steps") or MAX_TOOL_STEPS)
+
+    return StreamingResponse(
+        _run_agent_turn(
+            conv_id=conv_id,
+            llm_messages=llm_messages,
+            tool_schemas=tool_schemas,
+            step_limit=step_limit,
+            gen=gen,
+            continuation=continuation,
+            existing_message_id=message_id,
+        ),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
     )

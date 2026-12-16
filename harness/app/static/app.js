@@ -2625,6 +2625,37 @@ function renderPresetPills() {
   });
 }
 
+const MAX_TOKENS_NO_LIMIT = 16896;
+
+function maxTokensLabel(value) {
+  const v = parseInt(value, 10);
+  return !v || v <= 0 || v >= MAX_TOKENS_NO_LIMIT ? "No limit" : String(v);
+}
+
+function setMaxTokensControl(value) {
+  const v = parseInt(value, 10);
+  $("#rng-max-tokens").value = !v || v <= 0 ? MAX_TOKENS_NO_LIMIT : v;
+  $("#val-max-tokens").textContent = maxTokensLabel(value);
+  syncRange($("#rng-max-tokens"));
+}
+
+function readMaxTokens() {
+  const v = parseInt($("#rng-max-tokens").value, 10);
+  return v >= MAX_TOKENS_NO_LIMIT ? 0 : v;
+}
+
+function generationParams() {
+  return {
+    preset: state.activePreset,
+    system_prompt: $("#system-prompt-input").value,
+    enabled_tools: [...state.enabledTools],
+    temperature: parseFloat($("#rng-temp").value),
+    top_p: parseFloat($("#rng-top-p").value),
+    max_tokens: readMaxTokens(),
+    enable_thinking: $("#chk-thinking").checked,
+  };
+}
+
 function applyPreset(presetId, updatePrompt = true) {
   const p = state.presets[presetId];
   if (!p) return;
@@ -2634,8 +2665,7 @@ function applyPreset(presetId, updatePrompt = true) {
   $("#val-temp").textContent = Number(p.temperature).toFixed(2);
   $("#rng-top-p").value = p.top_p;
   $("#val-top-p").textContent = Number(p.top_p).toFixed(2);
-  $("#rng-max-tokens").value = p.max_tokens;
-  $("#val-max-tokens").textContent = p.max_tokens;
+  setMaxTokensControl(p.max_tokens);
   if (updatePrompt) {
     $("#system-prompt-input").value = p.system_prompt;
   }
@@ -2919,6 +2949,9 @@ function renderMessages(messages, activeCompaction = null) {
 function buildMessageNode(msg) {
   const el = document.createElement("div");
   el.className = `msg ${msg.role}`;
+  if (msg.id) el.dataset.messageId = msg.id;
+  if (msg.truncated) el.dataset.truncated = "true";
+  el.messageContent = msg.content || "";
 
   const roleLabel = document.createElement("div");
   roleLabel.className = "msg-role";
@@ -2945,7 +2978,8 @@ function buildMessageNode(msg) {
     bubble.appendChild(txt);
   } else {
     const statusLine = document.createElement("div");
-    statusLine.className = "msg-status-line hidden";
+    statusLine.className = `msg-status-line ${msg.truncated ? "" : "hidden"}`;
+    if (msg.truncated) statusLine.textContent = TRUNCATED_TEXT;
     bubble.appendChild(statusLine);
 
     const thinkBox = document.createElement("details");
@@ -3064,7 +3098,9 @@ function buildMessageActions(el, msg) {
   add("Edit", notYet("Edit"));
   if (msg.role === "assistant") {
     add("Regenerate", notYet("Regenerate"));
-    add("Continue", notYet("Continue"));
+    if (msg.truncated && msg.id) {
+      add("Continue", () => continueMessage(el, msg.id));
+    }
   }
   add("Delete", notYet("Delete"));
   return bar;
@@ -3170,6 +3206,14 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text) return;
 
+  const truncatedEl = lastTruncatedAssistant();
+  if (truncatedEl && CONTINUE_WORDS.test(text) && !state.attachments.length) {
+    input.value = "";
+    input.style.height = "auto";
+    await continueMessage(truncatedEl, truncatedEl.dataset.messageId);
+    return;
+  }
+
   if (!state.activeConvId) {
     await createNewConversation();
   }
@@ -3185,6 +3229,44 @@ async function sendMessage() {
   const assistantEl = appendMessageNode({ role: "assistant", content: "", thinking: "", tool_events: [] });
   scrollToBottom();
 
+  await streamTurn(
+    `/api/conversations/${state.activeConvId}/chat`,
+    { ...generationParams(), message: text, attachments },
+    assistantEl,
+  );
+}
+
+const TRUNCATED_TEXT = "Stopped at the output token limit.";
+const CONTINUE_WORDS = /^(continue|go on|keep going|carry on)[.!]?$/i;
+
+function lastTruncatedAssistant() {
+  const nodes = $("#messages").querySelectorAll(":scope > .msg");
+  const last = nodes[nodes.length - 1];
+  return last && last.classList.contains("assistant") && last.dataset.truncated === "true" ? last : null;
+}
+
+async function continueMessage(assistantEl, messageId) {
+  if (state.streaming || !messageId || !state.activeConvId) return;
+  state.stickToBottom = true;
+  const actions = assistantEl.querySelector(".msg-actions");
+  if (actions) actions.replaceWith(buildMessageActions(assistantEl, { role: "assistant" }));
+  delete assistantEl.dataset.truncated;
+  const result = await streamTurn(
+    `/api/conversations/${state.activeConvId}/messages/${encodeURIComponent(messageId)}/continue`,
+    generationParams(),
+    assistantEl,
+    {
+      thinking: assistantEl.querySelector(".think-content").textContent || "",
+      content: assistantEl.messageContent || "",
+    },
+  );
+  if (!result.finished) {
+    await selectConversation(state.activeConvId);
+    showToast(`Continue did not finish: ${result.error || "unknown error"}`, "error");
+  }
+}
+
+async function streamTurn(url, body, assistantEl, seed = { thinking: "", content: "" }) {
   const statusLine = assistantEl.querySelector(".msg-status-line");
   const thinkBox = assistantEl.querySelector(".think-box");
   const thinkContent = assistantEl.querySelector(".think-content");
@@ -3199,8 +3281,11 @@ async function sendMessage() {
   setStreaming(true);
   state.abortController = new AbortController();
 
-  let accThinking = "";
-  let accContent = "";
+  let accThinking = seed.thinking;
+  let accContent = seed.content;
+  let truncated = false;
+  let finished = false;
+  let error = "";
   let renderScheduled = false;
 
   const scheduleMarkdownRender = () => {
@@ -3215,21 +3300,11 @@ async function sendMessage() {
   };
 
   try {
-    const res = await fetch(`/api/conversations/${state.activeConvId}/chat`, {
+    const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: state.abortController.signal,
-      body: JSON.stringify({
-        message: text,
-        preset: state.activePreset,
-        system_prompt: $("#system-prompt-input").value,
-        enabled_tools: [...state.enabledTools],
-        temperature: parseFloat($("#rng-temp").value),
-        top_p: parseFloat($("#rng-top-p").value),
-        max_tokens: parseInt($("#rng-max-tokens").value, 10),
-        enable_thinking: $("#chk-thinking").checked,
-        attachments,
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {
@@ -3304,14 +3379,20 @@ async function sendMessage() {
         } else if (evName === "metrics") {
           fillMetrics(metricsEl, payload);
         } else if (evName === "error") {
+          error = payload.message || "Generation failed";
           accContent += `\n\n> **Error:** ${payload.message || "Generation failed"}`;
           scheduleMarkdownRender();
         } else if (evName === "done") {
-          statusLine.classList.add("hidden");
+          finished = true;
+          truncated = !!payload.truncated;
+          if (payload.message_id) assistantEl.dataset.messageId = payload.message_id;
+          statusLine.classList.toggle("hidden", !truncated);
+          statusLine.textContent = truncated ? TRUNCATED_TEXT : "";
         }
       }
     }
   } catch (err) {
+    error = err.name === "AbortError" ? "Generation stopped" : err.message;
     if (err.name === "AbortError") {
       statusLine.textContent = "Generation stopped.";
     } else {
@@ -3322,6 +3403,18 @@ async function sendMessage() {
     }
   } finally {
     setStreaming(false);
+    assistantEl.messageContent = accContent;
+    if (finished) {
+      const messageId = assistantEl.dataset.messageId;
+      if (truncated) assistantEl.dataset.truncated = "true";
+      else delete assistantEl.dataset.truncated;
+      const actions = assistantEl.querySelector(".msg-actions");
+      if (actions) {
+        actions.replaceWith(
+          buildMessageActions(assistantEl, { role: "assistant", id: messageId, truncated, content: accContent }),
+        );
+      }
+    }
     try {
       const listRes = await fetch("/api/conversations");
       const listData = await listRes.json();
@@ -3332,6 +3425,7 @@ async function sendMessage() {
     } catch {}
     refreshContextUsage();
   }
+  return { finished, truncated, error };
 }
 
 function setStreaming(active) {
@@ -4246,7 +4340,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   $("#rng-temp").oninput = (ev) => ($("#val-temp").textContent = Number(ev.target.value).toFixed(2));
   $("#rng-top-p").oninput = (ev) => ($("#val-top-p").textContent = Number(ev.target.value).toFixed(2));
-  $("#rng-max-tokens").oninput = (ev) => ($("#val-max-tokens").textContent = ev.target.value);
+  $("#rng-max-tokens").oninput = (ev) => ($("#val-max-tokens").textContent = maxTokensLabel(ev.target.value));
 
   $("#chat-form").onsubmit = (ev) => {
     ev.preventDefault();

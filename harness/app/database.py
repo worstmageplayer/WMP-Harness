@@ -125,11 +125,18 @@ async def init_db() -> None:
                 tool_events_json TEXT NOT NULL DEFAULT '[]',
                 metrics_json TEXT NOT NULL DEFAULT '{}',
                 attachments_json TEXT NOT NULL DEFAULT '[]',
+                continuation_json TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             )
             """
         )
+        col_cursor = await db.execute("PRAGMA table_info(messages)")
+        msg_cols = {row[1] for row in await col_cursor.fetchall()}
+        if "continuation_json" not in msg_cols:
+            await db.execute(
+                "ALTER TABLE messages ADD COLUMN continuation_json TEXT NOT NULL DEFAULT ''"
+            )
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS context_compactions (
@@ -388,6 +395,7 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
                     "tool_events": json.loads(m["tool_events_json"] or "[]"),
                     "metrics": json.loads(m["metrics_json"] or "{}"),
                     "attachments": json.loads(m["attachments_json"] or "[]"),
+                    "truncated": bool(m["continuation_json"]),
                     "created_at": m["created_at"],
                 }
             )
@@ -447,6 +455,7 @@ async def add_message(
     tool_events: list[dict[str, Any]] | None = None,
     metrics: dict[str, Any] | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    continuation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     msg_id = uuid.uuid4().hex[:12]
     now = _now_iso()
@@ -459,8 +468,8 @@ async def add_message(
             """
             INSERT INTO messages (
                 id, conversation_id, role, content, thinking,
-                tool_events_json, metrics_json, attachments_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tool_events_json, metrics_json, attachments_json, continuation_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 msg_id,
@@ -471,6 +480,7 @@ async def add_message(
                 json.dumps(tool_events),
                 json.dumps(metrics),
                 json.dumps(attachments),
+                json.dumps(continuation) if continuation else "",
                 now,
             ),
         )
@@ -489,8 +499,56 @@ async def add_message(
         "tool_events": tool_events,
         "metrics": metrics,
         "attachments": attachments,
+        "truncated": bool(continuation),
         "created_at": now,
     }
+
+
+async def get_message_continuation(conversation_id: str, msg_id: str) -> dict[str, Any] | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT continuation_json FROM messages WHERE id = ? AND conversation_id = ?",
+            (msg_id, conversation_id),
+        )
+        row = await cursor.fetchone()
+    if not row or not row[0]:
+        return None
+    return json.loads(row[0])
+
+
+async def update_message(
+    conversation_id: str,
+    msg_id: str,
+    *,
+    content: str,
+    thinking: str,
+    tool_events: list[dict[str, Any]],
+    metrics: dict[str, Any],
+    continuation: dict[str, Any] | None,
+) -> None:
+    now = _now_iso()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            UPDATE messages SET content = ?, thinking = ?, tool_events_json = ?,
+                metrics_json = ?, continuation_json = ?
+            WHERE id = ? AND conversation_id = ?
+            """,
+            (
+                content,
+                thinking,
+                json.dumps(tool_events),
+                json.dumps(metrics),
+                json.dumps(continuation) if continuation else "",
+                msg_id,
+                conversation_id,
+            ),
+        )
+        await db.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (now, conversation_id),
+        )
+        await db.commit()
 
 
 def export_markdown(conv: dict[str, Any], assistant_label: str = "Assistant") -> str:

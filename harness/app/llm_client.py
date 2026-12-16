@@ -121,14 +121,16 @@ async def stream_chat_completion(
     top_k: int = 20,
     min_p: float = 0.01,
     presence_penalty: float = 0.0,
-    max_tokens: int = 4096,
+    max_tokens: int | None = None,
     enable_thinking: bool = True,
+    continue_final_message: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
     Streams normalized events from llama-server /v1/chat/completions:
       - {"type": "thinking_delta", "text": "..."}
       - {"type": "content_delta", "text": "..."}
-      - {"type": "completion_end", "content": "...", "thinking": "...", "tool_calls": [...], "metrics": {...}}
+      - {"type": "completion_end", "content": "...", "thinking": "...", "raw_content": "...",
+         "raw_thinking": "...", "finish_reason": "...", "tool_calls": [...], "metrics": {...}}
     """
     cfg = get_runtime_config()
     llama_base_url = cfg["llama_base_url"]
@@ -143,9 +145,13 @@ async def stream_chat_completion(
         "top_k": top_k,
         "min_p": min_p,
         "presence_penalty": presence_penalty,
-        "max_tokens": max_tokens,
         "chat_template_kwargs": {"enable_thinking": enable_thinking},
     }
+    if max_tokens is not None and max_tokens > 0:
+        payload["max_tokens"] = max_tokens
+    if continue_final_message:
+        payload["continue_final_message"] = True
+        payload["add_generation_prompt"] = False
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -158,6 +164,7 @@ async def stream_chat_completion(
     tool_calls_by_idx: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
     timings: dict[str, Any] = {}
+    finish_reason: str | None = None
     splitter = ThinkTagSplitter()
 
     timeout = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
@@ -190,6 +197,8 @@ async def stream_chat_completion(
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
+                if choices[0].get("finish_reason"):
+                    finish_reason = choices[0]["finish_reason"]
                 delta = choices[0].get("delta") or {}
 
                 # 1. Native reasoning_content field (llama.cpp --jinja thinking models)
@@ -263,10 +272,15 @@ async def stream_chat_completion(
     }
 
     assembled_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
+    raw_content = "".join(full_content)
+    raw_thinking = "".join(full_thinking)
     yield {
         "type": "completion_end",
-        "content": "".join(full_content).strip(),
-        "thinking": "".join(full_thinking).strip(),
+        "content": raw_content.strip(),
+        "thinking": raw_thinking.strip(),
+        "raw_content": raw_content,
+        "raw_thinking": raw_thinking,
+        "finish_reason": finish_reason,
         "tool_calls": assembled_calls,
         "metrics": metrics,
     }
