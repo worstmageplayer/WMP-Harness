@@ -103,6 +103,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-primary, .btn.btn-primary { height: var(--h-control); padding: 0 var(--s3); background: var(--accent); color: var(--accent-text); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .25), inset 0 1px 0 rgb(255 255 255 / .15); }
 .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .btn-danger, .btn.btn-danger { background: var(--bad); color: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); }
+@media (prefers-color-scheme: dark) { .btn-danger, .btn.btn-danger { color: #2a0f0c; } }
 .list .btn-primary, .list .btn-emerald, .list .btn-amber, .section .btn-primary { height: var(--h-control); padding: 0 var(--s3); background: var(--raised); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
 .btn-danger-ghost, .btn-kill { color: var(--bad); }
 button:disabled, .btn:disabled, .btn-primary:disabled { opacity: .45; cursor: not-allowed; filter: none; }
@@ -205,11 +206,15 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .conv-del-btn { width: 28px; height: 28px; justify-content: center; visibility: hidden; }
 .conv-del-btn svg { width: 14px; height: 14px; }
 .conv-item:hover .conv-del-btn, .conv-del-btn:focus-visible { visibility: visible; }
-.sidebar-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: var(--s3); padding: 2px; background: var(--sunken); box-shadow: var(--inset); border-radius: var(--r); }
+.sidebar-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: var(--s3) var(--s3) var(--s2); padding: 2px; background: var(--sunken); box-shadow: var(--inset); border-radius: var(--r); }
 .nav-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 48px; padding: 0; background: transparent; border: 0; border-radius: 4px; color: var(--text-3); cursor: pointer; font-size: 12px; }
 .nav-item .icon { width: 18px; height: 18px; }
 .nav-item:hover { color: var(--text); }
 .nav-item.active { background: var(--raised); color: var(--text); box-shadow: var(--shadow); }
+.sidebar-foot { padding: 0 var(--s3) var(--s3); }
+.btn-exit { width: 100%; }
+.btn-exit .icon { width: 16px; height: 16px; }
+.btn-exit:hover { color: var(--bad); }
 
 .view { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 .bar { display: flex; align-items: center; gap: var(--s2); height: 56px; padding: 0 var(--s3); box-shadow: inset 0 -1px 0 var(--line); flex: none; }
@@ -382,6 +387,15 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .legend-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--text-2); }
 
 .shutdown { position: fixed; inset: 0; display: grid; place-items: center; background: var(--base); z-index: 60; }
+.shut-card { display: flex; flex-direction: column; align-items: center; gap: var(--s2); padding: var(--s4); text-align: center; }
+.shut-card p { color: var(--text-2); }
+.shut-card code { padding: 2px 6px; border-radius: 4px; background: var(--sunken); }
+.qm { width: min(380px, 100%); display: flex; flex-direction: column; gap: var(--s2); padding: var(--s4); background: var(--base); border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / .3), 0 0 0 1px var(--line); }
+.qm-body { color: var(--text-2); }
+.qm-warn { display: flex; align-items: flex-start; gap: var(--s2); font-size: 13px; }
+.qm-warn .icon { width: 16px; height: 16px; margin-top: 2px; color: var(--warn); }
+.qm-foot { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }
+.qm-status { flex: 1; min-height: 20px; font-size: 13px; color: var(--text-2); }
 .toast-stack { position: fixed; right: var(--s4); bottom: var(--s4); display: flex; flex-direction: column; gap: var(--s2); z-index: 70; }
 .toast { min-width: 240px; max-width: 360px; padding: var(--s3) var(--s4); background: var(--text); color: var(--base); border-radius: var(--r); font-size: 13px; }
 .toast svg { display: none; }
@@ -552,6 +566,7 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
   .stat-num { font-size: 20px; }
   .modal-backdrop { padding: 0; place-items: end stretch; }
   .modal, .modal.wide, .modal.small { width: 100%; max-height: 92vh; border-radius: 10px 10px 0 0; }
+  .qm { width: 100%; border-radius: 10px 10px 0 0; }
   .cols { grid-template-columns: 1fr; }
 }
 

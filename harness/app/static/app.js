@@ -2119,11 +2119,27 @@ async function saveSettings(applyRestart) {
 // ---------------------------------------------------------------------------
 // Quit Harness Modal
 // ---------------------------------------------------------------------------
+function openQuitModal() {
+  if (state.shuttingDown) return;
+  $("#quit-modal-warn").classList.toggle("hidden", !state.streaming);
+  $("#quit-modal-status").textContent = "";
+  $("#btn-quit-cancel").disabled = false;
+  $("#btn-quit-confirm").disabled = false;
+  $("#quit-modal").classList.remove("hidden");
+  $("#btn-quit-cancel").focus();
+}
+
+function closeQuitModal() {
+  if (state.shuttingDown) return;
+  $("#quit-modal").classList.add("hidden");
+}
+
 async function confirmQuitHarness() {
-  const btn = $("#btn-quit-confirm");
-  btn.disabled = true;
-  btn.textContent = "Stopping...";
+  if (state.shuttingDown) return;
   state.shuttingDown = true;
+  $("#btn-quit-cancel").disabled = true;
+  $("#btn-quit-confirm").disabled = true;
+  $("#quit-modal-status").textContent = "Stopping llama-server\u2026";
   stopTaskManagerPolling();
   stopLogsStream();
   try {
@@ -4151,7 +4167,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-open-logs").onclick = openLogsModal;
   $("#btn-banner-logs").onclick = openLogsModal;
   $("#btn-open-settings").onclick = openSettingsModal;
-  $("#btn-quit-harness").onclick = () => $("#quit-modal").classList.remove("hidden");
+  $("#btn-quit-harness").onclick = openQuitModal;
 
   // Logs Modal
   $("#btn-logs-close").onclick = closeLogsModal;
@@ -4212,10 +4228,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   // Quit Modal
-  $("#btn-quit-close").onclick = () => $("#quit-modal").classList.add("hidden");
-  $("#btn-quit-cancel").onclick = () => $("#quit-modal").classList.add("hidden");
+  $("#btn-quit-cancel").onclick = closeQuitModal;
   $("#quit-modal").onclick = (ev) => {
-    if (ev.target.id === "quit-modal") $("#quit-modal").classList.add("hidden");
+    if (ev.target.id === "quit-modal") closeQuitModal();
   };
   $("#btn-quit-confirm").onclick = confirmQuitHarness;
 
@@ -4226,7 +4241,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!$("#handoff-modal").classList.contains("hidden")) closeHandoffModal();
     if (!$("#logs-modal").classList.contains("hidden")) closeLogsModal();
     if (!$("#settings-modal").classList.contains("hidden")) closeSettingsModal();
-    if (!$("#quit-modal").classList.contains("hidden")) $("#quit-modal").classList.add("hidden");
+    if (!$("#quit-modal").classList.contains("hidden")) closeQuitModal();
   });
 
   // Context Meter & Semantic Thread Compactor Modal

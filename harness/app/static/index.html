@@ -28,6 +28,10 @@
         <button type="button" id="nav-sandbox" class="nav-item" data-view="sandbox"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Sandbox</span></button>
         <button type="button" id="nav-tm" class="nav-item" data-view="task-manager"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>System</span></button>
       </nav>
+
+      <div class="sidebar-foot">
+        <button type="button" id="btn-quit-harness" class="btn-quiet btn-exit"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg><span>Quit harness</span></button>
+      </div>
     </aside>
 
     <main class="view chat-main" id="chat-view">
@@ -142,9 +146,6 @@
           <button type="button" id="btn-open-settings" class="btn" title="Server settings">Settings</button>
         </div>
 
-        <div class="group">
-          <button type="button" id="btn-quit-harness" class="btn-link danger" title="Stop llama-server and quit">Quit harness</button>
-        </div>
       </div>
 
       <div class="panel" id="tab-panel-controls">
@@ -537,12 +538,13 @@
     </div>
   </div>
 
-  <div class="modal-backdrop hidden" id="quit-modal" role="dialog" aria-modal="true" aria-labelledby="quit-modal-title">
-    <div class="modal small">
-      <div class="modal-head"><h2 id="quit-modal-title">Quit WMP Harness?</h2></div>
-      <div class="modal-body"><p>This stops llama-server and frees VRAM.</p></div>
-      <div class="modal-foot">
-        <button type="button" id="btn-quit-close" class="btn-quiet hidden" aria-label="Close">Close</button>
+  <div class="modal-backdrop hidden" id="quit-modal" role="dialog" aria-modal="true" aria-labelledby="quit-modal-title" aria-describedby="quit-modal-desc">
+    <div class="qm">
+      <h2 id="quit-modal-title">Quit WMP Harness?</h2>
+      <p class="qm-body" id="quit-modal-desc">Stops llama-server and closes this UI.</p>
+      <p class="qm-warn hidden" id="quit-modal-warn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><span>A reply is still generating and will be cut off.</span></p>
+      <div class="qm-foot">
+        <span class="qm-status" id="quit-modal-status" role="status" aria-live="polite"></span>
         <button type="button" id="btn-quit-cancel" class="btn">Cancel</button>
         <button type="button" id="btn-quit-confirm" class="btn btn-danger">Quit</button>
       </div>
@@ -550,7 +552,10 @@
   </div>
 
   <div class="shutdown hidden" id="shutdown-overlay">
-    <p>WMP Harness has stopped. You can close this tab.</p>
+    <div class="shut-card">
+      <h2>WMP Harness stopped</h2>
+      <p>Start it again with <code>./launch.sh</code> or the desktop shortcut.</p>
+    </div>
   </div>
 
   <div class="toast-stack" id="toast-stack"></div>
