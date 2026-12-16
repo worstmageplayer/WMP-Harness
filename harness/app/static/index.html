@@ -13,895 +13,537 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Left Sidebar: Brand, Navigation, Conversations & Compact Engine Dock -->
+    <div class="scrim" id="scrim" aria-hidden="true"></div>
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <div class="brand">
-          <div class="brand-badge">WMP</div>
-          <div class="brand-copy">
-            <div class="brand-title">WMP Harness</div>
-            <div class="brand-sub mono" id="model-badge-sub">llama.cpp · CUDA</div>
-          </div>
-        </div>
-
-        <nav class="nav-switcher" aria-label="Primary views">
-          <button type="button" id="nav-chat" class="nav-tab active" data-view="chat">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span>Chat</span>
-          </button>
-          <button type="button" id="nav-sandbox" class="nav-tab" data-view="sandbox">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-            <span>Sandbox</span>
-          </button>
-          <button type="button" id="nav-tm" class="nav-tab" data-view="task-manager" title="Linux Task Manager — CPU, RAM, GPU &amp; Processes" aria-label="Linux Task Manager">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-            <span>Monitor</span>
-          </button>
-        </nav>
-
-        <button type="button" id="btn-new-chat" class="btn-primary btn-full">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-          <span>New Chat</span>
-        </button>
-
-        <div class="conv-search-wrap">
-          <svg class="icon conv-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="search" id="conv-search" class="conv-search" placeholder="Filter conversations..." aria-label="Filter conversations" />
-        </div>
+      <div class="sidebar-top">
+        <div class="brand">WMP Harness</div>
+        <button type="button" id="btn-new-chat" class="btn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New chat</span></button>
+        <div class="search"><svg class="icon field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input type="search" id="conv-search" class="input" placeholder="Search chats" aria-label="Search chats" /></div>
       </div>
 
       <div class="conv-list" id="conv-list"></div>
 
-      <!-- Compact Bottom Engine Dock -->
-      <div class="status-card engine-dock" id="status-card">
-        <div class="dock-top">
-          <div class="status-row">
-            <span class="status-dot loading" id="status-dot"></span>
-            <span class="status-label" id="status-label">Connecting...</span>
-          </div>
-          <span class="quant-badge mono" id="sidebar-quant-badge">—</span>
-        </div>
-        <div class="status-detail" id="status-detail">Checking llama-server...</div>
-
-        <div class="quant-switcher" id="quant-switcher">
-          <div class="repo-controls">
-            <select id="sidebar-repo-select" class="quant-select repo-select" aria-label="Model Repository" title="Select cached Hugging Face GGUF repository">
-              <option value="">Loading models...</option>
-            </select>
-          </div>
-          <div class="quant-controls">
-            <select id="sidebar-quant-select" class="quant-select" aria-label="Model Quantization">
-              <option value="">—</option>
-            </select>
-            <button type="button" id="btn-quant-switch" class="pwr-btn quant-switch-btn" disabled title="Switch active model/quantization and restart llama-server">Switch</button>
-          </div>
-        </div>
-
-        <div class="mini-bars">
-          <div class="mini-bar-row">
-            <div class="mini-bar-head">
-              <span>RAM</span>
-              <span id="status-ram-text" class="mono">—</span>
-            </div>
-            <div class="bar-track"><div class="bar-fill bar-ram" id="status-ram-bar" style="width:0%"></div></div>
-          </div>
-          <div class="mini-bar-row">
-            <div class="mini-bar-head">
-              <span>VRAM</span>
-              <span id="status-vram-text" class="mono">—</span>
-            </div>
-            <div class="bar-track"><div class="bar-fill bar-vram" id="status-vram-bar" style="width:0%"></div></div>
-          </div>
-        </div>
-
-        <div class="status-meta">
-          <span id="status-ctx">CTX: —</span>
-          <span id="status-idle">IDLE: Off</span>
-        </div>
-
-        <div class="power-controls">
-          <button type="button" id="btn-docker-toggle" class="pwr-btn pwr-primary" title="Start or Stop llama-server" aria-label="Start or Stop llama-server">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-          </button>
-          <button type="button" id="btn-docker-restart" class="pwr-btn" title="Restart llama-server (applies .env changes)" aria-label="Restart llama-server">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-          </button>
-          <button type="button" id="btn-open-logs" class="pwr-btn" title="Stream live llama-server logs" aria-label="Live server logs">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          </button>
-          <button type="button" id="btn-open-settings" class="pwr-btn" title="Model &amp; tuning settings" aria-label="Settings">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>
-          </button>
-          <button type="button" id="btn-quit-harness" class="pwr-btn pwr-quit" title="Stop llama-server and exit local harness" aria-label="Quit Harness">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
-          </button>
-        </div>
-      </div>
+      <nav class="sidebar-nav" aria-label="Views">
+        <button type="button" id="nav-chat" class="nav-item active" data-view="chat"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Chat</span></button>
+        <button type="button" id="nav-sandbox" class="nav-item" data-view="sandbox"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Sandbox</span></button>
+        <button type="button" id="nav-tm" class="nav-item" data-view="task-manager"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>System</span></button>
+      </nav>
     </aside>
 
-    <!-- Main Chat Canvas -->
-    <main class="chat-main" id="chat-view">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button type="button" id="btn-toggle-sidebar" class="btn-icon-ghost" title="Toggle sidebar" aria-label="Toggle sidebar">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
-          </button>
-          <input id="chat-title-input" class="chat-title-input" type="text" value="New Chat" title="Click to rename chat" aria-label="Conversation title" />
-        </div>
-        <div class="topbar-center">
-          <div class="preset-pills" id="preset-pills" role="group" aria-label="Mode presets"></div>
-        </div>
-        <div class="topbar-right">
-          <button type="button" id="sandbox-trust-pill" class="trust-pill neutral" title="Click to open Sandbox &amp; Security manager">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span class="trust-pill-text">Air-Gapped · Checking...</span>
-          </button>
-          <button type="button" id="btn-export" class="btn-ghost" title="Export chat to Markdown">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>Export</span>
-          </button>
-          <button type="button" id="btn-toggle-drawer" class="btn-ghost active" title="Toggle Inspector Panel">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
-            <span>Inspector</span>
-          </button>
-        </div>
+    <main class="view chat-main" id="chat-view">
+      <header class="bar">
+        <button type="button" id="btn-toggle-sidebar" class="btn-icon" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+        <input id="chat-title-input" class="title-input" type="text" value="New chat" aria-label="Chat title" />
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-model-status" class="btn-quiet model-status" title="Model and server">
+          <span class="status-dot loading" id="status-dot" aria-hidden="true"></span>
+          <span class="status-model" id="status-model"></span><span class="status-label" id="status-label">Connecting</span>
+        </button>
+        <button type="button" id="btn-export" class="btn-quiet" title="Export as Markdown">Export</button>
+        <button type="button" id="btn-toggle-drawer" class="btn-quiet active" title="Show or hide the side panel">Panel</button>
       </header>
 
-      <div class="banner hidden" id="server-banner">
-        <span class="banner-dot"></span>
-        <span id="server-banner-text">Model is downloading or loading into GPU/RAM...</span>
-        <button type="button" id="btn-banner-logs" class="btn-tiny banner-action">View Logs</button>
-      </div>
-
-      <div class="banner banner-exfil hidden" id="security-exfil-banner" role="alert">
-        <svg class="icon banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-        <span id="security-exfil-text">Read-only host directories are whitelisted while web tools (web_search / fetch_url) are enabled.</span>
-        <div class="banner-actions">
-          <button type="button" id="btn-exfil-disable-web" class="btn-tiny">Disable Web Tools</button>
-          <button type="button" id="btn-exfil-open-sandbox" class="btn-tiny">Manage Sandbox</button>
-        </div>
-      </div>
-
-      <section class="messages" id="messages"></section>
+      <section class="messages" id="messages" role="log" aria-live="polite" aria-atomic="false"></section>
 
       <footer class="composer-wrap">
+        <button type="button" id="btn-jump-latest" class="btn jump-latest hidden">Jump to latest</button>
+        <div class="notice-slot">
+          <div class="notice hidden" id="server-banner">
+            <span class="notice-mark" aria-hidden="true">!</span>
+            <span id="server-banner-text">Model is loading</span>
+            <button type="button" id="btn-banner-logs" class="btn-link">Logs</button>
+          </div>
+          <div class="notice warn hidden" id="security-exfil-banner" role="alert">
+            <span class="notice-mark" aria-hidden="true">!</span>
+            <span id="security-exfil-text">Web tools are on while host folders are readable.</span>
+            <button type="button" id="btn-exfil-disable-web" class="btn-link">Turn off web tools</button>
+            <button type="button" id="btn-exfil-open-sandbox" class="btn-link">Sandbox</button>
+          </div>
+        </div>
         <div class="attachments-bar hidden" id="attachments-bar"></div>
         <form class="composer" id="chat-form">
-          <label class="icon-btn" title="Attach a text/code file to this prompt" aria-label="Attach file">
+          <label class="btn-icon" title="Attach a text file" aria-label="Attach file">
             <input type="file" id="attach-file-input" hidden accept=".txt,.md,.py,.js,.ts,.json,.yaml,.yml,.toml,.csv,.html,.css,.sh,.log,.sql,.rs,.go,.c,.cpp,.h" />
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </label>
-          <textarea
-            id="prompt-input"
-            rows="1"
-            placeholder="Ask anything... (Enter to send, Shift+Enter for newline)"
-          ></textarea>
-          <button type="submit" id="btn-send" class="btn-send" aria-label="Send message">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
-            <span>Send</span>
-          </button>
-          <button type="button" id="btn-stop" class="btn-stop hidden" aria-label="Stop generation">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="12" height="12" x="6" y="6" rx="2"/></svg>
-            <span>Stop</span>
-          </button>
-        </form>
-        <div class="composer-hint">
-          <span id="active-tools-summary">Tools: none</span>
-          <div id="context-meter-wrap" class="context-meter-wrap">
-            <button type="button" id="btn-context-meter" class="context-meter-pill" title="Inspect context breakdown &amp; compact conversation">
-              <span class="ctx-mini-track" aria-hidden="true"><span class="ctx-mini-fill" id="context-meter-bar" style="width:0%"></span></span>
-              <span id="context-meter-text" class="mono">0 / 32.8k (0%)</span>
-            </button>
-            <button type="button" id="btn-open-compact" class="btn-tiny btn-compact-trigger" title="Open Two-Pass Semantic Thread Compactor">
-              <span>Compact</span>
-            </button>
+          <textarea id="prompt-input" rows="1" placeholder="Message"></textarea>
+          <div class="send-slot">
+            <button type="submit" id="btn-send" class="btn btn-primary"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 7-7 7 7M12 19V5"/></svg><span>Send</span></button>
+            <button type="button" id="btn-stop" class="btn hidden"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg><span>Stop</span></button>
           </div>
-          <span class="mono composer-api-hint">OpenAI API: <code id="openai-api-hint">127.0.0.1:8080/v1</code></span>
+        </form>
+        <div class="composer-meta">
+          <div id="context-meter-wrap" class="ctx">
+            <button type="button" id="btn-context-meter" class="btn-link ctx-btn" title="Context breakdown">
+              <span class="meter" aria-hidden="true"><span class="meter-fill" id="context-meter-bar" style="width:0%"></span></span>
+              <span id="context-meter-text">0 / 32.8k</span>
+            </button>
+            <button type="button" id="btn-open-compact" class="btn-link">Compact</button>
+          </div>
+          <span id="active-tools-summary" class="meta-item">Tools: none</span>
+          <button type="button" id="sandbox-trust-pill" class="btn-link meta-item" title="Sandbox settings"><span class="trust-pill-text">Sandbox</span></button>
         </div>
       </footer>
     </main>
 
-    <!-- Tabbed Right Inspector Drawer -->
     <aside class="drawer" id="harness-drawer">
-      <div class="drawer-tabs" role="tablist" aria-label="Inspector sections">
-        <button type="button" id="tab-btn-controls" class="drawer-tab active" role="tab" aria-selected="true" data-tab="controls">Controls</button>
-        <button type="button" id="tab-btn-workbench" class="drawer-tab" role="tab" aria-selected="false" data-tab="workbench">
-          <span>Workbench</span>
-          <span class="tab-count hidden" id="drawer-workbench-badge">0</span>
-        </button>
-        <button type="button" id="tab-btn-workspace" class="drawer-tab" role="tab" aria-selected="false" data-tab="workspace">
-          <span>Workspace</span>
-          <span class="tab-count hidden" id="drawer-workspace-badge">0</span>
-        </button>
+      <div class="tabs" role="tablist" aria-label="Panel">
+        <button type="button" id="tab-btn-model" class="tab" role="tab" data-tab="model">Model</button>
+        <button type="button" id="tab-btn-controls" class="tab active" role="tab" data-tab="controls">Parameters</button>
+        <button type="button" id="tab-btn-workbench" class="tab" role="tab" data-tab="workbench">Workbench <span class="count hidden" id="drawer-workbench-badge">0</span></button>
+        <button type="button" id="tab-btn-workspace" class="tab" role="tab" data-tab="workspace">Files <span class="count hidden" id="drawer-workspace-badge">0</span></button>
       </div>
 
-      <!-- Tab 1: Controls -->
-      <div class="drawer-panel" id="tab-panel-controls">
-        <div class="drawer-section">
-          <div class="drawer-title">Agent Tools</div>
+      <div class="panel hidden" id="tab-panel-model">
+        <div class="group" id="status-card">
+          <p class="status-detail" id="status-detail">Checking llama-server</p>
+          <dl class="kv">
+            <dt>Quant</dt><dd><span id="model-badge-sub"></span> <span class="muted" id="sidebar-quant-badge">—</span></dd>
+            <dt>Context</dt><dd id="status-ctx">—</dd>
+            <dt>Idle stop</dt><dd id="status-idle">—</dd>
+            <dt>API</dt><dd><code id="openai-api-hint">127.0.0.1:8080/v1</code></dd>
+          </dl>
+        </div>
+
+        <div class="group">
+          <div class="field">
+            <span class="label">RAM <span class="muted" id="status-ram-text">—</span></span>
+            <span class="meter"><span class="meter-fill" id="status-ram-bar" style="width:0%"></span></span>
+          </div>
+          <div class="field">
+            <span class="label">VRAM <span class="muted" id="status-vram-text">—</span></span>
+            <span class="meter"><span class="meter-fill" id="status-vram-bar" style="width:0%"></span></span>
+          </div>
+        </div>
+
+        <div class="group" id="quant-switcher">
+          <label class="field">
+            <span class="label">Model</span>
+            <select id="sidebar-repo-select" class="input"><option value="">Loading</option></select>
+          </label>
+          <label class="field">
+            <span class="label">Quant</span>
+            <select id="sidebar-quant-select" class="input"><option value="">—</option></select>
+          </label>
+          <button type="button" id="btn-quant-switch" class="btn" disabled>Switch model</button>
+        </div>
+
+        <div class="group row">
+          <button type="button" id="btn-docker-toggle" class="btn" title="Start or stop llama-server" aria-label="Start or stop llama-server">Start</button>
+          <button type="button" id="btn-docker-restart" class="btn" title="Restart llama-server">Restart</button>
+          <button type="button" id="btn-open-logs" class="btn" title="Server logs">Logs</button>
+          <button type="button" id="btn-open-settings" class="btn" title="Server settings">Settings</button>
+        </div>
+
+        <div class="group">
+          <button type="button" id="btn-quit-harness" class="btn-link danger" title="Stop llama-server and quit">Quit harness</button>
+        </div>
+      </div>
+
+      <div class="panel" id="tab-panel-controls">
+        <div class="group">
+          <span class="label">Preset</span>
+          <div class="seg seg-full" id="preset-pills" role="group" aria-label="Preset"></div>
+        </div>
+        <div class="group">
+          <label class="switch-row">
+            <span>Thinking</span>
+            <input type="checkbox" class="switch" id="chk-thinking" checked />
+          </label>
+          <label class="field">
+            <span class="label">Temperature <span class="muted" id="val-temp">1.00</span></span>
+            <input type="range" id="rng-temp" min="0" max="1.5" step="0.05" value="1.0" />
+          </label>
+          <label class="field">
+            <span class="label">Top-p <span class="muted" id="val-top-p">0.95</span></span>
+            <input type="range" id="rng-top-p" min="0.1" max="1.0" step="0.05" value="0.95" />
+          </label>
+          <label class="field">
+            <span class="label">Max output tokens <span class="muted" id="val-max-tokens">8192</span></span>
+            <input type="range" id="rng-max-tokens" min="512" max="16384" step="512" value="8192" />
+          </label>
+        </div>
+
+        <div class="group">
+          <h3 class="group-title">Tools</h3>
           <div class="tool-list" id="tool-toggles"></div>
         </div>
 
-        <div class="drawer-section">
-          <div class="drawer-title">Generation Controls</div>
-          <label class="toggle-row">
-            <span>Enable Thinking Mode</span>
-            <input type="checkbox" id="chk-thinking" checked />
+        <div class="group">
+          <label class="field">
+            <span class="label">System prompt</span>
+            <textarea id="system-prompt-input" class="input" rows="8"></textarea>
           </label>
-
-          <div class="slider-group">
-            <div class="slider-header">
-              <span>Temperature</span>
-              <span id="val-temp" class="mono">1.00</span>
-            </div>
-            <input type="range" id="rng-temp" min="0" max="1.5" step="0.05" value="1.0" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-header">
-              <span>Top-P</span>
-              <span id="val-top-p" class="mono">0.95</span>
-            </div>
-            <input type="range" id="rng-top-p" min="0.1" max="1.0" step="0.05" value="0.95" />
-          </div>
-
-          <div class="slider-group">
-            <div class="slider-header">
-              <span>Max Output Tokens</span>
-              <span id="val-max-tokens" class="mono">8192</span>
-            </div>
-            <input type="range" id="rng-max-tokens" min="512" max="16384" step="512" value="8192" />
-          </div>
-        </div>
-
-        <div class="drawer-section">
-          <div class="drawer-title">System Prompt</div>
-          <textarea id="system-prompt-input" class="system-prompt-input" rows="5"></textarea>
         </div>
       </div>
 
-      <!-- Tab 2: Workbench -->
-      <div class="drawer-panel hidden" id="tab-panel-workbench">
-        <div class="drawer-section">
-          <div class="drawer-header-row">
-            <div class="drawer-title">Active Workbenches</div>
-            <button type="button" id="btn-drawer-manage-whitelist" class="btn-link">
-              <span>Manage Whitelist</span>
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-            </button>
-          </div>
-          <p class="drawer-helper">Isolated NVMe clones under <code>./data/workbench/</code>. Review diffs before applying merges to your source repository.</p>
-          <div class="workbench-drawer-list" id="drawer-workbench-list">
-            <div class="empty-muted">No active workbench clones.</div>
-          </div>
+      <div class="panel hidden" id="tab-panel-workbench">
+        <div class="group">
+          <div class="workbench-drawer-list" id="drawer-workbench-list"><p class="muted">No workbenches.</p></div>
+          <button type="button" id="btn-drawer-manage-whitelist" class="btn-link">Manage sandbox</button>
         </div>
       </div>
 
-      <!-- Tab 3: Workspace -->
-      <div class="drawer-panel hidden" id="tab-panel-workspace">
-        <div class="drawer-section">
-          <div class="drawer-header-row">
-            <div class="drawer-title">Workspace (./data/workspace)</div>
-            <label class="btn-tiny">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              <span>Upload</span>
-              <input type="file" id="workspace-upload-input" hidden />
-            </label>
-          </div>
-          <div class="workspace-list" id="workspace-list">
-            <div class="empty-muted">No files yet.</div>
-          </div>
+      <div class="panel hidden" id="tab-panel-workspace">
+        <div class="group">
+          <label class="btn">Upload<input type="file" id="workspace-upload-input" hidden /></label>
+          <div class="workspace-list" id="workspace-list"><p class="muted">No files.</p></div>
         </div>
       </div>
     </aside>
 
-    <!-- Sandbox & Security View -->
-    <main class="sandbox-main hidden" id="sandbox-view">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button type="button" id="btn-sandbox-sidebar" class="btn-icon-ghost" title="Toggle sidebar" aria-label="Toggle sidebar">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
-          </button>
-          <div class="view-title-group">
-            <h1 class="view-title">Sandbox &amp; Security</h1>
-            <span class="view-subtitle">Kernel bwrap isolation, directory whitelist &amp; NVMe workbench manager</span>
-          </div>
-        </div>
-        <div class="topbar-right">
-          <button type="button" id="btn-sandbox-refresh" class="btn-ghost" title="Refresh sandbox status">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-            <span>Refresh</span>
-          </button>
-        </div>
+    <main class="view sandbox-main hidden" id="sandbox-view">
+      <header class="bar">
+        <button type="button" id="btn-sandbox-sidebar" class="btn-icon" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+        <h1 class="view-title">Sandbox</h1>
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-sandbox-refresh" class="btn-quiet">Refresh</button>
       </header>
 
-      <div class="sandbox-body">
-        <div class="sb-unavailable hidden" id="sandbox-unavailable-banner">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-          <div>
-            <strong>Sandbox API offline or not yet mounted.</strong>
-            <span>Running in standalone UI mode — endpoints under <code>/api/sandbox/*</code> returned unavailable.</span>
-          </div>
-        </div>
+      <div class="page">
+        <div class="notice warn hidden" id="sandbox-unavailable-banner"><span class="notice-mark" aria-hidden="true">!</span><span>Sandbox API unavailable.</span></div>
 
-        <!-- Kernel Isolation Status Strip -->
-        <section class="kernel-strip" id="sandbox-kernel-strip">
-          <div class="kernel-strip-group">
-            <span class="kernel-badge neutral" id="sb-bwrap-badge">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              <span>Checking bwrap...</span>
-            </span>
-            <span class="kernel-detail" id="sb-bwrap-detail">Inspecting namespace sandbox availability</span>
-            <span class="kernel-badge indigo" id="sb-network-badge">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-              <span>Air-Gapped (--unshare-all)</span>
-            </span>
+        <section class="section" id="sandbox-kernel-strip">
+          <div class="row wrap">
+            <span class="badge" id="sb-bwrap-badge"><span>Checking bwrap</span></span>
+            <span class="muted" id="sb-bwrap-detail"></span>
+            <span class="badge" id="sb-network-badge"><span>No network</span></span>
           </div>
-          <div class="secret-patterns-row">
-            <span class="patterns-label">Secret Masking:</span>
-            <div class="pattern-pills" id="sb-secret-patterns"></div>
-          </div>
+          <details class="disclosure">
+            <summary>Masked files</summary>
+            <div class="row wrap" id="sb-secret-patterns"></div>
+          </details>
         </section>
 
-        <!-- Main Sandbox Grid -->
-        <div class="sb-grid">
-          <!-- Directory Whitelist Manager -->
-          <section class="sb-card">
-            <div class="sb-card-header">
-              <div>
-                <h2>Directory Whitelist (Read-Only Host Mounts)</h2>
-                <p>Zero host directories are readable until explicitly added here. Secrets like <code>.env</code> and SSH keys are masked with <code>/dev/null</code>.</p>
-              </div>
-            </div>
-
-            <div class="sb-add-row">
-              <input type="text" id="sb-whitelist-input" class="sb-input mono" placeholder="/path/to/your/projects" aria-label="Directory path to whitelist" />
-              <button type="button" id="btn-sb-whitelist-add" class="btn-primary">Check &amp; Add Directory</button>
-            </div>
-
-            <!-- Blocked Error Box (403) -->
-            <div class="sb-blocked-alert hidden" id="sb-whitelist-error" role="alert"></div>
-
-            <!-- High-Risk Confirmation Box (409) -->
-            <div class="sb-risk-box hidden" id="sb-risk-confirm-box">
-              <div class="sb-risk-title">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-                <span>High-Risk Directory Confirmation Required</span>
-              </div>
-              <div class="sb-risk-path mono" id="sb-risk-path"></div>
-              <ul class="sb-risk-reasons" id="sb-risk-reasons"></ul>
-              <label class="sb-confirm-check">
-                <input type="checkbox" id="chk-sb-confirm-risky" />
-                <span>I understand the risk and want to grant read-only access</span>
-              </label>
-              <div class="sb-risk-actions">
-                <button type="button" id="btn-sb-cancel-risky" class="btn-ghost">Cancel</button>
-                <button type="button" id="btn-sb-confirm-risky" class="btn-amber" disabled>Grant Read-Only Access</button>
-              </div>
-            </div>
-
-            <div class="sb-list" id="sb-whitelist-list">
-              <div class="empty-muted">No directories whitelisted yet.</div>
-            </div>
-          </section>
-
-          <!-- Auto-Discovered Git Repositories -->
-          <section class="sb-card">
-            <div class="sb-card-header">
-              <div>
-                <h2>Discovered Git Repositories</h2>
-                <p>Repositories automatically detected inside your whitelisted folders.</p>
-              </div>
-            </div>
-            <div class="sb-list" id="sb-repos-list">
-              <div class="empty-muted">Whitelist a directory containing Git repos to discover them here.</div>
-            </div>
-          </section>
-        </div>
-
-        <!-- NVMe Workbench Manager -->
-        <section class="sb-card">
-          <div class="sb-wb-header">
-            <div>
-              <h2>NVMe Workbench Manager (<code>./data/workbench/</code>)</h2>
-              <p>Isolated local clones where the assistant creates <code>wmp/&lt;slug&gt;</code> branches without touching your source working tree.</p>
-            </div>
-            <div class="sb-wb-controls">
-              <span class="kernel-badge neutral mono" id="sb-wb-prune-policy">Prune &gt; 3 days</span>
-              <button type="button" id="btn-sb-prune-stale" class="btn-ghost">Prune Stale</button>
-              <button type="button" id="btn-sb-clear-all" class="btn-danger-ghost">Clear All</button>
+        <section class="section">
+          <h2>Readable folders</h2>
+          <div class="row">
+            <input type="text" id="sb-whitelist-input" class="input grow" placeholder="/path/to/folder" aria-label="Folder path" />
+            <button type="button" id="btn-sb-whitelist-add" class="btn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add folder</span></button>
+          </div>
+          <div class="notice error hidden" id="sb-whitelist-error" role="alert"></div>
+          <div class="confirm hidden" id="sb-risk-confirm-box">
+            <strong>This folder looks sensitive.</strong>
+            <code id="sb-risk-path"></code>
+            <ul id="sb-risk-reasons"></ul>
+            <label class="check-row"><input type="checkbox" id="chk-sb-confirm-risky" /><span>Allow read-only access anyway</span></label>
+            <div class="row">
+              <button type="button" id="btn-sb-cancel-risky" class="btn">Cancel</button>
+              <button type="button" id="btn-sb-confirm-risky" class="btn" disabled>Allow</button>
             </div>
           </div>
+          <div class="list" id="sb-whitelist-list"><p class="muted">No folders.</p></div>
+        </section>
 
-          <div class="sb-wb-meter">
-            <div class="sb-wb-meter-head">
-              <span>Workbench Disk Usage</span>
-              <span id="sb-wb-usage" class="mono">0.0 / 2048 MB</span>
-            </div>
-            <div class="bar-track bar-lg"><div class="bar-fill bar-ram" id="sb-wb-bar" style="width:0%"></div></div>
-          </div>
+        <section class="section">
+          <h2>Repositories</h2>
+          <div class="list" id="sb-repos-list"><p class="muted">No repositories found.</p></div>
+        </section>
 
-          <div class="sb-wb-grid" id="sb-workbenches-list">
-            <div class="empty-muted">No active workbench clones.</div>
+        <section class="section">
+          <div class="row">
+            <h2 class="grow">Workbenches</h2>
+            <span class="muted" id="sb-wb-prune-policy">Prune after 3 days</span>
+            <button type="button" id="btn-sb-prune-stale" class="btn">Prune stale</button>
+            <button type="button" id="btn-sb-clear-all" class="btn-link danger">Clear all</button>
           </div>
+          <div class="field">
+            <span class="label">Disk <span class="muted" id="sb-wb-usage">0 / 2048 MB</span></span>
+            <span class="meter"><span class="meter-fill" id="sb-wb-bar" style="width:0%"></span></span>
+          </div>
+          <div class="list" id="sb-workbenches-list"><p class="muted">No workbenches.</p></div>
         </section>
       </div>
     </main>
 
-    <!-- Task Manager View (Linux Telemetry & Process Monitor) -->
-    <main class="tm-main hidden" id="task-manager-view">
-      <header class="topbar tm-topbar">
-        <div class="topbar-left">
-          <button type="button" id="btn-tm-sidebar" class="btn-icon-ghost" title="Toggle sidebar" aria-label="Toggle sidebar">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
-          </button>
-          <div class="tm-title-group">
-            <h1 class="tm-title">Linux Task Manager</h1>
-            <span class="tm-subtitle mono" id="tm-updated-label">Live host telemetry &amp; safe process control</span>
-          </div>
-        </div>
-        <div class="topbar-right">
-          <button type="button" id="btn-tm-autorefresh" class="btn-ghost active" title="Toggle 2-second auto-refresh">Auto-Refresh (2s)</button>
-          <button type="button" id="btn-tm-refresh" class="btn-ghost" title="Refresh telemetry and processes now">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-            <span>Refresh</span>
-          </button>
-        </div>
+    <main class="view tm-main hidden" id="task-manager-view">
+      <header class="bar">
+        <button type="button" id="btn-tm-sidebar" class="btn-icon" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
+        <h1 class="view-title">System</h1>
+        <span class="muted" id="tm-updated-label"></span>
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-tm-autorefresh" class="btn-quiet active" title="Refresh every 2 seconds">Auto-refresh</button>
+        <button type="button" id="btn-tm-refresh" class="btn-quiet">Refresh</button>
       </header>
 
-      <div class="tm-body">
-        <!-- 4 Hardware Telemetry Cards -->
-        <section class="hw-grid">
-          <div class="hw-card">
-            <div class="hw-card-head">
-              <span class="hw-label">CPU</span>
-              <span class="hw-big mono" id="tm-cpu-pct">—%</span>
-            </div>
-            <div class="hw-sub mono" id="tm-cpu-meta">Cores: — · Load: —</div>
+      <div class="page">
+        <section class="stats">
+          <div class="stat">
+            <div class="stat-head"><span>CPU</span><span class="stat-num" id="tm-cpu-pct">—</span></div>
+            <div class="muted" id="tm-cpu-meta">—</div>
             <div class="core-grid" id="tm-core-grid"></div>
           </div>
-
-          <div class="hw-card">
-            <div class="hw-card-head">
-              <span class="hw-label">Memory (RAM)</span>
-              <span class="hw-big mono" id="tm-ram-pct">—%</span>
-            </div>
-            <div class="hw-sub mono" id="tm-ram-meta">— / — GB</div>
-            <div class="bar-track bar-lg"><div class="bar-fill bar-ram" id="tm-ram-bar" style="width:0%"></div></div>
-            <div class="hw-foot mono" id="tm-ram-avail">Available: — GB</div>
+          <div class="stat">
+            <div class="stat-head"><span>RAM</span><span class="stat-num" id="tm-ram-pct">—</span></div>
+            <div class="muted" id="tm-ram-meta">—</div>
+            <span class="meter"><span class="meter-fill" id="tm-ram-bar" style="width:0%"></span></span>
+            <div class="muted" id="tm-ram-avail"></div>
           </div>
-
-          <div class="hw-card">
-            <div class="hw-card-head">
-              <span class="hw-label">Swap</span>
-              <span class="hw-big mono" id="tm-swap-pct">—%</span>
-            </div>
-            <div class="hw-sub mono" id="tm-swap-meta">— / — GB</div>
-            <div class="bar-track bar-lg"><div class="bar-fill bar-swap" id="tm-swap-bar" style="width:0%"></div></div>
-            <div class="hw-foot mono" id="tm-swap-free">Free: — GB</div>
+          <div class="stat">
+            <div class="stat-head"><span>Swap</span><span class="stat-num" id="tm-swap-pct">—</span></div>
+            <div class="muted" id="tm-swap-meta">—</div>
+            <span class="meter"><span class="meter-fill" id="tm-swap-bar" style="width:0%"></span></span>
+            <div class="muted" id="tm-swap-free"></div>
           </div>
-
-          <div class="hw-card">
-            <div class="hw-card-head">
-              <span class="hw-label" id="tm-gpu-name">NVIDIA GPU</span>
-              <span class="hw-big mono" id="tm-gpu-vram-pct">—%</span>
-            </div>
-            <div class="hw-sub mono" id="tm-gpu-vram-meta">VRAM: —</div>
-            <div class="bar-track bar-lg"><div class="bar-fill bar-vram" id="tm-gpu-vram-bar" style="width:0%"></div></div>
-            <div class="hw-foot mono" id="tm-gpu-extra">Util: — · Temp: — · Power: —</div>
+          <div class="stat">
+            <div class="stat-head"><span id="tm-gpu-name">GPU</span><span class="stat-num" id="tm-gpu-vram-pct">—</span></div>
+            <div class="muted" id="tm-gpu-vram-meta">—</div>
+            <span class="meter"><span class="meter-fill" id="tm-gpu-vram-bar" style="width:0%"></span></span>
+            <div class="muted" id="tm-gpu-extra"></div>
           </div>
         </section>
 
-        <!-- Process Toolbar -->
-        <section class="tm-toolbar">
-          <input type="search" id="tm-search" class="tm-search" placeholder="Search apps, PIDs, or commands..." />
-
-          <div class="seg-toggle" role="group" aria-label="Process grouping">
-            <button type="button" id="btn-tm-grouped" class="seg-btn active">Grouped by App</button>
+        <section class="row">
+          <div class="search grow"><svg class="icon field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input type="search" id="tm-search" class="input" placeholder="Search processes" aria-label="Search processes" /></div>
+          <div class="seg" role="group" aria-label="Grouping">
+            <button type="button" id="btn-tm-grouped" class="seg-btn active">By app</button>
             <button type="button" id="btn-tm-allpids" class="seg-btn">All PIDs</button>
           </div>
-
-          <label class="tm-check">
-            <input type="checkbox" id="chk-tm-system" />
-            <span>Show System (Read-Only)</span>
-          </label>
-
-          <span class="tm-count mono" id="tm-proc-count">0 items</span>
+          <label class="check-row"><input type="checkbox" id="chk-tm-system" /><span>System</span></label>
+          <span class="muted" id="tm-proc-count"></span>
         </section>
 
-        <!-- Sortable Process Table -->
-        <section class="tm-table-wrap">
-          <table class="tm-table">
+        <section class="table-wrap">
+          <table class="table">
             <thead>
               <tr>
-                <th class="sortable" data-sort="name">App / Name <span class="sort-ind"></span></th>
-                <th class="sortable num" data-sort="pid">PID / Count <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="name">Name <span class="sort-ind"></span></th>
+                <th class="sortable num" data-sort="pid">PID <span class="sort-ind"></span></th>
                 <th class="sortable num active-sort" data-sort="ram_mib">RAM <span class="sort-ind">▼</span></th>
                 <th class="sortable num" data-sort="vram_mib">VRAM <span class="sort-ind"></span></th>
-                <th class="sortable num" data-sort="cpu_pct">CPU % <span class="sort-ind"></span></th>
+                <th class="sortable num" data-sort="cpu_pct">CPU <span class="sort-ind"></span></th>
                 <th class="sortable" data-sort="status">Status <span class="sort-ind"></span></th>
-                <th class="col-actions">Actions</th>
+                <th class="col-actions"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody id="tm-proc-tbody">
-              <tr><td colspan="7" class="tm-empty">Loading processes...</td></tr>
-            </tbody>
+            <tbody id="tm-proc-tbody"><tr><td colspan="7" class="muted">Loading</td></tr></tbody>
           </table>
         </section>
       </div>
     </main>
   </div>
 
-  <!-- Diff & Merge Review Modal -->
   <div class="modal-backdrop hidden" id="handoff-modal" role="dialog" aria-modal="true" aria-labelledby="handoff-modal-title">
-    <div class="modal modal-wide">
-      <div class="modal-header">
-        <div class="modal-title-row">
-          <h2 id="handoff-modal-title">Diff &amp; Merge Review</h2>
-          <span class="handoff-branch-pill mono" id="hm-branch-pill">—</span>
-        </div>
-        <div class="modal-header-actions">
-          <button type="button" id="btn-hm-refresh" class="btn-ghost" title="Re-check source branch and diff">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-            <span>Refresh</span>
-          </button>
-          <button type="button" id="btn-handoff-close" class="btn-icon-ghost" aria-label="Close">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-          </button>
+    <div class="modal wide">
+      <div class="modal-head">
+        <h2 id="handoff-modal-title">Review changes</h2>
+        <code id="hm-branch-pill">—</code>
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-hm-refresh" class="btn-quiet">Refresh</button>
+        <button type="button" id="btn-handoff-close" class="btn-quiet" aria-label="Close">Close</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted hidden" id="hm-loading">Loading diff</p>
+        <div class="notice error hidden" id="hm-error" role="alert"></div>
+        <div id="hm-content">
+          <dl class="kv">
+            <dt>Source</dt><dd><code id="hm-source-repo">—</code></dd>
+            <dt>Branch</dt><dd id="hm-branch-status">—</dd>
+          </dl>
+          <div class="notice error hidden" id="hm-branch-mismatch" role="alert"></div>
+          <div class="notice warn hidden" id="hm-source-dirty-box">
+            <span>Source has uncommitted changes.</span>
+            <label class="check-row"><input type="checkbox" id="chk-hm-allow-dirty" /><span>Merge anyway</span></label>
+          </div>
+          <div class="notice warn hidden" id="hm-warnings"></div>
+          <div class="notice ok hidden" id="hm-merge-success-box"></div>
+          <div class="notice error hidden" id="hm-conflict-box" role="alert">
+            <strong>Merge conflicted and was aborted. Your repo is unchanged.</strong>
+            <button type="button" id="btn-hm-send-conflict" class="btn">Send conflict to chat</button>
+            <pre class="pre" id="hm-conflict-output"></pre>
+          </div>
+          <h3>Commits <span class="muted" id="hm-diff-stat"></span></h3>
+          <ul class="handoff-commits" id="hm-commits"></ul>
+          <h3>Diff</h3>
+          <div class="diff-viewer" id="hm-diff-view"></div>
+          <details class="disclosure">
+            <summary>Git commands</summary>
+            <button type="button" id="btn-hm-copy-commands" class="btn-link">Copy</button>
+            <pre class="pre" id="hm-commands-block"></pre>
+          </details>
         </div>
       </div>
-
-      <div class="modal-body hm-body">
-        <div class="empty-muted hidden" id="hm-loading">Loading diff &amp; live source repository checks...</div>
-        <div class="sb-blocked-alert hidden" id="hm-error" role="alert"></div>
-
-        <div id="hm-content" class="hm-content">
-          <div class="hm-meta-grid">
-            <div class="hm-meta-item">
-              <span class="hm-meta-label">Source Repository</span>
-              <code id="hm-source-repo" class="hm-meta-val mono">—</code>
-            </div>
-            <div class="hm-meta-item">
-              <span class="hm-meta-label">Target vs Current Source Branch</span>
-              <span id="hm-branch-status" class="hm-meta-val mono">—</span>
-            </div>
-          </div>
-
-          <div class="hm-alert-danger hidden" id="hm-branch-mismatch" role="alert"></div>
-
-          <div class="hm-alert-warn hidden" id="hm-source-dirty-box">
-            <div>
-              <strong>Source repository has uncommitted changes.</strong>
-              <span>Merging while dirty can mix proposed changes with uncommitted edits.</span>
-            </div>
-            <label class="sb-confirm-check">
-              <input type="checkbox" id="chk-hm-allow-dirty" />
-              <span>Allow merge into dirty working tree (<code>allow_dirty</code>)</span>
-            </label>
-          </div>
-
-          <div class="hm-alert-warn hidden" id="hm-warnings"></div>
-
-          <div class="hm-alert-success hidden" id="hm-merge-success-box"></div>
-
-          <div class="hm-conflict-box hidden" id="hm-conflict-box" role="alert">
-            <div class="hm-conflict-head">
-              <strong>Merge conflicted and was safely aborted — your repo is untouched.</strong>
-              <button type="button" id="btn-hm-send-conflict" class="btn-primary btn-sm">Send Conflict to Assistant</button>
-            </div>
-            <pre class="tool-pre hm-conflict-pre" id="hm-conflict-output"></pre>
-          </div>
-
-          <div class="hm-section">
-            <div class="hm-section-head">
-              <h3>Proposed Commits</h3>
-              <span class="mono hm-stat" id="hm-diff-stat"></span>
-            </div>
-            <ul class="handoff-commits" id="hm-commits"></ul>
-          </div>
-
-          <div class="hm-section">
-            <div class="hm-section-head">
-              <h3>Unified Diff</h3>
-            </div>
-            <div class="diff-viewer mono" id="hm-diff-view"></div>
-          </div>
-
-          <div class="hm-section">
-            <div class="hm-section-head">
-              <h3>Manual Git Commands</h3>
-              <button type="button" id="btn-hm-copy-commands" class="btn-tiny">Copy Commands</button>
-            </div>
-            <pre class="tool-pre" id="hm-commands-block"></pre>
-          </div>
-        </div>
-      </div>
-
-      <div class="modal-footer modal-footer-bar">
-        <button type="button" id="btn-hm-cancel" class="btn-ghost">Close</button>
-        <button type="button" id="btn-hm-apply-merge" class="btn-emerald">Confirm &amp; Apply Merge</button>
+      <div class="modal-foot">
+        <button type="button" id="btn-hm-cancel" class="btn">Close</button>
+        <button type="button" id="btn-hm-apply-merge" class="btn btn-primary">Merge</button>
       </div>
     </div>
   </div>
 
-  <!-- Live Server Logs Modal -->
   <div class="modal-backdrop hidden" id="logs-modal" role="dialog" aria-modal="true" aria-labelledby="logs-modal-title">
-    <div class="modal modal-wide">
-      <div class="modal-header">
-        <div class="modal-title-row">
-          <h2 id="logs-modal-title">Live llama-server Logs</h2>
-          <span class="live-pill" id="logs-stream-status">Disconnected</span>
-        </div>
-        <div class="modal-header-actions">
-          <label class="tm-check">
-            <input type="checkbox" id="chk-logs-autoscroll" checked />
-            <span>Auto-scroll</span>
-          </label>
-          <button type="button" id="btn-logs-clear" class="btn-ghost">Clear</button>
-          <button type="button" id="btn-logs-close" class="btn-ghost">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-            <span>Close</span>
-          </button>
-        </div>
+    <div class="modal wide">
+      <div class="modal-head">
+        <h2 id="logs-modal-title">Server logs</h2>
+        <span class="muted" id="logs-stream-status">Disconnected</span>
+        <div class="bar-spacer"></div>
+        <label class="check-row"><input type="checkbox" id="chk-logs-autoscroll" checked /><span>Follow</span></label>
+        <button type="button" id="btn-logs-clear" class="btn-quiet">Clear</button>
+        <button type="button" id="btn-logs-close" class="btn-quiet">Close</button>
       </div>
-      <pre class="logs-output" id="logs-output"></pre>
+      <pre class="pre logs" id="logs-output"></pre>
     </div>
   </div>
 
-  <!-- Model & Tuning Settings Modal -->
   <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="modal">
-      <div class="modal-header">
-        <h2 id="settings-modal-title">Model &amp; Tuning Settings</h2>
-        <button type="button" id="btn-settings-close" class="btn-icon-ghost" aria-label="Close">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
+      <div class="modal-head">
+        <h2 id="settings-modal-title">Server settings</h2>
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-settings-close" class="btn-quiet" aria-label="Close">Close</button>
       </div>
       <form id="settings-form" class="modal-body">
-        <div class="form-row hidden" id="set-cached-repo-row">
-          <label for="set-cached-repo-select">Locally Cached Repositories</label>
-          <select id="set-cached-repo-select"></select>
+        <label class="field hidden" id="set-cached-repo-row">
+          <span class="label">Downloaded models</span>
+          <select id="set-cached-repo-select" class="input"></select>
+        </label>
+        <div class="cols">
+          <label class="field"><span class="label">Hugging Face repo</span><input type="text" id="set-model-repo" class="input" placeholder="owner/model-GGUF" /></label>
+          <label class="field"><span class="label">Display name</span><input type="text" id="set-model-alias" class="input" /></label>
         </div>
-
-        <div class="form-grid-2">
-          <div class="form-row">
-            <label for="set-model-repo">Hugging Face Repo (<code>MODEL_REPO</code>)</label>
-            <input type="text" id="set-model-repo" placeholder="owner/model-GGUF" />
-          </div>
-          <div class="form-row">
-            <label for="set-model-alias">Model Alias (<code>MODEL_ALIAS</code>)</label>
-            <input type="text" id="set-model-alias" placeholder="Display name" />
-          </div>
-        </div>
-
-        <div class="form-row">
-          <label for="set-quant-select">Model Quantization (<code>MODEL_QUANT</code>)</label>
-          <select id="set-quant-select">
-            <option value="custom">Custom quant...</option>
-          </select>
-          <input type="text" id="set-quant-custom" class="hidden" placeholder="e.g. Q4_K_M" />
-        </div>
-
-        <div class="form-row">
-          <label for="set-ctx-size">Context Size (<code>CTX_SIZE</code>)</label>
-          <div class="ctx-control-row">
+        <label class="field">
+          <span class="label">Quant</span>
+          <select id="set-quant-select" class="input"><option value="custom">Custom</option></select>
+          <input type="text" id="set-quant-custom" class="input hidden" placeholder="Q4_K_M" />
+        </label>
+        <div class="field">
+          <label class="label" for="set-ctx-size">Context size</label>
+          <div class="row">
             <div class="num-stepper">
-              <button type="button" class="stepper-btn" data-dir="-1" aria-label="Decrease Context Size" title="Decrease by 1024">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg>
-              </button>
-              <input type="number" id="set-ctx-size" min="1024" max="262144" step="1024" />
-              <button type="button" class="stepper-btn" data-dir="1" aria-label="Increase Context Size" title="Increase by 1024">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-              </button>
+              <button type="button" class="stepper-btn" data-dir="-1" aria-label="Decrease">−</button>
+              <input type="number" id="set-ctx-size" class="input" min="1024" max="262144" step="1024" />
+              <button type="button" class="stepper-btn" data-dir="1" aria-label="Increase">+</button>
             </div>
-            <button type="button" id="btn-ctx-max-fit" class="btn-max-fit" title="Set Context Size to maximum safe hardware fit">Max (Fit)</button>
+            <button type="button" id="btn-ctx-max-fit" class="btn">Max that fits</button>
           </div>
-          <div id="ctx-fit-hint" class="ctx-fit-hint mono">Estimating hardware context fit...</div>
-          <div id="ctx-quick-chips" class="ctx-quick-chips" role="group" aria-label="Quick context size presets"></div>
+          <span class="muted" id="ctx-fit-hint"></span>
+          <div class="row wrap" id="ctx-quick-chips" role="group" aria-label="Context presets"></div>
         </div>
-
-        <div class="form-grid-2">
-          <div class="form-row">
-            <label for="set-vram-fit">VRAM Headroom MiB (<code>VRAM_FIT_TARGET_MIB</code>)</label>
-            <div class="num-stepper">
-              <button type="button" class="stepper-btn" data-dir="-1" aria-label="Decrease VRAM Headroom" title="Decrease by 128 MiB">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg>
-              </button>
-              <input type="number" id="set-vram-fit" min="0" max="65536" step="128" />
-              <button type="button" class="stepper-btn" data-dir="1" aria-label="Increase VRAM Headroom" title="Increase by 128 MiB">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-              </button>
+        <details class="disclosure">
+          <summary>Advanced</summary>
+          <div class="cols">
+            <div class="field">
+              <label class="label" for="set-vram-fit">VRAM headroom (MiB)</label>
+              <div class="num-stepper">
+                <button type="button" class="stepper-btn" data-dir="-1" aria-label="Decrease">−</button>
+                <input type="number" id="set-vram-fit" class="input" min="0" max="65536" step="128" />
+                <button type="button" class="stepper-btn" data-dir="1" aria-label="Increase">+</button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="label" for="set-cpu-threads">CPU threads</label>
+              <div class="num-stepper">
+                <button type="button" class="stepper-btn" data-dir="-1" aria-label="Decrease">−</button>
+                <input type="number" id="set-cpu-threads" class="input" min="1" max="256" step="1" />
+                <button type="button" class="stepper-btn" data-dir="1" aria-label="Increase">+</button>
+              </div>
             </div>
           </div>
-          <div class="form-row">
-            <label for="set-cpu-threads">CPU Threads (<code>CPU_THREADS</code>)</label>
-            <div class="num-stepper">
-              <button type="button" class="stepper-btn" data-dir="-1" aria-label="Decrease CPU Threads" title="Decrease by 1">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/></svg>
-              </button>
-              <input type="number" id="set-cpu-threads" min="1" max="256" step="1" />
-              <button type="button" class="stepper-btn" data-dir="1" aria-label="Increase CPU Threads" title="Increase by 1">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="form-row">
-          <label for="set-idle-stop">Idle Auto-Stop (<code>IDLE_STOP_MINUTES</code>)</label>
-          <select id="set-idle-stop">
-            <option value="0">Off (never auto-stop)</option>
-            <option value="15">15 minutes</option>
-            <option value="30">30 minutes</option>
-            <option value="60">60 minutes</option>
-          </select>
-        </div>
-
-        <div class="form-row">
-          <label for="set-extra-args">Extra <code>llama-server</code> Args (<code>LLAMA_EXTRA_ARGS</code>)</label>
-          <input type="text" id="set-extra-args" class="mono" placeholder="Optional, e.g. --load-mode mmap --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2" />
-          <div class="settings-subhint">Model-specific flags appended to <code>llama-server</code>. Leave blank for generic GGUF models.</div>
-        </div>
-
-        <div class="settings-note">
-          <span>HF Token: <strong id="set-hf-status">—</strong> (edited only in local <code>.env</code>, never exposed to UI)</span>
-        </div>
-
-        <div class="modal-footer">
-          <button type="button" id="btn-settings-cancel" class="btn-ghost">Cancel</button>
-          <button type="button" id="btn-settings-save" class="btn-ghost">Save to .env</button>
-          <button type="submit" id="btn-settings-save-restart" class="btn-primary">Save &amp; Restart Model</button>
+          <label class="field">
+            <span class="label">Stop when idle</span>
+            <select id="set-idle-stop" class="input">
+              <option value="0">Never</option>
+              <option value="15">15 min</option>
+              <option value="30">30 min</option>
+              <option value="60">60 min</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="label">Extra llama-server args</span>
+            <input type="text" id="set-extra-args" class="input mono" />
+          </label>
+          <p class="muted">HF token: <span id="set-hf-status">—</span></p>
+        </details>
+        <div class="modal-foot">
+          <button type="button" id="btn-settings-cancel" class="btn">Cancel</button>
+          <button type="button" id="btn-settings-save" class="btn">Save</button>
+          <button type="submit" id="btn-settings-save-restart" class="btn btn-primary">Save and restart</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- Semantic Thread Compactor Modal -->
   <div class="modal-backdrop hidden" id="compact-modal" role="dialog" aria-modal="true" aria-labelledby="compact-modal-title">
-    <div class="modal modal-wide compact-modal">
-      <div class="modal-header">
-        <div class="modal-title-row">
-          <h2 id="compact-modal-title">Semantic Thread Compactor</h2>
-          <span class="compact-token-badge mono" id="compact-modal-token-badge">0 / 32,768 tok (0%)</span>
-        </div>
-        <div class="modal-header-actions">
-          <button type="button" id="btn-toggle-full-conv" class="btn-ghost">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-            <span>Reveal Full Conversation</span>
-          </button>
-          <button type="button" id="btn-compact-close" class="btn-icon-ghost" aria-label="Close">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="modal-body compact-modal-body">
-        <!-- Segmented Context Breakdown -->
-        <section class="compact-breakdown-card">
-          <div class="compact-breakdown-bar" id="compact-breakdown-bar" role="img" aria-label="Context token breakdown"></div>
-          <div class="compact-breakdown-legend" id="compact-breakdown-legend"></div>
-        </section>
-
-        <!-- Collapsible Full Conversation Drawer -->
-        <section class="compact-full-conv-drawer hidden" id="compact-full-conv-drawer">
-          <div class="compact-drawer-head">
-            <h3>Full Active Conversation</h3>
-            <span class="muted-note">Ordered turns &amp; attachments currently sent to the model</span>
-          </div>
-          <div class="compact-full-conv-list" id="compact-full-conv-list"></div>
-        </section>
-
-        <!-- Offline Notice (when llama-server is stopped) -->
-        <div class="compact-offline-notice hidden" id="compact-offline-notice" role="alert">
-          <div class="compact-offline-copy">
-            <strong>llama-server is offline or loading.</strong>
-            <span id="compact-offline-detail">Start llama-server in the sidebar to run semantic thread analysis. You can still inspect the live context breakdown and full conversation above.</span>
-          </div>
-          <button type="button" id="btn-compact-offline-retry" class="btn-ghost btn-sm">Retry Analysis</button>
-        </div>
-
-        <!-- Empty Conversation Notice -->
-        <div class="compact-empty-notice hidden" id="compact-empty-notice">
-          <strong>No active messages to compact.</strong>
-          <span>Send a few messages first, then use the Two-Pass Semantic Thread Compactor to cluster and condense older topics.</span>
-        </div>
-
-        <!-- Step 1: Topic Threads Triage -->
-        <div id="compact-step-1" class="compact-step">
-          <div class="compact-loading hidden" id="compact-step1-loading">
-            <span class="compact-spinner" aria-hidden="true"></span>
-            <div>
-              <strong>Pass 1: Analyzing topic threads...</strong>
-              <div class="muted-note">Grouping non-contiguous turns and recommending fidelity levels.</div>
-            </div>
-          </div>
-
-          <div id="compact-step1-content" class="compact-step1-content hidden">
-            <div class="compact-triage-toolbar">
-              <div class="compact-triage-title">Topic Threads &amp; Fidelity Triage</div>
-              <div class="compact-bulk-actions" role="group" aria-label="Bulk fidelity presets">
-                <button type="button" id="btn-bulk-model-picks" class="btn-tiny">Model Picks</button>
-                <button type="button" id="btn-bulk-all-preserve" class="btn-tiny">All Preserve</button>
-                <button type="button" id="btn-bulk-all-standard" class="btn-tiny">All Standard</button>
-              </div>
-            </div>
-
-            <div class="compact-threads-list" id="compact-threads-list"></div>
-
-            <div class="compact-questions-block hidden" id="compact-questions-block">
-              <div class="compact-subhead">Clarifying Questions from Model</div>
-              <div class="compact-questions-list" id="compact-questions-list"></div>
-            </div>
-
-            <div class="form-row compact-extra-row">
-              <label for="compact-custom-instructions">Extra instructions for compaction (optional)</label>
-              <input type="text" id="compact-custom-instructions" class="compact-text-input" placeholder="e.g., Keep exact SQLite column names and drop failed debugging attempts..." />
-            </div>
-          </div>
-        </div>
-
-        <!-- Step 2: Color-Coded Editable Preview -->
-        <div id="compact-step-2" class="compact-step hidden">
-          <div class="compact-loading hidden" id="compact-step2-loading">
-            <span class="compact-spinner" aria-hidden="true"></span>
-            <div>
-              <strong>Pass 2: Synthesizing compacted memory...</strong>
-              <div class="muted-note">Applying your per-thread fidelity selections and excluding discarded tangents.</div>
-            </div>
-          </div>
-
-          <div id="compact-step2-content" class="compact-step2-content hidden">
-            <div class="compact-preview-stats" id="compact-preview-stats"></div>
-            <div class="compact-preview-sections" id="compact-preview-sections"></div>
-            <div class="compact-preview-discarded hidden" id="compact-preview-discarded"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="modal-footer modal-footer-bar compact-footer" id="compact-step1-footer">
-        <span class="compact-triage-summary mono" id="compact-triage-summary">0 kept · 0 discarded</span>
-        <div class="compact-footer-actions">
-          <button type="button" id="btn-compact-reanalyze" class="btn-ghost">Re-Analyze</button>
-          <button type="button" id="btn-compact-preview" class="btn-primary">Generate Preview</button>
-        </div>
-      </div>
-
-      <div class="modal-footer modal-footer-bar compact-footer hidden" id="compact-step2-footer">
-        <button type="button" id="btn-compact-back" class="btn-ghost">Back to Topics</button>
-        <button type="button" id="btn-compact-apply" class="btn-emerald">Apply Compaction</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Quit Confirmation Modal -->
-  <div class="modal-backdrop hidden" id="quit-modal" role="dialog" aria-modal="true" aria-labelledby="quit-modal-title">
-    <div class="modal modal-sm">
-      <div class="modal-header">
-        <h2 id="quit-modal-title">Quit WMP Harness?</h2>
-        <button type="button" id="btn-quit-close" class="btn-icon-ghost" aria-label="Close">
-          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
+    <div class="modal wide">
+      <div class="modal-head">
+        <h2 id="compact-modal-title">Compact chat</h2>
+        <span class="muted" id="compact-modal-token-badge"></span>
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-toggle-full-conv" class="btn-quiet">Show messages</button>
+        <button type="button" id="btn-compact-close" class="btn-quiet" aria-label="Close">Close</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">This will stop the <code>llama-server</code> container (freeing all GPU VRAM and RAM) and shut down the local host Harness UI.</p>
-        <div class="modal-footer">
-          <button type="button" id="btn-quit-cancel" class="btn-ghost">Cancel</button>
-          <button type="button" id="btn-quit-confirm" class="btn-danger">Stop &amp; Quit</button>
+        <section>
+          <div class="breakdown" id="compact-breakdown-bar" role="img" aria-label="Context breakdown"></div>
+          <div class="row wrap" id="compact-breakdown-legend"></div>
+        </section>
+        <section class="hidden" id="compact-full-conv-drawer">
+          <div id="compact-full-conv-list"></div>
+        </section>
+        <div class="notice warn hidden" id="compact-offline-notice" role="alert">
+          <span id="compact-offline-detail">Start the model to analyse this chat.</span>
+          <button type="button" id="btn-compact-offline-retry" class="btn-link">Retry</button>
         </div>
+        <p class="muted hidden" id="compact-empty-notice">Nothing to compact yet.</p>
+        <div id="compact-step-1">
+          <p class="muted hidden" id="compact-step1-loading">Analysing topics</p>
+          <div id="compact-step1-content" class="hidden">
+            <div class="row">
+              <h3 class="grow">Topics</h3>
+              <button type="button" id="btn-bulk-model-picks" class="btn-link">Suggested</button>
+              <button type="button" id="btn-bulk-all-preserve" class="btn-link">Keep all</button>
+              <button type="button" id="btn-bulk-all-standard" class="btn-link">Summarise all</button>
+            </div>
+            <div id="compact-threads-list"></div>
+            <div class="hidden" id="compact-questions-block">
+              <h3>Questions</h3>
+              <div id="compact-questions-list"></div>
+            </div>
+            <label class="field"><span class="label">Extra instructions</span><input type="text" id="compact-custom-instructions" class="input" /></label>
+          </div>
+        </div>
+        <div id="compact-step-2" class="hidden">
+          <p class="muted hidden" id="compact-step2-loading">Writing summary</p>
+          <div id="compact-step2-content" class="hidden">
+            <div id="compact-preview-stats"></div>
+            <div id="compact-preview-sections"></div>
+            <div class="hidden" id="compact-preview-discarded"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot" id="compact-step1-footer">
+        <span class="muted grow" id="compact-triage-summary"></span>
+        <button type="button" id="btn-compact-reanalyze" class="btn">Re-analyse</button>
+        <button type="button" id="btn-compact-preview" class="btn btn-primary">Preview</button>
+      </div>
+      <div class="modal-foot hidden" id="compact-step2-footer">
+        <button type="button" id="btn-compact-back" class="btn">Back</button>
+        <button type="button" id="btn-compact-apply" class="btn btn-primary">Apply</button>
       </div>
     </div>
   </div>
 
-  <!-- Shutdown Complete Overlay -->
-  <div class="shutdown-overlay hidden" id="shutdown-overlay">
-    <div class="shutdown-card">
-      <div class="brand-badge">WMP</div>
-      <h2>WMP Harness Stopped</h2>
-      <p>The local host server and <code>llama-server</code> have been shut down cleanly. You can close this browser tab.</p>
+  <div class="modal-backdrop hidden" id="quit-modal" role="dialog" aria-modal="true" aria-labelledby="quit-modal-title">
+    <div class="modal small">
+      <div class="modal-head"><h2 id="quit-modal-title">Quit WMP Harness?</h2></div>
+      <div class="modal-body"><p>This stops llama-server and frees VRAM.</p></div>
+      <div class="modal-foot">
+        <button type="button" id="btn-quit-close" class="btn-quiet hidden" aria-label="Close">Close</button>
+        <button type="button" id="btn-quit-cancel" class="btn">Cancel</button>
+        <button type="button" id="btn-quit-confirm" class="btn btn-danger">Quit</button>
+      </div>
     </div>
   </div>
 
-  <!-- Toast Stack -->
+  <div class="shutdown hidden" id="shutdown-overlay">
+    <p>WMP Harness has stopped. You can close this tab.</p>
+  </div>
+
   <div class="toast-stack" id="toast-stack"></div>
 </body>
 </html>

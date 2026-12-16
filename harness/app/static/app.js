@@ -300,11 +300,11 @@ function renderMarkdown(md) {
 // View Navigation, Collapsible Rails & Tabbed Right Inspector
 // ---------------------------------------------------------------------------
 function toggleSidebar() {
-  state.sidebarCollapsed = !state.sidebarCollapsed;
-  $("#sidebar").classList.toggle("collapsed", state.sidebarCollapsed);
+  setSidebarCollapsed(!state.sidebarCollapsed);
 }
 
 const DRAWER_TAB_SELECTORS = {
+  model: { btn: "#tab-btn-model", panel: "#tab-panel-model" },
   controls: { btn: "#tab-btn-controls", panel: "#tab-panel-controls" },
   workbench: { btn: "#tab-btn-workbench", panel: "#tab-panel-workbench" },
   workspace: { btn: "#tab-btn-workspace", panel: "#tab-panel-workspace" },
@@ -394,35 +394,14 @@ function updateSecurityIndicators() {
   const { bwrapAvailable, allowedCount, webActive } = getSecuritySnapshot();
 
   if (pill) {
-    const dirWord = allowedCount === 1 ? "dir" : "dirs";
-    let cls = "trust-pill neutral";
-    let icon = "shield";
-    let label = "Air-Gapped · bwrap · 0 dirs";
-
-    if (bwrapAvailable === false) {
-      cls = "trust-pill danger";
-      icon = "shield-alert";
-      label = "bwrap Unavailable · Fail-Closed";
-    } else if (bwrapAvailable === null && !state.sandboxAvailable) {
-      cls = "trust-pill neutral";
-      icon = "shield";
-      label = "Sandbox API Offline";
-    } else if (allowedCount > 0 && webActive) {
-      cls = "trust-pill warn";
-      icon = "shield-alert";
-      label = `${allowedCount} ${dirWord} RO · Web Active`;
-    } else if (allowedCount > 0) {
-      cls = "trust-pill safe";
-      icon = "shield-check";
-      label = `${allowedCount} ${dirWord} RO · Offline`;
-    } else {
-      cls = "trust-pill safe";
-      icon = "shield-check";
-      label = "Air-Gapped · bwrap · 0 dirs";
-    }
-
-    pill.className = cls;
-    pill.innerHTML = `${iconSvg(icon)}<span class="trust-pill-text">${escapeHtml(label)}</span>`;
+    const folders = `${allowedCount} folder${allowedCount === 1 ? "" : "s"} readable`;
+    let label = "No folders readable";
+    if (bwrapAvailable === false) label = "Sandbox unavailable";
+    else if (bwrapAvailable === null && !state.sandboxAvailable) label = "Sandbox offline";
+    else if (allowedCount > 0 && webActive) label = `${folders}, web on`;
+    else if (allowedCount > 0) label = folders;
+    pill.className = "btn-link meta-item";
+    pill.innerHTML = `<span class="trust-pill-text">${escapeHtml(label)}</span>`;
   }
 
   if (banner) {
@@ -432,8 +411,8 @@ function updateSecurityIndicators() {
       const activeWeb = [];
       if (state.enabledTools.has("web_search")) activeWeb.push("web_search");
       if (state.enabledTools.has("fetch_url")) activeWeb.push("fetch_url");
-      $("#security-exfil-text").textContent =
-        `${allowedCount} host director${allowedCount === 1 ? "y is" : "ies are"} whitelisted read-only while network tool(s) (${activeWeb.join(", ")}) are enabled. Shell commands remain air-gapped in bwrap, but the model can read allowed files and query URLs.`;
+      $("#security-exfil-text").textContent = `Web tools are on and ${allowedCount} folder${allowedCount === 1 ? " is" : "s are"} readable.`;
+      $("#security-exfil-text").title = `Active: ${activeWeb.join(", ")}`;
     }
   }
 }
@@ -779,19 +758,19 @@ function updateDockerPowerButtons(docker, llama) {
   updateQuantControlsState();
 
   if (state.dockerActionBusy) {
-    toggleBtn.innerHTML = iconSvg("loader");
-    toggleBtn.className = "pwr-btn";
+    toggleBtn.textContent = "Working";
+    toggleBtn.className = "btn";
     toggleBtn.title = "Operation in progress...";
     return;
   }
 
   if (running) {
-    toggleBtn.innerHTML = iconSvg("square");
-    toggleBtn.className = "pwr-btn pwr-stop";
+    toggleBtn.textContent = "Stop";
+    toggleBtn.className = "btn";
     toggleBtn.title = "Stop llama-server and free GPU VRAM";
   } else {
-    toggleBtn.innerHTML = iconSvg("play");
-    toggleBtn.className = "pwr-btn pwr-primary";
+    toggleBtn.textContent = "Start";
+    toggleBtn.className = "btn";
     toggleBtn.title = "Start llama-server container";
   }
 }
@@ -837,26 +816,23 @@ async function fetchStatus() {
     state.activeAlias = llama.model || cfg.model_alias || state.activeAlias;
     state.activeQuant = cfg.model_quant || state.activeQuant;
 
-    const labelMap = {
-      ready: `Ready · ${llama.model || cfg.model_alias || "Model"}`,
-      loading: "Loading / Downloading...",
-      offline: "Model Stopped",
-    };
+    const labelMap = { ready: "Ready", loading: "Loading", offline: "Stopped" };
+    $("#status-model").textContent = llama.model || cfg.model_alias || "Model";
     $("#status-label").textContent = labelMap[llama.state] || "Unknown";
     $("#status-detail").textContent = llama.detail || docker.status_text || "";
-    $("#model-badge-sub").textContent = `${cfg.model_quant || "GGUF"} · llama.cpp`;
+    $("#model-badge-sub").textContent = cfg.model_quant || "GGUF";
     const promptInp = $("#prompt-input");
     if (promptInp) {
-      promptInp.placeholder = `Ask ${getActiveModelLabel()} anything... (Enter to send, Shift+Enter for newline)`;
+      promptInp.placeholder = `Message ${getActiveModelLabel()}`;
     }
     const emptyHeading = document.querySelector(".empty-state h1");
     if (emptyHeading) {
       emptyHeading.textContent = `Talk to ${getActiveModelLabel()} locally`;
     }
     $("#status-ctx").textContent = llama.n_ctx
-      ? `CTX: ${llama.n_ctx.toLocaleString()}`
+      ? `${llama.n_ctx.toLocaleString()} tokens`
       : cfg.ctx_size
-      ? `CTX: ${Number(cfg.ctx_size).toLocaleString()}`
+      ? `${Number(cfg.ctx_size).toLocaleString()} tokens`
       : "CTX: —";
 
     const liveNCtx = llama.state === "ready" && llama.n_ctx ? Number(llama.n_ctx) : Number(cfg.ctx_size || 0);
@@ -870,7 +846,7 @@ async function fetchStatus() {
     }
 
     const idleMins = Number(data.idle_stop_minutes || 0);
-    $("#status-idle").textContent = idleMins > 0 ? `IDLE: ${idleMins}m` : "IDLE: Off";
+    $("#status-idle").textContent = idleMins > 0 ? `After ${idleMins} min` : "Off";
 
     if (cfg.llama_port) {
       $("#openai-api-hint").textContent = `127.0.0.1:${cfg.llama_port}/v1`;
@@ -928,7 +904,8 @@ async function fetchStatus() {
   } catch {
     if (!state.shuttingDown) {
       $("#status-dot").className = "status-dot offline";
-      $("#status-label").textContent = "Harness Unreachable";
+      $("#status-model").textContent = "";
+      $("#status-label").textContent = "Harness unreachable";
     }
   }
 }
@@ -1108,7 +1085,7 @@ function renderSandboxView() {
           </div>
           <code class="sb-repo-path mono" title="${escapeHtml(repo.path || "")}">${escapeHtml(repo.path || "")}</code>
         </div>
-        <button type="button" class="btn-primary btn-sm">Start Sandbox Chat</button>
+        <button type="button" class="btn">Start chat</button>
       `;
       card.querySelector("button").onclick = () => startSandboxChat(repo);
       reposEl.appendChild(card);
@@ -2413,9 +2390,24 @@ async function loadConversations() {
     if (state.conversations.length > 0) {
       await selectConversation(state.conversations[0].id);
     } else {
-      await createNewConversation();
+      startDraftChat();
     }
   }
+}
+
+function startDraftChat() {
+  if (state.streaming) return;
+  if (state.view !== "chat") setView("chat");
+  if (state.compactModal.open) closeCompactModal();
+  state.activeConvId = null;
+  state.activeCompaction = null;
+  $("#chat-title-input").value = "New chat";
+  renderConversationList();
+  renderMessages([], null);
+  const nCtx = (state.contextUsage && state.contextUsage.n_ctx) || 32768;
+  state.contextUsage = null;
+  renderContextMeter({ used_tokens: 0, n_ctx: nCtx, percent: 0 });
+  $("#prompt-input").focus();
 }
 
 async function createNewConversation(presetOverride = null) {
@@ -2426,7 +2418,7 @@ async function createNewConversation(presetOverride = null) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      title: "New Chat",
+      title: ($("#chat-title-input").value || "").trim() || "New chat",
       preset: preset.id,
       system_prompt: preset.system_prompt,
     }),
@@ -2460,12 +2452,21 @@ async function selectConversation(convId) {
 
 async function deleteConversation(convId, ev) {
   ev.stopPropagation();
-  await fetch(`/api/conversations/${convId}`, { method: "DELETE" });
+  const wasActive = state.activeConvId === convId;
+  const idx = state.conversations.findIndex((c) => c.id === convId);
   state.conversations = state.conversations.filter((c) => c.id !== convId);
-  if (state.activeConvId === convId) {
-    state.activeConvId = null;
+  renderConversationList();
+  const res = await fetch(`/api/conversations/${convId}`, { method: "DELETE" }).catch(() => null);
+  if (!res || !res.ok) {
+    showToast("Could not delete chat", "error");
+    await loadConversations();
+    return;
   }
-  await loadConversations();
+  if (wasActive) {
+    const next = state.conversations[Math.min(Math.max(idx, 0), state.conversations.length - 1)];
+    if (next) await selectConversation(next.id);
+    else startDraftChat();
+  }
 }
 
 async function loadWorkspaceFiles() {
@@ -2589,6 +2590,7 @@ function applyPreset(presetId, updatePrompt = true) {
     $("#system-prompt-input").value = p.system_prompt;
   }
   state.enabledTools = new Set(p.default_tools || []);
+  syncRanges();
   renderPresetPills();
   renderToolToggles();
   updateToolsSummary();
@@ -2626,8 +2628,9 @@ function renderToolToggles() {
 function updateToolsSummary() {
   const names = [...state.enabledTools];
   $("#active-tools-summary").textContent = names.length
-    ? `Tools: ${names.join(", ")}`
-    : "Tools: none";
+    ? `${names.length} tool${names.length === 1 ? "" : "s"} on`
+    : "No tools";
+  $("#active-tools-summary").title = names.join(", ");
 }
 
 function formatTokShort(n) {
@@ -2669,9 +2672,9 @@ function renderContextMeter(usage) {
   const pct = Number(usage.percent || 0);
   const sev = contextSeverityClass(pct);
 
-  pill.className = sev ? `context-meter-pill ${sev}` : "context-meter-pill";
+  pill.className = sev ? `btn-link ctx-btn ${sev}` : "btn-link ctx-btn";
   bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
-  text.textContent = `${formatTokShort(used)} / ${formatTokShort(nCtx)} (${Math.round(pct)}%)`;
+  text.textContent = `${formatTokShort(used)} / ${formatTokShort(nCtx)} context`;
   pill.title = `${used.toLocaleString()} / ${nCtx.toLocaleString()} tokens (${pct.toFixed(1)}% · ${
     usage.exact ? "exact llama.cpp tokenizer" : "estimated"
   }). Click to inspect & compact.`;
@@ -2831,33 +2834,7 @@ function renderMessages(messages, activeCompaction = null) {
   if (!messages.length && !activeCompaction) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.innerHTML = `
-      <div class="empty-hero-badge">WMP</div>
-      <h1>Talk to ${escapeHtml(getActiveModelLabel())} locally</h1>
-      <p>Kernel-sandboxed local execution via <code>llama.cpp</code> with GPU/RAM offloading, live thinking traces, and isolated Git workbenches.</p>
-      <div class="starter-grid"></div>
-    `;
-    const grid = empty.querySelector(".starter-grid");
-    STARTERS.forEach((s) => {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "starter-card";
-      card.innerHTML = `
-        <div class="starter-card-head">
-          <span class="starter-card-icon">${iconSvg(s.icon)}</span>
-          <span class="starter-card-title">${escapeHtml(s.title)}</span>
-        </div>
-        <div class="starter-card-desc">${escapeHtml(s.desc)}</div>
-      `;
-      card.onclick = () => {
-        if (s.preset && state.presets[s.preset]) {
-          applyPreset(s.preset, true);
-        }
-        $("#prompt-input").value = s.prompt;
-        sendMessage();
-      };
-      grid.appendChild(card);
-    });
+    empty.innerHTML = `<p>${escapeHtml(getActiveModelLabel())}</p>`;
     container.appendChild(empty);
     return;
   }
@@ -2895,7 +2872,7 @@ function buildMessageNode(msg) {
 
   const roleLabel = document.createElement("div");
   roleLabel.className = "msg-role";
-  roleLabel.textContent = msg.role === "user" ? "You" : getActiveModelLabel();
+  roleLabel.textContent = msg.role === "user" ? "" : getActiveModelLabel();
   el.appendChild(roleLabel);
 
   const bubble = document.createElement("div");
@@ -2924,7 +2901,7 @@ function buildMessageNode(msg) {
     const thinkBox = document.createElement("details");
     thinkBox.className = `think-box ${msg.thinking ? "" : "hidden"}`;
     thinkBox.innerHTML = `
-      <summary>${iconSvg("brain")}<span>Thinking Process</span></summary>
+      <summary>Thinking</summary>
       <div class="think-content"></div>
     `;
     thinkBox.querySelector(".think-content").textContent = msg.thinking || "";
@@ -2963,6 +2940,7 @@ function buildMessageNode(msg) {
   }
 
   el.appendChild(bubble);
+  el.appendChild(buildMessageActions(el, msg));
   return el;
 }
 
@@ -2983,7 +2961,7 @@ function createToolCard(ev) {
   details.dataset.toolName = ev.name || "";
   const statusText = ev.result !== undefined ? "Done" : "Running...";
   details.innerHTML = `
-    <summary>${iconSvg("wrench")}<span>${escapeHtml(ev.name)}</span><span class="tool-state">${statusText}</span></summary>
+    <summary><span class="tool-name">${escapeHtml(ev.name)}</span><span class="tool-state">${statusText}</span></summary>
     <div class="tool-card-body">
       <div><strong>Arguments</strong></div>
       <pre class="tool-pre tool-args"></pre>
@@ -3000,17 +2978,136 @@ function createToolCard(ev) {
 
 function fillMetrics(el, m) {
   el.classList.remove("hidden");
+  const n = (v) => Number(v || 0).toLocaleString();
   el.innerHTML = `
-    <span class="metric-item">${iconSvg("zap")}<span>${m.gen_tps || 0} tok/s</span></span>
-    <span>Prompt: ${m.prompt_tokens || 0} tok (${m.prompt_tps || 0} tok/s)</span>
-    <span>Output: ${m.completion_tokens || 0} tok</span>
-    <span>TTFT: ${m.ttft_sec || 0}s · Total: ${m.elapsed_sec || 0}s</span>
+    <span title="Generation speed"><strong>${m.gen_tps || 0}</strong> tok/s</span>
+    <span title="Prompt processing speed">prompt ${n(m.prompt_tps)} tok/s</span>
+    <span title="Tokens generated / prompt tokens">${n(m.completion_tokens)} out · ${n(m.prompt_tokens)} in</span>
+    <span title="Time to first token / total time">${m.ttft_sec || 0} s first token · ${m.elapsed_sec || 0} s total</span>
   `;
 }
 
-function scrollToBottom() {
+function buildMessageActions(el, msg) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+  const textOf = () => {
+    const md = el.querySelector(".md-body");
+    return md && md.innerText.trim() ? md.innerText : msg.content || "";
+  };
+  const add = (label, fn) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn-link";
+    b.textContent = label;
+    b.onclick = fn;
+    bar.appendChild(b);
+  };
+  const notYet = (what) => () => showToast(`${what} needs a backend endpoint. Not built yet.`, "info");
+  add("Copy", async () => {
+    try {
+      await navigator.clipboard.writeText(textOf());
+      showToast("Copied", "success", 1500);
+    } catch {
+      showToast("Copy failed", "error");
+    }
+  });
+  add("Edit", notYet("Edit"));
+  if (msg.role === "assistant") {
+    add("Regenerate", notYet("Regenerate"));
+    add("Continue", notYet("Continue"));
+  }
+  add("Delete", notYet("Delete"));
+  return bar;
+}
+
+function syncRange(el) {
+  const min = parseFloat(el.min || "0");
+  const max = parseFloat(el.max || "100");
+  const pct = max > min ? ((parseFloat(el.value) - min) / (max - min)) * 100 : 0;
+  el.style.setProperty("--p", `${pct}%`);
+}
+
+function syncRanges() {
+  document.querySelectorAll('input[type="range"]').forEach(syncRange);
+}
+
+const MQ_DRAWER_OVERLAY = window.matchMedia("(max-width: 1199px)");
+const MQ_SIDEBAR_OVERLAY = window.matchMedia("(max-width: 767px)");
+
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = collapsed;
+  $("#sidebar").classList.toggle("collapsed", collapsed);
+}
+
+function setDrawerVisible(visible) {
+  state.drawerVisible = visible;
+  if (state.view === "chat" || !state.view) $("#harness-drawer").classList.toggle("collapsed", !visible);
+  $("#btn-toggle-drawer").classList.toggle("active", visible);
+}
+
+function applyResponsiveDefaults() {
+  setSidebarCollapsed(MQ_SIDEBAR_OVERLAY.matches);
+  setDrawerVisible(!MQ_DRAWER_OVERLAY.matches);
+}
+
+function closeOverlays() {
+  if (MQ_SIDEBAR_OVERLAY.matches) setSidebarCollapsed(true);
+  if (MQ_DRAWER_OVERLAY.matches) setDrawerVisible(false);
+}
+
+function initResponsive() {
+  applyResponsiveDefaults();
+  MQ_DRAWER_OVERLAY.addEventListener("change", applyResponsiveDefaults);
+  MQ_SIDEBAR_OVERLAY.addEventListener("change", applyResponsiveDefaults);
+  const scrim = $("#scrim");
+  if (scrim) scrim.onclick = closeOverlays;
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeOverlays();
+  });
+  $("#conv-list").addEventListener("click", (ev) => {
+    if (MQ_SIDEBAR_OVERLAY.matches && ev.target.closest(".conv-item") && !ev.target.closest(".conv-del-btn")) {
+      setSidebarCollapsed(true);
+    }
+  });
+  ["#nav-chat", "#nav-sandbox", "#nav-tm", "#btn-new-chat"].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener("click", () => { if (MQ_SIDEBAR_OVERLAY.matches) setSidebarCollapsed(true); });
+  });
+}
+
+function isNearBottom() {
   const m = $("#messages");
-  m.scrollTop = m.scrollHeight;
+  return m.scrollHeight - m.scrollTop - m.clientHeight < 60;
+}
+
+function scrollToBottom(force = false) {
+  const m = $("#messages");
+  if (force || state.stickToBottom !== false) {
+    m.scrollTop = m.scrollHeight;
+    state.stickToBottom = true;
+  }
+  const jump = $("#btn-jump-latest");
+  if (jump) jump.classList.toggle("hidden", state.stickToBottom !== false);
+}
+
+function initScrollFollow() {
+  const m = $("#messages");
+  const jump = $("#btn-jump-latest");
+  m.addEventListener("scroll", () => {
+    state.stickToBottom = isNearBottom();
+    if (jump) jump.classList.toggle("hidden", state.stickToBottom);
+  });
+  if (jump) jump.onclick = () => scrollToBottom(true);
+  const status = $("#btn-model-status");
+  if (status) {
+    status.onclick = () => {
+      const d = $("#harness-drawer");
+      d.classList.remove("collapsed");
+      state.drawerVisible = true;
+      $("#btn-toggle-drawer").classList.add("active");
+      setDrawerTab("model");
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3018,6 +3115,7 @@ function scrollToBottom() {
 // ---------------------------------------------------------------------------
 async function sendMessage() {
   if (state.streaming) return;
+  state.stickToBottom = true;
   const input = $("#prompt-input");
   const text = input.value.trim();
   if (!text) return;
@@ -3797,6 +3895,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#nav-sandbox").onclick = () => setView("sandbox");
   $("#nav-tm").onclick = () => setView("task-manager");
 
+  initScrollFollow();
+  initResponsive();
+  syncRanges();
+  document.addEventListener("input", (ev) => {
+    if (ev.target.matches && ev.target.matches('input[type="range"]')) syncRange(ev.target);
+  }, true);
   $("#btn-toggle-sidebar").onclick = toggleSidebar;
   $("#btn-sandbox-sidebar").onclick = toggleSidebar;
   $("#btn-tm-sidebar").onclick = toggleSidebar;
@@ -3820,6 +3924,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   // Right Inspector Tabs
+  $("#tab-btn-model").onclick = () => setDrawerTab("model");
   $("#tab-btn-controls").onclick = () => setDrawerTab("controls");
   $("#tab-btn-workbench").onclick = () => setDrawerTab("workbench");
   $("#tab-btn-workspace").onclick = () => setDrawerTab("workspace");
@@ -4069,14 +4174,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#tm-proc-tbody").onclick = handleProcessActionClick;
 
   // Chat Controls
-  $("#btn-new-chat").onclick = () => createNewConversation();
+  $("#btn-new-chat").onclick = () => startDraftChat();
 
-  $("#btn-toggle-drawer").onclick = () => {
-    const d = $("#harness-drawer");
-    d.classList.toggle("collapsed");
-    state.drawerVisible = !d.classList.contains("collapsed");
-    $("#btn-toggle-drawer").classList.toggle("active", state.drawerVisible);
-  };
+  $("#btn-toggle-drawer").onclick = () => setDrawerVisible(!state.drawerVisible);
 
   $("#btn-export").onclick = () => {
     if (state.activeConvId) {
