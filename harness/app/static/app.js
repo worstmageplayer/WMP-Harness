@@ -460,35 +460,18 @@ function updateQuantControlsState() {
   const repoSel = $("#sidebar-repo-select");
   const sel = $("#sidebar-quant-select");
   const btn = $("#btn-quant-switch");
-  const badge = $("#sidebar-quant-badge");
-  if (!sel || !btn || !badge) return;
+  if (!sel || !btn) return;
 
   const selectedRepo = (repoSel && repoSel.value) || state.activeRepo;
   const quants = getQuantsForSelectedSidebarRepo();
   const selectedId = sel.value || state.activeQuant;
-  const selectedItem = quants.find((q) => q.id === selectedId);
-
-  if (selectedItem) {
-    if (selectedItem.downloaded && selectedItem.complete) {
-      badge.textContent = formatQuantSizeGb(selectedItem.size_gb);
-      badge.className = "quant-badge mono cached";
-    } else if (selectedItem.downloaded) {
-      badge.textContent = "Partial";
-      badge.className = "quant-badge mono partial";
-    } else {
-      badge.textContent = selectedItem.est_gb ? `~${Math.round(Number(selectedItem.est_gb))}G` : "DL";
-      badge.className = "quant-badge mono";
-    }
-  } else {
-    badge.textContent = "—";
-    badge.className = "quant-badge mono";
-  }
 
   if (repoSel) {
     repoSel.disabled = state.dockerActionBusy;
   }
   sel.disabled = state.dockerActionBusy || quants.length === 0;
-  btn.textContent = state.switchingModel ? "..." : "Switch";
+  const switchStatus = $("#quant-switch-status");
+  if (switchStatus) switchStatus.textContent = state.switchingModel ? `Switching to ${state.switchingModel}…` : "";
   const repoChanged = selectedRepo && selectedRepo.toLowerCase() !== String(state.activeRepo || "").toLowerCase();
   const quantChanged = selectedId && selectedId !== state.activeQuant;
   btn.disabled = state.dockerActionBusy || !selectedId || (!repoChanged && !quantChanged);
@@ -754,25 +737,17 @@ function updateDockerPowerButtons(docker, llama) {
   state.dockerAvailable = dockerAvail;
 
   toggleBtn.disabled = state.dockerActionBusy || !dockerAvail;
-  restartBtn.disabled = state.dockerActionBusy || !dockerAvail;
+  restartBtn.disabled = state.dockerActionBusy || !dockerAvail || !running;
   updateQuantControlsState();
 
-  if (state.dockerActionBusy) {
-    toggleBtn.textContent = "Working";
-    toggleBtn.className = "btn";
-    toggleBtn.title = "Operation in progress...";
-    return;
-  }
+  toggleBtn.setAttribute("aria-busy", state.dockerActionBusy ? "true" : "false");
+  if (state.dockerActionBusy) return;
 
-  if (running) {
-    toggleBtn.textContent = "Stop";
-    toggleBtn.className = "btn";
-    toggleBtn.title = "Stop llama-server and free GPU VRAM";
-  } else {
-    toggleBtn.textContent = "Start";
-    toggleBtn.className = "btn";
-    toggleBtn.title = "Start llama-server container";
-  }
+  const label = running ? "Stop llama-server" : "Start llama-server";
+  toggleBtn.className = running ? "btn btn-sq" : "btn btn-primary btn-sq";
+  toggleBtn.setAttribute("aria-label", label);
+  toggleBtn.querySelector(".i-start").classList.toggle("hidden", running);
+  toggleBtn.querySelector(".i-stop").classList.toggle("hidden", !running);
 }
 
 async function fetchStatus() {
@@ -912,7 +887,7 @@ async function fetchStatus() {
       if (bannerMeter) bannerMeter.classList.add("hidden");
       $("#server-banner-text").textContent =
         llama.state === "offline"
-          ? `${llama.detail} Click Start in the sidebar when you're ready to chat.`
+          ? `${llama.detail} Start it from the Model panel.`
           : `${llama.detail} Click View Logs to watch download & GPU offload progress.`;
     } else {
       banner.classList.add("hidden");

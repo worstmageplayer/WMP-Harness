@@ -310,6 +310,13 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .group.row { flex-direction: row; flex-wrap: wrap; }
 .group-title { color: var(--text-2); }
 .status-detail { color: var(--text-2); font-size: 13px; }
+.server-bar { display: flex; align-items: center; gap: var(--s2); }
+.server-bar-end { display: flex; gap: var(--s1); margin-left: auto; }
+.btn-sq { width: var(--h-control); padding: 0; }
+.btn-sq .icon, .server-bar .btn-icon .icon { width: 18px; height: 18px; }
+.btn-sq:disabled { opacity: 1; background: var(--tint); box-shadow: none; color: var(--text-3); filter: none; }
+.switch-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+.switch-status { flex: 1; color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s4); margin: 0; font-size: 13px; }
 .kv dt { color: var(--text-3); }
 .kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

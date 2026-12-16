@@ -266,7 +266,7 @@ async def api_status():
         d_state = docker.get("state")
         if d_state in ("exited", "not_created", "created"):
             llama["state"] = "offline"
-            llama["detail"] = "llama-server is stopped. Click Start to launch the model."
+            llama["detail"] = "llama-server is stopped."
         elif d_state == "docker_unavailable" and llama.get("state") == "loading":
             llama["state"] = "offline"
             llama["detail"] = "llama-server unreachable (Docker daemon unavailable)."
