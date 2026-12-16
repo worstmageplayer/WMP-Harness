@@ -201,9 +201,12 @@ def _valid_preset_id(preset: str | None) -> bool:
 
 
 async def get_app_setting(key: str, default: Any = None) -> Any:
-    async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,))
-        row = await cursor.fetchone()
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            cursor = await db.execute("SELECT value_json FROM app_settings WHERE key = ?", (key,))
+            row = await cursor.fetchone()
+    except aiosqlite.OperationalError:
+        return default
     if not row:
         return default
     try:
@@ -299,6 +302,16 @@ async def update_setting_change(change_id: str, **fields: Any) -> dict[str, Any]
     return await get_setting_change(change_id)
 
 
+async def claim_setting_change(change_id: str, from_status: str, to_status: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE setting_changes SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+            (to_status, _now_iso(), change_id, from_status),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
 async def list_setting_changes(conversation_id: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -313,7 +326,7 @@ async def list_setting_changes(conversation_id: str | None = None, limit: int = 
             )
         else:
             cursor = await db.execute(
-                "SELECT * FROM setting_changes ORDER BY created_at DESC LIMIT ?",
+                "SELECT * FROM setting_changes WHERE conversation_id IS NULL ORDER BY created_at DESC LIMIT ?",
                 (limit,),
             )
         rows = await cursor.fetchall()
@@ -643,6 +656,7 @@ async def delete_conversation(conv_id: str) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("PRAGMA foreign_keys=ON;")
         cursor = await db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
+        await db.execute("DELETE FROM setting_changes WHERE conversation_id = ?", (conv_id,))
         await db.commit()
         return cursor.rowcount > 0
 

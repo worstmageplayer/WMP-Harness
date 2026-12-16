@@ -11,6 +11,7 @@ const state = {
   activePreset: "thinking",
   harnessSettings: { default_preset: "thinking", auto_titles: true },
   paramsSave: null,
+  settingChanges: {},
   enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"]),
   attachments: [],
   abortController: null,
@@ -1421,6 +1422,8 @@ function parseSettingsPayload(ev) {
 
 const SETTINGS_STATUS_TEXT = {
   pending: "Waiting for you",
+  applying: "Applying…",
+  undoing: "Undoing…",
   applied: "Applied",
   dismissed: "Dismissed",
   undone: "Undone",
@@ -2168,6 +2171,9 @@ async function openSettingsModal() {
     ]);
     const data = await settingsRes.json();
     const s = data.settings || {};
+    if (data.presets) setPresets(data.presets);
+    if (data.harness_settings) state.harnessSettings = data.harness_settings;
+    fillHarnessSettingsFields();
 
     let modelsData = state.modelsCatalog;
     if (modelsRes && modelsRes.ok) {
@@ -2272,6 +2278,7 @@ async function saveSettings(applyRestart) {
   restartBtn.disabled = true;
 
   try {
+    await saveHarnessSettingsFields();
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2282,7 +2289,6 @@ async function saveSettings(applyRestart) {
       throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     }
     state.sidebarQuantDirty = false;
-    await saveHarnessSettingsFields();
     closeSettingsModal();
     if (applyRestart) {
       if (data.restart && data.restart.ok === false) {
@@ -2692,7 +2698,7 @@ async function createNewConversation(presetOverride = null) {
 }
 
 async function selectConversation(convId) {
-  flushParamsSave();
+  await flushParamsSave();
   if (state.view !== "chat") setView("chat");
   if (state.compactModal.open) closeCompactModal();
   state.activeConvId = convId;
@@ -2702,15 +2708,14 @@ async function selectConversation(convId) {
   const conv = await res.json();
   state.activeCompaction = conv.active_compaction || null;
   $("#chat-title-input").value = conv.title || "New Chat";
-  if (conv.preset && state.presets[conv.preset]) {
-    applyPreset(conv.preset, false);
-  }
+  applyPreset(state.presets[conv.preset] ? conv.preset : "thinking", false);
   if (conv.system_prompt !== undefined) {
     $("#system-prompt-input").value = conv.system_prompt;
   }
   if (conv.params) applyChatParams(conv.params);
   updatePresetState();
   loadSettingsHistory();
+  state.settingChanges = conv.setting_changes || {};
   renderMessages(conv.messages || [], state.activeCompaction);
   refreshContextUsage();
 }
@@ -2833,7 +2838,7 @@ function renderPresetPills() {
     const btn = document.createElement("button");
     btn.type = "button";
     const active = p.id === state.activePreset;
-    btn.className = `preset-pill ${active ? "active" : ""}`;
+    btn.className = `preset-pill${active ? " active" : ""}${p.custom ? " custom" : ""}`;
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", active ? "true" : "false");
     btn.textContent = PRESET_SHORT_NAMES[p.id] || p.name;
@@ -2853,7 +2858,7 @@ function setPresets(list) {
 }
 
 function applyChatParams(p) {
-  if (p.preset && state.presets[p.preset]) state.activePreset = p.preset;
+  state.activePreset = p.preset && state.presets[p.preset] ? p.preset : "thinking";
   $("#chk-thinking").checked = Boolean(p.enable_thinking);
   $("#rng-temp").value = p.temperature;
   $("#val-temp").textContent = Number(p.temperature).toFixed(2);
@@ -2984,10 +2989,16 @@ function closePresetSaveForm() {
 
 async function savePresetFromForm(ev) {
   ev.preventDefault();
-  const name = $("#preset-save-name").value.trim();
-  if (!name) return;
-  const btn = $("#btn-preset-save-confirm");
-  btn.disabled = true;
+  const input = $("#preset-save-name");
+  const name = input.value.trim();
+  if (!name) {
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    return;
+  }
+  input.removeAttribute("aria-invalid");
+  const controls = ["#preset-save-name", "#btn-preset-save-confirm", "#btn-preset-save-cancel"].map((sel) => $(sel));
+  controls.forEach((el) => (el.disabled = true));
   try {
     const res = await fetch("/api/presets", {
       method: "POST",
@@ -2997,23 +3008,34 @@ async function savePresetFromForm(ev) {
     const data = await res.json();
     if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     setPresets(data.presets);
-    const saved = Object.values(state.presets).find((p) => p.custom && p.name === name.replace(/\s+/g, " "));
+    const savedName = data.change && data.change.items[0] ? data.change.items[0].new : name;
+    const saved = Object.values(state.presets).find((p) => p.custom && p.name === savedName);
     if (saved) applyPreset(saved.id, true, true);
     scheduleParamsSave();
     closePresetSaveForm();
     loadSettingsHistory();
   } catch (err) {
+    input.setAttribute("aria-invalid", "true");
     showToast(`Save failed: ${err.message}`, "err");
   } finally {
-    btn.disabled = false;
+    controls.forEach((el) => (el.disabled = false));
   }
 }
 
 async function deleteActivePreset() {
   const p = currentPreset();
   if (!p.custom) return;
-  const res = await fetch(`/api/presets/${encodeURIComponent(p.id)}`, { method: "DELETE" });
-  if (!res.ok) {
+  const btn = $("#btn-preset-delete");
+  btn.disabled = true;
+  let res;
+  try {
+    res = await fetch(`/api/presets/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+  } catch {
+    res = null;
+  } finally {
+    btn.disabled = false;
+  }
+  if (!res || !res.ok) {
     showToast("Delete failed", "err");
     return;
   }
@@ -3267,6 +3289,7 @@ async function undoActiveCompaction() {
     }
     const conv = data.conversation || {};
     state.activeCompaction = conv.active_compaction || null;
+    state.settingChanges = conv.setting_changes || {};
     renderMessages(conv.messages || [], state.activeCompaction);
     if (data.context) {
       state.contextUsage = data.context;
@@ -3383,7 +3406,10 @@ function buildMessageNode(msg) {
         }
         const settingsRef = parseSettingsPayload(ev);
         if (settingsRef) {
-          handoffWrap.appendChild(createSettingsCard({ id: settingsRef.change_id, status: settingsRef.status }, true));
+          const known = state.settingChanges[settingsRef.change_id];
+          handoffWrap.appendChild(
+            known ? createSettingsCard(known) : createSettingsCard({ id: settingsRef.change_id, status: settingsRef.status }, true),
+          );
         }
       });
     }
@@ -4500,6 +4526,7 @@ async function applyCompactionFromModal() {
 
     const conv = data.conversation || {};
     state.activeCompaction = conv.active_compaction || data.compaction || null;
+    state.settingChanges = conv.setting_changes || {};
     renderMessages(conv.messages || [], state.activeCompaction);
     if (data.context) {
       state.contextUsage = data.context;
@@ -4845,6 +4872,13 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-preset-save").onclick = openPresetSaveForm;
   $("#btn-preset-save-cancel").onclick = closePresetSaveForm;
   $("#preset-save-form").onsubmit = savePresetFromForm;
+  $("#preset-save-form").addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closePresetSaveForm();
+      $("#btn-preset-save").focus();
+    }
+  });
   $("#btn-preset-delete").onclick = deleteActivePreset;
   $("#settings-history").addEventListener("toggle", loadSettingsHistory);
   window.addEventListener("beforeunload", flushParamsSave);

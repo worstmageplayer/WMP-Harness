@@ -158,13 +158,13 @@ class ChatRequest(GenerationParams):
 class ChatParamsReq(BaseModel):
     preset: str
     system_prompt: str
-    enabled_tools: list[str] = Field(default_factory=list)
-    temperature: float
-    top_p: float
-    top_k: int
-    min_p: float
-    presence_penalty: float
-    max_tokens: int = 0
+    enabled_tools: list[str] = Field(default_factory=list, max_length=32)
+    temperature: float = Field(ge=0, le=2)
+    top_p: float = Field(ge=0, le=1)
+    top_k: int = Field(ge=0, le=1000)
+    min_p: float = Field(ge=0, le=1)
+    presence_penalty: float = Field(ge=-2, le=2)
+    max_tokens: int = Field(default=0, ge=0, le=1048576)
     enable_thinking: bool
     max_tool_steps: int = Field(ge=1, le=50)
 
@@ -405,6 +405,8 @@ async def api_get_settings():
     return {
         "settings": read_env_settings(),
         "max_context": await estimate_max_context(),
+        "harness_settings": await harness_settings.harness_snapshot(),
+        "presets": list((await harness_settings.all_presets()).values()),
     }
 
 
@@ -539,6 +541,20 @@ async def api_get_conversation(conv_id: str):
     conv = await db.get_conversation(conv_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    cards: dict[str, Any] = {}
+    for msg in conv.get("messages") or []:
+        for ev in msg.get("tool_events") or []:
+            if ev.get("name") not in ("change_settings", "save_preset"):
+                continue
+            try:
+                change_id = json.loads(ev.get("result") or "{}").get("change_id")
+            except (json.JSONDecodeError, AttributeError):
+                change_id = None
+            if change_id and change_id not in cards:
+                change = await db.get_setting_change(change_id)
+                if change:
+                    cards[change_id] = harness_settings.card_for_ui(change)
+    conv["setting_changes"] = cards
     return conv
 
 
@@ -563,7 +579,11 @@ _titles_in_flight: set[str] = set()
 async def api_save_chat_params(conv_id: str, req: ChatParamsReq):
     if not await db.get_conversation(conv_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
-    await harness_settings.save_chat_snapshot(conv_id, req.model_dump())
+    snap = req.model_dump()
+    snap["preset"] = (await harness_settings.get_preset(req.preset))["id"]
+    known = {g["id"] for g in TOOL_GROUPS}
+    snap["enabled_tools"] = [t for t in dict.fromkeys(req.enabled_tools) if t in known]
+    await harness_settings.save_chat_snapshot(conv_id, snap)
     return {"ok": True}
 
 
@@ -1112,6 +1132,10 @@ def _resolve_generation(req: GenerationParams, preset: dict[str, Any]) -> dict[s
     }
 
 
+def _has_attachments(conv: dict[str, Any]) -> bool:
+    return any(m.get("attachments") for m in conv.get("messages") or [])
+
+
 def _tool_context(
     conv: dict[str, Any],
     req: GenerationParams,
@@ -1263,7 +1287,7 @@ async def _run_agent_turn(
 
                 result_text = await execute_tool(tool_name, parsed_args, tool_context)
                 if tool_context is not None:
-                    if tool_name in harness_settings.UNTRUSTED_TOOLS:
+                    if harness_settings.taints(tool_name):
                         tool_context["untrusted_input"] = True
                     for ev_name, ev_data in tool_context.pop("events", []):
                         yield _sse(ev_name, ev_data)
@@ -1363,11 +1387,11 @@ async def api_chat(conv_id: str, req: ChatRequest):
         seed = req.message.strip() or (req.attachments[0].name if req.attachments else "")
         auto_title = " ".join(seed.split())[:52]
         if auto_title:
-            await db.update_conversation(conv_id, title=auto_title, preset=req.preset, system_prompt=system_prompt)
+            await db.update_conversation(conv_id, title=auto_title, preset=preset["id"], system_prompt=system_prompt)
     else:
-        await db.update_conversation(conv_id, preset=req.preset, system_prompt=system_prompt)
+        await db.update_conversation(conv_id, preset=preset["id"], system_prompt=system_prompt)
 
-    conv["_untrusted_input"] = bool(req.attachments)
+    conv["_untrusted_input"] = _has_attachments(conv) or bool(req.attachments)
     conv["_preset_name"] = harness_settings.preset_label(preset)
     att_dicts = [a.model_dump(exclude_none=True) for a in req.attachments]
     await db.add_message(conv_id, "user", req.message, attachments=att_dicts)
@@ -1406,6 +1430,7 @@ async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
     gen = _resolve_generation(req, preset)
 
     conv["_preset_name"] = harness_settings.preset_label(preset)
+    conv["_untrusted_input"] = _has_attachments(conv)
     llm_messages = _build_history_messages(conv, system_prompt, stop_at_message_id=message_id)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
     step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)

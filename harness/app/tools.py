@@ -663,7 +663,10 @@ async def _tool_settings(name: str, arguments: dict[str, Any], context: dict[str
         else:
             changes = arguments.get("changes")
             if isinstance(changes, str):
-                changes = json.loads(changes)
+                try:
+                    changes = json.loads(changes)
+                except json.JSONDecodeError:
+                    return "Error: changes must be a JSON object of setting name to value"
             if not isinstance(changes, dict) or not changes:
                 return "Error: changes must be an object of setting name to value"
             result = await harness_settings.propose(

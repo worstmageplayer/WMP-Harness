@@ -31,18 +31,19 @@ NUMBERS: dict[str, tuple[str, str, float, float, type]] = {
 }
 
 IDLE_STOP_CHOICES = (0, 15, 30, 60)
-UNTRUSTED_TOOLS = {
-    "web_search",
-    "fetch_url",
-    "workspace_read",
-    "sandbox_read_file",
-    "sandbox_list_files",
-    "sandbox_shell",
-    "sandbox_list_repos",
-    "sandbox_setup",
-    "run_python",
-    "workspace_list",
+TRUSTED_TOOLS = {
+    "get_datetime",
+    "harness_help",
+    "harness_status",
+    "get_settings",
+    "change_settings",
+    "save_preset",
 }
+PRESET_NAME_MAX = 16
+
+
+def taints(tool_name: str) -> bool:
+    return tool_name not in TRUSTED_TOOLS
 
 
 PRESET_LABELS = {"thinking": "General", "fast": "Fast", "coding": "Coding", "sandbox": "Repo"}
@@ -128,7 +129,9 @@ async def write_harness(before: dict[str, Any], after: dict[str, Any]) -> None:
         old = set(before.get("sandbox_folders") or [])
         new = set(after["sandbox_folders"])
         for path in sorted(new - old):
-            res = await asyncio.to_thread(sandbox.add_allowed_dir, path, True)
+            res = await asyncio.to_thread(sandbox.add_allowed_dir, path, False)
+            if res.get("requires_confirm"):
+                raise SettingError(f"{path} is a risky folder. Add it on the Sandbox page.")
             if not res.get("ok"):
                 raise SettingError(f"Could not add {path}: {'; '.join(res.get('reasons') or [])}")
         for path in sorted(old - new):
@@ -161,7 +164,7 @@ def _number(name: str, value: Any) -> Any:
     key, label, lo, hi, kind = NUMBERS[name]
     try:
         num = kind(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise SettingError(f"{label} must be a number")
     if not lo <= num <= hi:
         raise SettingError(f"{label} must be between {_fmt(lo)} and {_fmt(hi)}")
@@ -191,9 +194,14 @@ def setting_names(presets: dict[str, dict[str, Any]]) -> dict[str, str]:
     }
 
 
+def _norm(raw_name: Any) -> str:
+    return str(raw_name).strip().lower().replace("-", "_").replace(" ", "_")
+
+
 async def plan_changes(
     conv: dict[str, Any] | None,
     changes: dict[str, Any],
+    source: str = "user",
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[str]]:
     presets = await all_presets()
     groups = _tool_groups()
@@ -219,9 +227,9 @@ async def plan_changes(
             }
         )
 
-    ordered = sorted(changes.items(), key=lambda kv: kv[0] != "preset")
+    ordered = sorted(changes.items(), key=lambda kv: _norm(kv[0]) != "preset")
     for raw_name, value in ordered:
-        name = str(raw_name).strip().lower().replace("-", "_").replace(" ", "_")
+        name = _norm(raw_name)
         try:
             if name in ("preset", "thinking", "system_prompt") or name in NUMBERS or name.startswith("tools."):
                 if chat_after is None:
@@ -232,10 +240,14 @@ async def plan_changes(
                         raise SettingError(f"Unknown preset {value!r}")
                     old_prompt = chat_after["system_prompt"]
                     old_preset = presets.get(chat_after["preset"], {})
+                    snapshot_before = json.loads(json.dumps(chat_after))
                     chat_after.update(preset_params(match))
                     if old_prompt.strip() == str(old_preset.get("system_prompt", "")).strip():
                         chat_after["system_prompt"] = match["system_prompt"]
-                    item("chat", "preset", "Preset", preset_label(old_preset) or chat_before["preset"], preset_label(match), True)
+                    old_label = preset_label(old_preset) or chat_before["preset"]
+                    if old_preset.get("id") == match["id"] and snapshot_before != chat_after:
+                        old_label = f"{old_label} (modified)"
+                    item("chat", "preset", "Preset", old_label, preset_label(match), True)
                 elif name == "thinking":
                     new = _bool(value)
                     item("chat", name, "Thinking", chat_after["enable_thinking"], new, False)
@@ -278,7 +290,7 @@ async def plan_changes(
             elif name == "idle_stop_minutes":
                 try:
                     new = int(float(value))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     raise SettingError("Idle stop must be 0, 15, 30 or 60 minutes")
                 if new not in IDLE_STOP_CHOICES:
                     raise SettingError("Idle stop must be 0, 15, 30 or 60 minutes")
@@ -286,6 +298,10 @@ async def plan_changes(
                 item("harness", name, "Stop when idle", fmt(harness_after[name]), fmt(new), True)
                 harness_after[name] = new
             elif name in ("sandbox_add_folder", "sandbox_remove_folder"):
+                if source == "model" and (chat_before is None or "repo_sandbox" not in chat_before["enabled_tools"]):
+                    raise SettingError("Turn on Repo sandbox for this chat first")
+                if not str(value or "").strip():
+                    raise SettingError("A folder path is required")
                 folders = list(harness_after["sandbox_folders"])
                 if name == "sandbox_add_folder":
                     info = await asyncio.to_thread(sandbox.classify_directory, str(value))
@@ -293,10 +309,11 @@ async def plan_changes(
                         raise SettingError("; ".join(info.get("reasons") or ["Folder is blocked"]))
                     if not info["exists"]:
                         raise SettingError(f"Folder {value!r} doesn't exist")
-                    note = "; ".join(info.get("reasons") or []) if info["risk"] == "warn" else ""
+                    if info["risk"] == "warn":
+                        raise SettingError("This is a risky folder. Ask the user to add it on the Sandbox page.")
                     if info["path"] not in folders:
                         folders.append(info["path"])
-                        item("harness", name, "Sandbox can read", "", info["path"], True, note)
+                        item("harness", name, "Sandbox can read", "", info["path"], True)
                 else:
                     target = str(value).strip()
                     hit = next((f for f in folders if f == target or f.rstrip("/") == target.rstrip("/")), None)
@@ -309,6 +326,8 @@ async def plan_changes(
                 raise SettingError(f"Unknown setting {raw_name!r}")
         except SettingError as exc:
             errors.append(f"{raw_name}: {exc}")
+        except (TypeError, ValueError, OverflowError) as exc:
+            errors.append(f"{raw_name}: invalid value ({exc})")
 
     before: dict[str, Any] = {}
     after: dict[str, Any] = {}
@@ -387,9 +406,20 @@ async def _current(change: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _write_all(change: dict[str, Any], target: dict[str, Any], current: dict[str, Any]) -> None:
-    await _write(change["conversation_id"], target, current)
-    if "presets" in target:
-        await _write_presets(target["presets"])
+    try:
+        await _write(change["conversation_id"], target, current)
+        if "presets" in target:
+            await _write_presets(target["presets"])
+    except Exception as exc:
+        try:
+            await _write(change["conversation_id"], current, target)
+            if "presets" in current:
+                await _write_presets(current["presets"])
+        except Exception:
+            pass
+        if isinstance(exc, SettingError):
+            raise
+        raise SettingError(f"Couldn't save: {exc}") from exc
 
 
 async def propose(
@@ -401,13 +431,16 @@ async def propose(
     untrusted_input: bool = False,
 ) -> dict[str, Any]:
     conv = await db.get_conversation(conv_id) if conv_id else None
-    before, after, items, errors = await plan_changes(conv, changes)
+    before, after, items, errors = await plan_changes(conv, changes, source)
     if not items:
         return {"ok": not errors, "errors": errors, "change": None}
     needs_confirm = source == "model" and (untrusted_input or any(i["confirm"] for i in items))
     status = "pending" if needs_confirm else "applied"
+    owner = conv_id if "chat" in after else None
+    if status == "applied":
+        await _write_all({"conversation_id": owner}, after, before)
     change = await db.add_setting_change(
-        conversation_id=conv_id if "chat" in after else None,
+        conversation_id=owner,
         status=status,
         source=source,
         reason=reason.strip()[:200],
@@ -415,8 +448,6 @@ async def propose(
         before=before,
         after=after,
     )
-    if status == "applied":
-        await _write_all(change, after, before)
     return {"ok": True, "errors": errors, "change": change}
 
 
@@ -424,34 +455,41 @@ async def apply(change_id: str) -> dict[str, Any]:
     change = await db.get_setting_change(change_id)
     if not change:
         raise SettingError("Change not found")
-    if change["status"] != "pending":
+    if not await db.claim_setting_change(change_id, "pending", "applying"):
         raise SettingError(f"Change is already {change['status']}")
-    touched = _touched(change["before"], change["after"])
-    current = await _current(change)
-    target = _overlay(current, change["before"], change["after"], touched)
-    await _write_all(change, target, current)
+    try:
+        touched = _touched(change["before"], change["after"])
+        current = await _current(change)
+        target = _overlay(current, change["before"], change["after"], touched)
+        await _write_all(change, target, current)
+    except Exception:
+        await db.update_setting_change(change_id, status="pending")
+        raise
     return await db.update_setting_change(change_id, status="applied", before=current, after=target)
 
 
 async def dismiss(change_id: str) -> dict[str, Any]:
-    change = await db.get_setting_change(change_id)
-    if not change or change["status"] != "pending":
+    if not await db.claim_setting_change(change_id, "pending", "dismissed"):
         raise SettingError("Only a waiting change can be dismissed")
-    return await db.update_setting_change(change_id, status="dismissed")
+    return await db.get_setting_change(change_id)
 
 
 async def undo(change_id: str) -> dict[str, Any]:
     change = await db.get_setting_change(change_id)
     if not change:
         raise SettingError("Change not found")
-    if change["status"] != "applied":
+    if not await db.claim_setting_change(change_id, "applied", "undoing"):
         raise SettingError("Only an applied change can be undone")
-    touched = _touched(change["before"], change["after"])
-    current = await _current(change)
-    if not _still_matches(current, change, touched):
-        raise SettingError("Changed again since. Undo the later change first.")
-    target = _overlay(current, change["after"], change["before"], touched)
-    await _write_all(change, target, current)
+    try:
+        touched = _touched(change["before"], change["after"])
+        current = await _current(change)
+        if not _still_matches(current, change, touched):
+            raise SettingError("Changed again since. Undo the later change first.")
+        target = _overlay(current, change["after"], change["before"], touched)
+        await _write_all(change, target, current)
+    except Exception:
+        await db.update_setting_change(change_id, status="applied")
+        raise
     return await db.update_setting_change(change_id, status="undone")
 
 
@@ -466,9 +504,12 @@ async def save_preset(
     source: str,
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    name = " ".join(str(name).split())[:24]
+    name = " ".join(str(name).split())[:PRESET_NAME_MAX]
     if not name:
         raise SettingError("Preset name is required")
+    taken = {n.lower() for p in PRESETS.values() for n in (p["name"], preset_label(p), p["id"])}
+    if name.lower() in taken:
+        raise SettingError("That name is taken by a built-in preset")
     if snapshot is not None:
         snap = snapshot
     else:
@@ -478,8 +519,6 @@ async def save_preset(
         snap = await chat_snapshot(conv)
     slug = _slug(name) or hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
     pid = f"custom-{slug}"
-    if pid in PRESETS:
-        raise SettingError("That name is taken by a built-in preset")
     preset = {
         "id": pid,
         "name": name,
@@ -522,6 +561,9 @@ async def _write_presets(target: dict[str, Any]) -> None:
         else:
             customs[pid] = preset
     await db.set_app_setting("custom_presets", customs)
+    default = await db.get_app_setting("default_preset", "thinking")
+    if default not in PRESETS and default not in customs:
+        await db.set_app_setting("default_preset", "thinking")
 
 
 async def delete_preset(preset_id: str) -> bool:
@@ -529,8 +571,6 @@ async def delete_preset(preset_id: str) -> bool:
     if preset_id not in customs:
         return False
     await _write_presets({preset_id: None})
-    if await db.get_app_setting("default_preset", "thinking") == preset_id:
-        await db.set_app_setting("default_preset", "thinking")
     return True
 
 

@@ -133,6 +133,50 @@ class SettingsToolTests(unittest.TestCase):
             out = self.call("get_settings", {})
         self.assertNotIn("/home/me/secret", json.dumps(out))
 
+    def test_huge_or_empty_values_are_errors(self) -> None:
+        res = self.call("change_settings", {"changes": {"top_k": "1e309", "idle_stop_minutes": "inf"}})
+        self.assertEqual(len(res["errors"]), 2)
+        res = self.call("change_settings", {"changes": "{not json"})
+        self.assertIn("text", res)
+
+    def test_sandbox_folders_need_repo_sandbox_on(self) -> None:
+        res = self.call("change_settings", {"changes": {"sandbox_add_folder": "/tmp"}})
+        self.assertIn("Repo sandbox", res["errors"][0])
+
+    def test_built_in_names_cannot_be_reused(self) -> None:
+        res = self.call("save_preset", {"name": "Coding"})
+        self.assertIn("built-in", res["text"])
+
+    def test_apply_twice_is_refused(self) -> None:
+        res = self.call("change_settings", {"changes": {"auto_titles": False}})
+        self.run_async(hs.apply(res["change_id"]))
+        with self.assertRaises(hs.SettingError):
+            self.run_async(hs.apply(res["change_id"]))
+
+    def test_reset_to_current_preset_after_edits(self) -> None:
+        self.call("change_settings", {"changes": {"temperature": 0.2}})
+        res = self.call("change_settings", {"changes": {"preset": "general"}})
+        self.assertEqual(res["status"], "pending")
+        self.assertIn("(modified)", res["items"][0])
+
+    def test_undoing_a_saved_preset_resets_default(self) -> None:
+        res = self.call("save_preset", {"name": "Calm"})
+        self.run_async(hs.apply(res["change_id"]))
+        self.run_async(db.set_app_setting("default_preset", "custom-calm"))
+        self.run_async(hs.undo(res["change_id"]))
+        self.assertEqual(self.run_async(db.get_app_setting("default_preset")), "thinking")
+
+    def test_failed_write_is_not_recorded_as_applied(self) -> None:
+        with mock.patch.object(hs, "save_chat_snapshot", mock.AsyncMock(side_effect=OSError("disk full"))):
+            with self.assertRaises(hs.SettingError):
+                self.run_async(hs.propose(self.conv_id, {"temperature": 0.5}, source="model"))
+        self.assertEqual(self.run_async(db.list_setting_changes(self.conv_id)), [])
+
+    def test_deleting_a_chat_removes_its_changes(self) -> None:
+        self.call("change_settings", {"changes": {"temperature": 0.5}})
+        self.run_async(db.delete_conversation(self.conv_id))
+        self.assertEqual(self.run_async(db.list_setting_changes(self.conv_id)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

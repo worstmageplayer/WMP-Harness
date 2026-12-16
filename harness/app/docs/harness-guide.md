@@ -27,11 +27,11 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 
 ## Presets
 Presets are in the Parameters tab. Picking one sets thinking, sampling, tools and the system prompt.
-- Deep Thinking: thinking on, temperature 1.0, top-p 0.95. Tools: date/time, web search, fetch webpage, Python, workspace files, harness help, change settings.
-- Fast Chat: thinking off, temperature 0.7, top-p 0.8, presence penalty 1.2. Tools: date/time, harness help, change settings.
-- Coding Agent: thinking on, temperature 0.6. Tools: Python, workspace files, web search, fetch webpage, date/time, harness help, change settings.
-- Repo Sandbox: thinking on, temperature 0.4, 25 tool steps. Tools: repo sandbox, Python, date/time, harness help, change settings. Its system prompt describes the sandbox workflow.
-Any change shows "Modified" next to the preset with Reset (restore the preset) and Save as preset (save the current values as your own preset, which then appears after the built-in ones; a custom preset has Delete preset). Each chat remembers its own settings.
+- General (Deep Thinking): thinking on, temperature 1.0, top-p 0.95. Tools: date/time, web search, fetch webpage, Python, workspace files, harness help, change settings.
+- Fast (Fast Chat): thinking off, temperature 0.7, top-p 0.8, presence penalty 1.2. Tools: date/time, harness help, change settings.
+- Coding (Coding Agent): thinking on, temperature 0.6. Tools: Python, workspace files, web search, fetch webpage, date/time, harness help, change settings.
+- Repo (Repo Sandbox): thinking on, temperature 0.4, 25 tool steps. Tools: repo sandbox, Python, date/time, harness help, change settings. Its system prompt describes the sandbox workflow.
+Any change shows "Modified" next to the preset with Reset (restore the preset) and Save (save the current values as your own preset, up to 16 characters, shown after the built-in ones; a custom preset has Delete preset). Each chat remembers its own settings.
 Parameters:
 - Thinking: lets the model reason before answering. Slower, better for hard problems.
 - Temperature: randomness. Lower is more focused and repeatable.
@@ -48,7 +48,7 @@ Tools are toggled per chat in Parameters > Tools. The model only sees tools that
 - Workspace files (`workspace_list`, `workspace_read`, `workspace_write`): files in `./data/workspace`.
 - Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones (see the sandbox topic).
 - Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state: an overview (server, model, this chat's settings), system specs (CPU, RAM, GPU, disk), the model library (downloaded models, quants, sizes, max context estimate) and sandbox state (folders, repos, workbench branches, pending changes).
-- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Chat settings change at once and show a card with the old and new values and Undo. Harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders), the system prompt, saving a preset, and any change after a web or file tool ran in the same reply wait for Apply on the card. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
+- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Sampling values, thinking and turning a tool off change at once and show a card with the old and new values and Undo. Turning a tool on, switching preset, the system prompt, harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders) and saving a preset wait for Apply on the card. So does every change once the chat has attachments or a tool other than help or settings ran in the same reply. Sandbox folders need Repo sandbox on, and risky folders must be added on the Sandbox page. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
 Tool results are used only within the reply that called them. They are not sent again on later turns, so they don't fill up the context.
 If web tools are on while host folders are readable in the sandbox, a warning appears above the composer with a "Turn off web tools" button, because a web page could trick the model into leaking file contents.
 
