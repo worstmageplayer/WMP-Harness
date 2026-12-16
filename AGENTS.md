@@ -1,0 +1,127 @@
+# AGENTS.md
+
+Guidance for coding agents working on WMP Harness.
+
+## What this is
+
+A local LLM stack for Linux with an NVIDIA GPU. `llama-server` (llama.cpp, CUDA) runs in Docker and serves an OpenAI-compatible API on `127.0.0.1:8080`. A FastAPI app on `127.0.0.1:3000` controls that container and provides the web UI: chat with a tool-calling agent, model and quant switching, context compaction, a `bwrap`-isolated repo sandbox, and a system/GPU monitor.
+
+It runs a **local model**, so token usage costs nothing. Don't copy patterns from paid cloud chat apps that exist to save tokens or upsell. Raw speed, context use and model state matter more to this user than cost.
+
+## Layout
+
+- Root scripts:
+  - `launch.sh` creates `.venv` and starts uvicorn.
+  - `start.sh` and `stop.sh` start and stop the stack.
+  - `install-desktop.sh` and `uninstall.sh` add and remove the desktop launcher.
+- `docker-compose.yml` defines the `llama-server` service, plus an optional `harness-web` service under the `docker-web` profile.
+- `.env.example` holds the settings: model repo and quant, context size, ports and extra llama-server args.
+- `harness/app/`:
+  - `main.py` has every FastAPI route and the SSE chat agent loop.
+  - `config.py` parses `.env`.
+  - `llm_client.py` streams from llama-server, splits out think tags and calls `/tokenize`.
+  - `docker_control.py` drives the docker CLI, writes `.env`, scans the model cache and estimates max context.
+  - `sandbox.py` handles the bwrap sandbox, whitelists, secret masking, and workbench branches named `wmp/<slug>`.
+  - `tools.py` has the agent tools.
+  - `context_compactor.py`, `database.py` (aiosqlite, `./data/harness.db`) and `system_monitor.py` (psutil plus nvidia-smi).
+- `harness/app/static/` is the web UI: `index.html`, `styles.css` and `app.js`. It is vanilla JS with **no build step**. `marked` and `highlight.js` load from a CDN.
+- `harness/tests/` holds the unittest suite.
+
+## Run and test
+
+```bash
+./start.sh                      # or ./launch.sh; UI at http://127.0.0.1:3000
+./stop.sh
+cd harness && python -m unittest discover -s tests
+```
+
+For frontend-only work you can run uvicorn without Docker or a GPU: `cd harness && python -m uvicorn app.main:app --port 3000`. The UI loads and reports llama-server as stopped. Check UI changes in a real browser at several widths before you finish.
+
+`test_sandbox.test_blocked_warn_safe_classification` depends on the machine's home folder, so it can fail in containers. It fails on `main` too.
+
+## Security model
+
+The app binds to `127.0.0.1` only and has **no authentication**, by design. It runs Docker, Python and git, and can kill processes. Never bind it to `0.0.0.0` or add LAN exposure without an authenticated proxy. Don't weaken the sandbox (bwrap isolation, path whitelists, secret masking, guarded process kill) to make a feature easier.
+
+## UI rules
+
+These are the owner's standing rules for every change to the web UI.
+
+### Workflow
+
+When a UI issue is raised:
+
+1. Diagnose the root principle behind it.
+2. Audit the whole view or file for the same flaw.
+3. List 3 to 5 concrete issues (layout shifts, clutter, hierarchy, geometry) before you write code.
+4. Apply one cohesive fix, not a patch to a single element.
+
+### Motion and stability
+
+- No animations or transitions anywhere. `styles.css` disables them globally, so keep it that way.
+- Zero layout shift. Nothing moves on hover, focus, active or click.
+  - Use a transparent border by default, or use box-shadow or outline, instead of adding a border on hover.
+  - Never change font weight on hover or selection.
+- Reserve fixed space for spinners, status lines, errors and metrics.
+- Only move content when the interaction asks for it, as with accordions, the sidebar and the panel.
+
+### Text and hierarchy
+
+- Keep text minimal.
+  - No filler subtitles and no obvious instructions.
+  - Use short action labels.
+  - Put advanced settings behind a disclosure.
+- At most **one** solid accent (primary) button per view or modal. Secondary and inline utility actions (Add folder, Copy, Filter, Start chat) are restrained raised buttons. Destructive actions are quiet until hover.
+- Never use colour alone for status. Pair it with text or an icon. For example, the model status shows a dot and the word "Ready".
+
+### Tokens and geometry
+
+- Use the 4/8px spacing scale (`--s1` to `--s6`) and the existing CSS variables. Don't hard-code new colours or sizes.
+- Use one control height, `--h-control` (36px), for inputs, selects and inline buttons. Side-by-side controls share height, radius (`--r`), font size (`--fs-control`) and vertical alignment. Padding never changes height.
+- Use medium weight in dense UI, not bold, and the same font size across a row.
+
+### Surfaces and affordance
+
+- There are 3 surface levels:
+  - Base: `--base` and `--side`.
+  - Raised, for interactive items: `--raised` with `--shadow`.
+  - Recessed, for inputs: `--sunken` with `--inset`.
+- Don't fall back to flat fills with 1px grey borders everywhere.
+- Each control type looks different from the others:
+  - Primary buttons are filled.
+  - Inputs and search fields are recessed, with a leading icon where it fits.
+  - Nav items and list rows have no border and use tint fills.
+- Each nav level has its own selected style:
+  - The app nav is a segmented control with the active item raised.
+  - The chat list uses a tint fill.
+  - Panel tabs use an underline.
+- Banned:
+  - single-side borders on rounded elements
+  - accent bars
+  - glows
+  - gradients
+  - decorative badges or pills
+  - nested boxed cards
+  - thick borders
+- Every form control is custom-skinned, with no default browser chrome. That covers checkbox, switch, range, select, number, search cancel, details marker and scrollbars.
+- Every control needs these states: default, hover, focus-visible, disabled, and loading, empty and error where they apply.
+
+### Responsive
+
+| Width | Behaviour |
+|---|---|
+| 1200px and up | The sidebar and side panel are docked. |
+| Below 1200px | The side panel overlays the chat with a scrim. Esc or a click on the scrim closes it. |
+| Below 768px | The sidebar also overlays. It closes after a chat or nav item is picked. |
+
+- The chat column stays at a readable width (`--read-w`). Pages are centred on wide screens.
+- The header never truncates the status word. The model name and title ellipsize first.
+- Tables scroll sideways inside their own box. The page itself never scrolls sideways.
+- Check at 390, 768, 1024, 1366, 1920 and 2560px, and at 150% and 200% zoom.
+
+## Frontend notes
+
+- Keep every existing element id in `index.html`, because `app.js` looks them up directly.
+- Deleting the last chat leaves an unsaved draft. It must not create a new conversation, which would flicker. A draft is saved on its first send.
+- These per-message actions are shown in the UI but have no backend endpoints yet: Edit, Regenerate, Continue and Delete.
+- Don't add code comments unless asked.
