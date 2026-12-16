@@ -1004,6 +1004,23 @@ def _resolve_generation(req: GenerationParams, preset: dict[str, Any]) -> dict[s
     }
 
 
+def _tool_context(
+    conv: dict[str, Any],
+    req: GenerationParams,
+    gen: dict[str, Any],
+    step_limit: int,
+    extra_messages: int = 0,
+) -> dict[str, Any]:
+    return {
+        "preset": req.preset,
+        "gen": gen,
+        "step_limit": step_limit,
+        "enabled_tools": list(req.enabled_tools),
+        "compacted": bool(conv.get("active_compaction")),
+        "message_count": len(conv.get("messages") or []) + extra_messages,
+    }
+
+
 async def _run_agent_turn(
     *,
     conv_id: str,
@@ -1013,6 +1030,7 @@ async def _run_agent_turn(
     gen: dict[str, Any],
     continuation: dict[str, Any] | None = None,
     existing_message_id: str | None = None,
+    tool_context: dict[str, Any] | None = None,
 ) -> AsyncGenerator[str, None]:
     global _active_chats
     _active_chats += 1
@@ -1128,7 +1146,7 @@ async def _run_agent_turn(
                     },
                 )
 
-                result_text = await execute_tool(tool_name, parsed_args)
+                result_text = await execute_tool(tool_name, parsed_args, tool_context)
 
                 event_record = {
                     "id": tc["id"],
@@ -1232,6 +1250,7 @@ async def api_chat(conv_id: str, req: ChatRequest):
             tool_schemas=tool_schemas,
             step_limit=step_limit,
             gen=gen,
+            tool_context=_tool_context(conv, req, gen, step_limit, extra_messages=1),
         ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
@@ -1267,6 +1286,7 @@ async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
             gen=gen,
             continuation=continuation,
             existing_message_id=message_id,
+            tool_context=_tool_context(conv, req, gen, step_limit),
         ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,

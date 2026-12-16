@@ -39,6 +39,10 @@ For frontend-only work you can run uvicorn without Docker or a GPU: `cd harness 
 
 `test_sandbox.test_blocked_warn_safe_classification` depends on the machine's home folder, so it can fail in containers. It fails on `main` too.
 
+## Harness guide
+
+`harness/app/docs/harness-guide.md` is the manual the local model reads through the `harness_help` tool to answer questions about the harness. Each `## ` heading is one topic. When you add, remove or rename a feature, button, setting or default, update the matching section in the same change, using the names shown in the UI. Keep sections short, because a section is loaded into the model's context when it is asked for. Live values (current model, context size, enabled tools) come from `harness_status` in `harness_help.py`, so the guide describes what things do, not what they are set to.
+
 ## Security model
 
 The app binds to `127.0.0.1` only and has **no authentication**, by design. It runs Docker, Python and git, and can kill processes. Never bind it to `0.0.0.0` or add LAN exposure without an authenticated proxy. Don't weaken the sandbox (bwrap isolation, path whitelists, secret masking, guarded process kill) to make a feature easier.

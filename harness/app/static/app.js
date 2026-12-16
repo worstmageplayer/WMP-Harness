@@ -9,7 +9,7 @@ const state = {
   presets: {},
   toolGroups: [],
   activePreset: "thinking",
-  enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files"]),
+  enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help"]),
   attachments: [],
   abortController: null,
   streaming: false,

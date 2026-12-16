@@ -1,0 +1,142 @@
+# WMP Harness guide
+
+This is the manual the assistant reads to answer questions about WMP Harness itself. Each `## ` section is one topic for the `harness_help` tool. Keep sections short, use the names shown in the UI, and update the matching section whenever a feature changes.
+
+## Overview
+WMP Harness is a local AI stack for Linux with an NVIDIA GPU. Two parts run on the user's own machine:
+- `llama-server` (llama.cpp, CUDA) runs in a Docker container and serves the model through an OpenAI-compatible API at `http://127.0.0.1:8080/v1`.
+- The harness, a FastAPI app with a web UI at `http://127.0.0.1:3000`, which controls that container and provides chat with a tool-calling agent, model and quant switching, context compaction, a sandbox for editing git repos, and a system monitor.
+Everything is local. Nothing is sent to a cloud service unless a web tool is used. There is no login: the app only listens on 127.0.0.1 and must not be exposed to a network.
+Data lives in the repo folder: chats in `./data/harness.db`, workspace files in `./data/workspace`, sandbox clones in `./data/workbench`, downloaded models in `./models`, settings in `.env`.
+
+## Layout
+- Left sidebar: New chat, Search chats, the chat list (trash icon deletes a chat), view switcher (Chat, Sandbox, System) and Quit harness at the bottom.
+- Chat header: toggle sidebar, the chat title (click to rename), the model status button (dot plus model name plus a word such as Ready, Loading or Offline; click it to open the Model tab), Export, and Panel (shows or hides the side panel).
+- Side panel tabs: Model, Parameters, Workbench, Files.
+- Composer at the bottom: attach files, message box, Send (Stop while generating). Under it: the context meter, Compact, the active tools summary, and a Sandbox link.
+- Below 1200px wide the side panel overlays the chat, and below 768px the sidebar does too. Esc or a click outside closes them.
+
+## Chat
+- Enter sends, Shift+Enter adds a new line. Stop ends a reply early.
+- Attach files with the paperclip: PDF, DOCX, ODT, RTF, Markdown, plain text, code, JSON, YAML, CSV and similar. Text is extracted and added to the message. Limits are 25 MB per file and 200,000 characters of extracted text.
+- A reply can show a collapsible Thinking section (when Thinking is on), tool call and result cards, and a metrics line: tok/s, prompt tok/s, tokens out and in, time to first token, and total time.
+- Message actions: Copy works. Continue appears when a reply was cut off by the Max output limit and resumes it in place. Edit, Regenerate and Delete are shown but not built yet; clicking them says so.
+- New chats are titled automatically from the first exchange. Click the title to rename it.
+- Export saves the chat as Markdown. Search chats filters the list by title.
+- Chats are stored in `./data/harness.db` and survive restarts.
+
+## Presets
+Presets are in the Parameters tab. Picking one sets thinking, sampling, tools and the system prompt.
+- Deep Thinking: thinking on, temperature 1.0, top-p 0.95. Tools: date/time, web search, fetch webpage, Python, workspace files, harness help.
+- Fast Chat: thinking off, temperature 0.7, top-p 0.8, presence penalty 1.2. Tools: date/time, harness help.
+- Coding Agent: thinking on, temperature 0.6. Tools: Python, workspace files, web search, fetch webpage, date/time, harness help.
+- Repo Sandbox: thinking on, temperature 0.4, 25 tool steps. Tools: repo sandbox, Python, date/time, harness help. Its system prompt describes the sandbox workflow.
+Any change shows "Modified" next to the preset with a Reset link that restores the preset.
+Parameters:
+- Thinking: lets the model reason before answering. Slower, better for hard problems.
+- Temperature: randomness. Lower is more focused and repeatable.
+- Advanced: Top-p, Top-k, Min-p, Presence penalty (discourages repetition), Max output (tokens per reply, empty means no limit) and Tool steps (how many rounds of tool calls one reply may make, default 6).
+- System prompt: instructions sent at the start of every request. It is saved with the chat.
+- Tools: checkboxes for each tool group (see the tools topic).
+
+## Tools
+Tools are toggled per chat in Parameters > Tools. The model only sees tools that are on, and every tool's description takes some context.
+- Date and time (`get_datetime`): current local and UTC time.
+- Web search (`web_search`): DuckDuckGo search, no API key needed.
+- Fetch webpage (`fetch_url`): downloads a URL and returns its readable text.
+- Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a 30 second timeout.
+- Workspace files (`workspace_list`, `workspace_read`, `workspace_write`): files in `./data/workspace`.
+- Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones (see the sandbox topic).
+- Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state: an overview (server, model, this chat's settings), system specs (CPU, RAM, GPU, disk), the model library (downloaded models, quants, sizes, max context estimate) and sandbox state (folders, repos, workbench branches, pending changes).
+Tool results are used only within the reply that called them. They are not sent again on later turns, so they don't fill up the context.
+If web tools are on while host folders are readable in the sandbox, a warning appears above the composer with a "Turn off web tools" button, because a web page could trick the model into leaking file contents.
+
+## Context
+The context window is how many tokens the model can see at once: the system prompt, tool descriptions, the conversation and attachments. It is set by Context size in Server settings (default 32768).
+- The context meter under the composer shows used / total. Click it, or Compact, to see the breakdown.
+- When a chat gets long, Compact replaces older turns with a summary so there is room again.
+Compact has two steps:
+1. Analyse: the model groups the conversation into topics and suggests a level for each: Preserve intent (keep the details), Standard (summary), Vague (brief mention) or Discard. Change any level, or use Suggested, Keep all or Summarise all. Extra instructions guide the summary.
+2. Preview: the model writes the summary, which can be edited before Apply.
+Compaction never deletes messages. They stay visible in the chat, the summary is sent to the model in their place, and Undo restores the original turns. The model must be running to compact.
+
+## Model
+The Model tab controls `llama-server` and shows its state.
+- Start/stop and Restart buttons control the container. The status line explains what is happening, including download progress.
+- Logs opens a live log of the server, useful on first run while the model downloads and loads. Settings opens Server settings.
+- The list shows the model name, quant, context size, idle stop and API address. RAM and VRAM bars show memory use.
+- Model and Quant dropdowns list GGUF models already downloaded in `./models`. Pick one and press Switch: it updates `.env` and restarts the server with that model.
+- A quant is a compression level for model weights. Lower (Q2, IQ2) uses less memory but is less accurate; higher (Q4, Q5, Q8) is more accurate and uses more memory. UD-Q3_K_XL is the default.
+- Other apps (IDEs, CLIs) can use the model at `http://127.0.0.1:8080/v1` like any OpenAI-compatible API.
+
+## Settings
+Server settings opens from the gear in the Model tab. It edits `.env`.
+- Downloaded models: quick pick from the local cache.
+- Hugging Face repo (owner/name-GGUF), Display name, and Quant. A new repo is downloaded on next start.
+- Context size: tokens the model can see. More context uses more VRAM and RAM. "Max that fits" estimates the largest size that fits from free VRAM, RAM and the quant size, and the chips offer common sizes.
+- Advanced: VRAM headroom (MiB left free for the desktop, default 1024), CPU threads, Stop when idle (Never, 15, 30 or 60 minutes: stops llama-server after that long with no chat activity, to free VRAM), and Extra llama-server args (model-specific flags; clear these when switching to a model that doesn't support them). HF token shows whether a Hugging Face token is set for gated models.
+- Save writes the settings. Save and restart also restarts the server so they take effect.
+
+## Sandbox
+The Sandbox view lets the model read your git repos and propose changes without touching them.
+- Readable folders: add a folder path to let the sandbox see it. Folders that look sensitive (home folder, system folders) ask for confirmation. Access is always read-only.
+- Secret files such as `.env`, SSH keys, certificates and token files are hidden from the sandbox ("Masked files"). The sandbox has no network.
+- Repositories: git repos found inside the readable folders.
+- Workbenches: the model copies a repo into `./data/workbench/<repo>` and works on a branch named `wmp/<task>`. All edits, tests and commits happen there. Push, rebase and history rewrites are blocked. Stale workbenches can be pruned (after 3 days by default), and there's a 2048 MB disk cap.
+- Review: when the model calls handoff, open Review Diff (Sandbox view or the Workbench tab) to see commits and the diff. Merge merges the branch into your real repo only when you press it. If the merge conflicts it is aborted and your repo is unchanged; "Send conflict to chat" asks the model to fix it.
+- Needs `bwrap` (bubblewrap) installed; the badge at the top shows whether it is available.
+Use the Repo Sandbox preset for this work.
+
+## Files
+The Files tab shows `./data/workspace`, the folder the Python and workspace tools use.
+- Upload adds a file, clicking a file downloads it, and the x deletes it.
+- Files the model writes with `workspace_write` or Python appear here.
+
+## System
+The System view is a live hardware and process monitor.
+- CPU (total and per core), RAM, Swap and GPU (VRAM, use, temperature, power).
+- The process table can be searched and sorted, grouped By app or shown as All PIDs, with a System checkbox for system processes.
+- End Task sends SIGTERM and Kill sends SIGKILL, each with a confirm step. Only your own user's processes can be stopped; system and desktop processes are protected.
+- Auto-refresh updates every 2 seconds.
+
+## Running
+- Start: `./launch.sh` or the desktop shortcut (installed by `./install-desktop.sh`), or `./start.sh`. The UI opens at `http://127.0.0.1:3000`.
+- Stop everything: `./stop.sh`, or Quit harness in the sidebar, which stops llama-server and the UI and frees VRAM.
+- Remove: `./uninstall.sh` stops everything and removes the desktop entry.
+- The first start downloads the model into `./models`, which can take a while; watch progress in Logs.
+- Requirements: Linux, NVIDIA GPU with the NVIDIA Container Toolkit, Docker with Compose v2, Python 3.12, git, and optionally bubblewrap for the sandbox.
+
+## Troubleshooting
+- Status says Offline: llama-server isn't running. Press Start in the Model tab.
+- Stuck on Loading: the model is downloading or loading; open Logs.
+- Out of memory or the server keeps restarting: lower Context size, pick a smaller quant, or raise VRAM headroom.
+- Replies stop mid-sentence: Max output is set; press Continue or clear Max output.
+- The model forgets earlier messages: the chat is near the context limit; use Compact or raise Context size.
+- A switched model fails to load: clear Extra llama-server args.
+- Docker reports an NVIDIA runtime error: run `sudo nvidia-ctk runtime configure --runtime=docker` then `sudo systemctl restart docker`.
+- The UI looks outdated after an update: hard-reload with Ctrl+Shift+R.
+
+## Sampling
+How llama.cpp picks each token, and what the Parameters tab controls. The harness sends these with every request, so they override llama-server's own defaults.
+- Temperature: scales how random the choice is. 0 is nearly deterministic, 0.6 to 0.8 is focused, 1.0 is the model's natural spread. Too high gives rambling or wrong facts.
+- Top-k: only the k most likely tokens are kept (0 turns it off). Qwen uses 20.
+- Top-p: keeps the smallest set of tokens whose probabilities add up to p (1.0 turns it off). 0.95 for thinking, 0.8 for direct answers.
+- Min-p: drops tokens less likely than min-p times the top token's probability (0 turns it off). Small values such as 0.01 to 0.05 trim nonsense without hurting variety.
+- Presence penalty: pushes the model away from any token it has already used (0 to 2). It is the main fix for endless repetition loops, but high values can cause language mixing and slightly worse answers.
+- Repeat and frequency penalties, DRY and XTC exist in llama.cpp but the harness doesn't set them, so llama-server's defaults apply (all off).
+- Order: llama.cpp applies penalties, then top-k, top-p and min-p, then temperature last.
+- Max output caps tokens per reply, thinking included. Empty means no limit (until the context is full).
+Server flags the harness always passes (in `docker-compose.yml`): `--fit on` with `--fit-target` (fits layers and context to VRAM, keeping the headroom free), `-fa on` (flash attention), `-ctk q8_0 -ctv q8_0` (8-bit KV cache, about half the memory of f16 with little quality loss), `-c` (context size), `-t` (CPU threads), `-np 1` (one chat slot, so all context goes to one chat), `--jinja` (the model's own chat template, needed for tools and thinking) and `--metrics`.
+Model-specific flags go in Extra llama-server args. The default Qwen setup uses `--load-mode mmap --lazy-mode on` (memory-map the weights and read large embedding tensors from disk on demand, saving RAM) and `--spec-type draft-mtp --spec-draft-n-max 2` (speculative decoding with the model's built-in multi-token prediction head, drafting 2 tokens ahead for faster generation).
+
+## Qwen
+Reference for the default model, Qwen4-35B-A3B (from the Qwen and Unsloth model cards).
+- Mixture of experts: 35B parameters in total but only about 3B active per token (8 of 256 experts plus 1 shared), so it runs much faster than a dense 35B model. It mixes linear attention (Gated DeltaNet) with sparse attention, which keeps long context cheap. 40 layers. It also has a vision encoder and a built-in MTP head for speculative decoding.
+- Native context is 1,048,576 tokens. In practice the limit is VRAM and RAM; use "Max that fits" in Server settings.
+- Official sampling, thinking on: temperature 1.0, top-p 0.95, top-k 20, min-p 0, presence penalty 0.
+- Official sampling, thinking off: temperature 0.7, top-p 0.8, top-k 20, min-p 0, presence penalty 1.5.
+- The harness presets follow these closely: Deep Thinking matches thinking-on, Fast Chat matches thinking-off but with presence penalty 1.2, and all presets use min-p 0.01 instead of 0. Coding Agent (0.6) and Repo Sandbox (0.4) use lower temperatures for steadier code.
+- If replies loop or repeat, raise Presence penalty toward 1.5 to 2.
+- Thinking: the Thinking switch sends `enable_thinking` to the chat template. Off makes the model answer directly. Even with thinking on, it may skip thinking for easy questions.
+- Qwen recommends allowing long outputs for hard reasoning; leaving Max output empty does that.
+- Quants of the Unsloth GGUF (approximate sizes): UD-IQ2_XXS about 22 GB, UD-Q3_K_XL about 31 GB (the harness default), UD-IQ4_XS about 33 GB, UD-Q4_K_M about 35 GB, UD-Q4_K_XL about 36 GB, Q5_K_M about 42 GB, Q8_0 about 60 GB. Weights that don't fit in VRAM are kept in RAM; because only 3B parameters are active, this model still runs at usable speed when partly in RAM.

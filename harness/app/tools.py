@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from . import sandbox
+from . import harness_help, sandbox
 from .config import WORKSPACE_DIR
 from .file_extract import extract_text_from_bytes
 
@@ -44,9 +44,66 @@ TOOL_GROUPS: list[dict[str, str]] = [
         "name": "Date and time",
         "description": "Let the model check the current local/UTC date and time.",
     },
+    {
+        "id": "harness_help",
+        "name": "Harness help",
+        "description": "Let the model read the WMP Harness guide and its live settings to answer questions about the harness.",
+    },
 ]
 
+_HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
+
 _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
+    "harness_help": [
+        {
+            "type": "function",
+            "function": {
+                "name": "harness_help",
+                "description": (
+                    "Read the WMP Harness user guide. Call this whenever the user asks about WMP Harness itself: "
+                    "its buttons, tabs, settings, presets, tools, context and compaction, models, sandbox, files, "
+                    "system monitor, how to start, stop or fix it, llama.cpp sampling settings, or the Qwen model's "
+                    "recommended settings. Answer from the guide, not from memory. "
+                    f"Topics: {_HELP_TOPICS}."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "topic": {
+                            "type": "string",
+                            "description": "A topic name from the list, or a few keywords such as 'context size' or 'quant'. Use 'index' to list topics.",
+                        }
+                    },
+                    "required": ["topic"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "harness_status",
+                "description": (
+                    "Get live WMP Harness state. part='overview' (default): llama-server state, loaded model, quant, "
+                    "context size, GPU/RAM use and this chat's preset, parameters and enabled tools. "
+                    "part='system': CPU, RAM, swap, GPU and disk specs. part='models': downloaded models and quants "
+                    "with sizes and the estimated max context. part='sandbox': readable folders, repos, workbench "
+                    "branches and pending changes. part='all': everything. Use it for questions about current "
+                    "settings, hardware or problems."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "part": {
+                            "type": "string",
+                            "enum": ["overview", "system", "models", "sandbox", "all"],
+                            "description": "Which part of the state to return.",
+                        }
+                    },
+                    "required": [],
+                },
+            },
+        },
+    ],
     "get_datetime": [
         {
             "type": "function",
@@ -539,8 +596,16 @@ async def _tool_workspace_write(path: str, content: str) -> str:
     return f"Saved {len(content)} characters to workspace/{path}"
 
 
-async def execute_tool(name: str, arguments: dict[str, Any]) -> str:
+async def execute_tool(
+    name: str,
+    arguments: dict[str, Any],
+    context: dict[str, Any] | None = None,
+) -> str:
     try:
+        if name == "harness_help":
+            return harness_help.lookup(str(arguments.get("topic", "")))
+        if name == "harness_status":
+            return await harness_help.status_text(str(arguments.get("part") or "overview"), context)
         if name == "get_datetime":
             return await _tool_get_datetime()
         if name == "web_search":
