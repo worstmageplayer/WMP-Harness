@@ -3438,10 +3438,31 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
       renderConversationList();
       const cur = state.conversations.find((c) => c.id === state.activeConvId);
       if (cur) $("#chat-title-input").value = cur.title;
+      if (cur && finished && !error && cur.title_state === "pending") requestAutoTitle(cur.id);
     } catch {}
     refreshContextUsage();
   }
   return { finished, truncated, error };
+}
+
+async function requestAutoTitle(convId) {
+  let data;
+  try {
+    const res = await fetch(`/api/conversations/${convId}/auto-title`, { method: "POST" });
+    if (!res.ok) return;
+    data = await res.json();
+  } catch {
+    return;
+  }
+  if (!data.generated || !data.title) return;
+  const conv = state.conversations.find((c) => c.id === convId);
+  if (conv) {
+    conv.title = data.title;
+    conv.title_state = data.title_state;
+    renderConversationList();
+  }
+  const input = $("#chat-title-input");
+  if (state.activeConvId === convId && document.activeElement !== input) input.value = data.title;
 }
 
 function setStreaming(active) {

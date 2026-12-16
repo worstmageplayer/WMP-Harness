@@ -107,6 +107,7 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS conversations (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
+                title_state TEXT NOT NULL DEFAULT 'pending',
                 preset TEXT NOT NULL DEFAULT 'thinking',
                 system_prompt TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
@@ -131,6 +132,15 @@ async def init_db() -> None:
             )
             """
         )
+        conv_col_cursor = await db.execute("PRAGMA table_info(conversations)")
+        conv_cols = {row[1] for row in await conv_col_cursor.fetchall()}
+        if "title_state" not in conv_cols:
+            await db.execute(
+                "ALTER TABLE conversations ADD COLUMN title_state TEXT NOT NULL DEFAULT 'pending'"
+            )
+            await db.execute(
+                "UPDATE conversations SET title_state = 'manual' WHERE lower(trim(title)) NOT IN ('new chat', '')"
+            )
         col_cursor = await db.execute("PRAGMA table_info(messages)")
         msg_cols = {row[1] for row in await col_cursor.fetchall()}
         if "continuation_json" not in msg_cols:
@@ -162,7 +172,7 @@ async def list_conversations() -> list[dict[str, Any]]:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT c.id, c.title, c.preset, c.system_prompt, c.created_at, c.updated_at,
+            SELECT c.id, c.title, c.title_state, c.preset, c.system_prompt, c.created_at, c.updated_at,
                    COUNT(m.id) AS message_count
             FROM conversations c
             LEFT JOIN messages m ON m.conversation_id = c.id
@@ -174,12 +184,20 @@ async def list_conversations() -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+PLACEHOLDER_TITLES = {"", "new chat", "untitled chat"}
+
+
+def is_placeholder_title(title: str | None) -> bool:
+    return (title or "").strip().lower() in PLACEHOLDER_TITLES
+
+
 async def create_conversation(
     title: str = "New Chat",
     preset: str = "thinking",
     system_prompt: str | None = None,
 ) -> dict[str, Any]:
     conv_id = uuid.uuid4().hex[:12]
+    title_state = "pending" if is_placeholder_title(title) else "manual"
     now = _now_iso()
     preset_cfg = PRESETS.get(preset, PRESETS["thinking"])
     prompt = preset_cfg["system_prompt"] if system_prompt is None else system_prompt
@@ -187,16 +205,17 @@ async def create_conversation(
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """
-            INSERT INTO conversations (id, title, preset, system_prompt, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO conversations (id, title, title_state, preset, system_prompt, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (conv_id, title, preset_cfg["id"], prompt, now, now),
+            (conv_id, title, title_state, preset_cfg["id"], prompt, now, now),
         )
         await db.commit()
 
     return {
         "id": conv_id,
         "title": title,
+        "title_state": title_state,
         "preset": preset_cfg["id"],
         "system_prompt": prompt,
         "created_at": now,
@@ -404,10 +423,25 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
         return conv
 
 
+async def set_auto_title(conv_id: str, title: str) -> bool:
+    """Save a model-generated title unless the user named the chat in the meantime."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            UPDATE conversations SET title = ?, title_state = 'auto'
+            WHERE id = ? AND title_state = 'pending'
+            """,
+            (title, conv_id),
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
 async def update_conversation(
     conv_id: str,
     *,
     title: str | None = None,
+    title_state: str | None = None,
     preset: str | None = None,
     system_prompt: str | None = None,
 ) -> dict[str, Any] | None:
@@ -416,6 +450,9 @@ async def update_conversation(
     if title is not None:
         fields.append("title = ?")
         values.append(title.strip() or "Untitled Chat")
+    if title_state is not None:
+        fields.append("title_state = ?")
+        values.append(title_state)
     if preset is not None and preset in PRESETS:
         fields.append("preset = ?")
         values.append(preset)

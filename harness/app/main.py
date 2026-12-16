@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import database as db
 from . import sandbox
+from .chat_titles import first_exchange, generate_title
 from .config import MAX_TOOL_STEPS, PID_FILE, PRESETS, get_runtime_config
 from .context_compactor import (
     analyze_conversation_threads,
@@ -514,12 +515,45 @@ async def api_update_conversation(conv_id: str, req: UpdateConversationReq):
     conv = await db.update_conversation(
         conv_id,
         title=req.title,
+        title_state="manual" if req.title is not None else None,
         preset=req.preset,
         system_prompt=req.system_prompt,
     )
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conv
+
+
+_titles_in_flight: set[str] = set()
+
+
+@app.post("/api/conversations/{conv_id}/auto-title")
+async def api_auto_title(conv_id: str):
+    conv = await db.get_conversation(conv_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    result = {"title": conv["title"], "title_state": conv.get("title_state"), "generated": False}
+    if conv.get("title_state") != "pending" or conv_id in _titles_in_flight or _active_chats > 0:
+        return result
+    exchange = first_exchange(conv.get("messages") or [])
+    if not exchange:
+        return result
+
+    _titles_in_flight.add(conv_id)
+    try:
+        _touch_activity()
+        title = await generate_title(*exchange)
+    except Exception as exc:
+        return {**result, "error": str(exc)}
+    finally:
+        _titles_in_flight.discard(conv_id)
+
+    if not title or not await db.set_auto_title(conv_id, title):
+        latest = await db.get_conversation(conv_id)
+        if latest:
+            result.update(title=latest["title"], title_state=latest.get("title_state"))
+        return result
+    return {"title": title, "title_state": "auto", "generated": True}
 
 
 @app.delete("/api/conversations/{conv_id}")
@@ -1150,7 +1184,7 @@ async def api_chat(conv_id: str, req: ChatRequest):
     system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
     gen = _resolve_generation(req, preset)
 
-    if conv["title"] == "New Chat" and not conv.get("messages"):
+    if conv.get("title_state") == "pending" and not conv.get("messages"):
         auto_title = " ".join(req.message.strip().split())[:52]
         if auto_title:
             await db.update_conversation(conv_id, title=auto_title, preset=req.preset, system_prompt=system_prompt)
