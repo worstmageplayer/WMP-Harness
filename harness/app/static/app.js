@@ -94,10 +94,10 @@ function deriveModelAliasFromRepo(repo) {
 }
 
 const PRESET_SHORT_NAMES = {
-  thinking: "Thinking",
+  thinking: "General",
   fast: "Fast",
   coding: "Coding",
-  sandbox: "Repo Sandbox",
+  sandbox: "Repo",
 };
 
 const STARTERS = [
@@ -761,7 +761,7 @@ async function fetchStatus() {
       state.toolGroups = data.tool_groups || [];
       renderPresetPills();
       renderToolToggles();
-      applyPreset("thinking", false);
+      applyPreset(state.activePreset, false, !$("#system-prompt-input").value.trim());
     }
 
     const llama = data.llama || {};
@@ -2488,6 +2488,7 @@ async function selectConversation(convId) {
   if (conv.system_prompt !== undefined) {
     $("#system-prompt-input").value = conv.system_prompt;
   }
+  updatePresetState();
   renderMessages(conv.messages || [], state.activeCompaction);
   refreshContextUsage();
 }
@@ -2609,57 +2610,93 @@ function renderPresetPills() {
   Object.values(state.presets).forEach((p) => {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `preset-pill ${p.id === state.activePreset ? "active" : ""}`;
+    const active = p.id === state.activePreset;
+    btn.className = `preset-pill ${active ? "active" : ""}`;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", active ? "true" : "false");
     btn.textContent = PRESET_SHORT_NAMES[p.id] || p.name;
-    btn.title = p.description;
     btn.onclick = () => applyPreset(p.id, true);
     wrap.appendChild(btn);
   });
 }
 
-const MAX_TOKENS_NO_LIMIT = 16896;
-
-function maxTokensLabel(value) {
-  const v = parseInt(value, 10);
-  return !v || v <= 0 || v >= MAX_TOKENS_NO_LIMIT ? "No limit" : String(v);
-}
-
-function setMaxTokensControl(value) {
-  const v = parseInt(value, 10);
-  $("#rng-max-tokens").value = !v || v <= 0 ? MAX_TOKENS_NO_LIMIT : v;
-  $("#val-max-tokens").textContent = maxTokensLabel(value);
-  syncRange($("#rng-max-tokens"));
+function readNumber(sel, fallback) {
+  const v = parseFloat($(sel).value);
+  return Number.isFinite(v) ? v : fallback;
 }
 
 function readMaxTokens() {
-  const v = parseInt($("#rng-max-tokens").value, 10);
-  return v >= MAX_TOKENS_NO_LIMIT ? 0 : v;
+  const v = parseInt($("#num-max-tokens").value, 10);
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function currentPreset() {
+  return state.presets[state.activePreset] || {};
 }
 
 function generationParams() {
+  const p = currentPreset();
   return {
     preset: state.activePreset,
     system_prompt: $("#system-prompt-input").value,
     enabled_tools: [...state.enabledTools],
     temperature: parseFloat($("#rng-temp").value),
-    top_p: parseFloat($("#rng-top-p").value),
+    top_p: readNumber("#num-top-p", p.top_p),
+    top_k: Math.round(readNumber("#num-top-k", p.top_k)),
+    min_p: readNumber("#num-min-p", p.min_p),
+    presence_penalty: readNumber("#num-presence", p.presence_penalty),
     max_tokens: readMaxTokens(),
+    max_tool_steps: Math.round(readNumber("#num-tool-steps", p.max_tool_steps)),
     enable_thinking: $("#chk-thinking").checked,
   };
 }
 
-function applyPreset(presetId, updatePrompt = true) {
+function sameNum(a, b) {
+  return Math.abs(Number(a || 0) - Number(b || 0)) < 1e-6;
+}
+
+function presetModified() {
+  const p = state.presets[state.activePreset];
+  if (!p) return false;
+  const g = generationParams();
+  const tools = new Set(p.default_tools || []);
+  return (
+    g.enable_thinking !== Boolean(p.enable_thinking) ||
+    !sameNum(g.temperature, p.temperature) ||
+    !sameNum(g.top_p, p.top_p) ||
+    !sameNum(g.top_k, p.top_k) ||
+    !sameNum(g.min_p, p.min_p) ||
+    !sameNum(g.presence_penalty, p.presence_penalty) ||
+    !sameNum(g.max_tokens, p.max_tokens) ||
+    !sameNum(g.max_tool_steps, p.max_tool_steps) ||
+    g.enabled_tools.length !== tools.size ||
+    g.enabled_tools.some((t) => !tools.has(t)) ||
+    g.system_prompt.trim() !== String(p.system_prompt || "").trim()
+  );
+}
+
+function updatePresetState() {
+  $("#preset-state").classList.toggle("on", presetModified());
+}
+
+function applyPreset(presetId, updatePrompt = true, forcePrompt = false) {
   const p = state.presets[presetId];
   if (!p) return;
+  const prev = state.presets[state.activePreset];
+  const promptEl = $("#system-prompt-input");
+  const promptEdited = prev && promptEl.value.trim() !== String(prev.system_prompt || "").trim();
   state.activePreset = presetId;
   $("#chk-thinking").checked = Boolean(p.enable_thinking);
   $("#rng-temp").value = p.temperature;
   $("#val-temp").textContent = Number(p.temperature).toFixed(2);
-  $("#rng-top-p").value = p.top_p;
-  $("#val-top-p").textContent = Number(p.top_p).toFixed(2);
-  setMaxTokensControl(p.max_tokens);
-  if (updatePrompt) {
-    $("#system-prompt-input").value = p.system_prompt;
+  $("#num-top-p").value = p.top_p;
+  $("#num-top-k").value = p.top_k;
+  $("#num-min-p").value = p.min_p;
+  $("#num-presence").value = p.presence_penalty;
+  $("#num-max-tokens").value = p.max_tokens > 0 ? p.max_tokens : "";
+  $("#num-tool-steps").value = p.max_tool_steps;
+  if (forcePrompt || (updatePrompt && !promptEdited)) {
+    promptEl.value = p.system_prompt;
   }
   state.enabledTools = new Set(p.default_tools || []);
   syncRanges();
@@ -2667,6 +2704,7 @@ function applyPreset(presetId, updatePrompt = true) {
   renderToolToggles();
   updateToolsSummary();
   updateSecurityIndicators();
+  updatePresetState();
   if (state.activeConvId) {
     scheduleContextUsageRefresh(80);
   }
@@ -4436,8 +4474,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   $("#rng-temp").oninput = (ev) => ($("#val-temp").textContent = Number(ev.target.value).toFixed(2));
-  $("#rng-top-p").oninput = (ev) => ($("#val-top-p").textContent = Number(ev.target.value).toFixed(2));
-  $("#rng-max-tokens").oninput = (ev) => ($("#val-max-tokens").textContent = maxTokensLabel(ev.target.value));
+  $("#tab-panel-controls").addEventListener("input", updatePresetState);
+  $("#tab-panel-controls").addEventListener("change", updatePresetState);
+  $("#btn-preset-reset").onclick = () => applyPreset(state.activePreset, true, true);
 
   $("#chat-form").onsubmit = (ev) => {
     ev.preventDefault();

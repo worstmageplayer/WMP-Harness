@@ -147,6 +147,7 @@ class GenerationParams(BaseModel):
     presence_penalty: float | None = None
     max_tokens: int | None = None
     enable_thinking: bool | None = None
+    max_tool_steps: int | None = Field(default=None, ge=1, le=50)
 
 
 class ChatRequest(GenerationParams):
@@ -1222,7 +1223,7 @@ async def api_chat(conv_id: str, req: ChatRequest):
 
     llm_messages = _build_llm_messages(conv, system_prompt, req.message, req.attachments)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-    step_limit = int(preset.get("max_tool_steps") or MAX_TOOL_STEPS)
+    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
 
     return StreamingResponse(
         _run_agent_turn(
@@ -1255,7 +1256,7 @@ async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
 
     llm_messages = _build_history_messages(conv, system_prompt, stop_at_message_id=message_id)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-    step_limit = int(preset.get("max_tool_steps") or MAX_TOOL_STEPS)
+    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
 
     return StreamingResponse(
         _run_agent_turn(

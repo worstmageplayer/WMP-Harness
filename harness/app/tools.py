@@ -16,32 +16,32 @@ from .file_extract import extract_text_from_bytes
 TOOL_GROUPS: list[dict[str, str]] = [
     {
         "id": "web_search",
-        "name": "Web Search",
+        "name": "Web search",
         "description": "Search the live web via DuckDuckGo (no API key required).",
     },
     {
         "id": "fetch_url",
-        "name": "Fetch Webpage",
+        "name": "Fetch webpage",
         "description": "Download and read text from a specific URL.",
     },
     {
         "id": "run_python",
-        "name": "Python Sandbox",
+        "name": "Python sandbox",
         "description": "Run Python scripts inside ./data/workspace in a network-isolated bwrap sandbox (30s timeout).",
     },
     {
         "id": "workspace_files",
-        "name": "Workspace Files",
+        "name": "Workspace files",
         "description": "List, read, and write files inside ./data/workspace.",
     },
     {
         "id": "repo_sandbox",
-        "name": "Repo Sandbox",
+        "name": "Repo sandbox",
         "description": "Read whitelisted git repos and propose, edit, test, and hand off changes in an isolated NVMe workbench.",
     },
     {
         "id": "get_datetime",
-        "name": "Current Date & Time",
+        "name": "Date and time",
         "description": "Let the model check the current local/UTC date and time.",
     },
 ]

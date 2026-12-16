@@ -160,9 +160,13 @@
 
       <div class="panel" id="tab-panel-controls">
         <div class="group">
-          <span class="label">Preset</span>
-          <div class="seg seg-full" id="preset-pills" role="group" aria-label="Preset"></div>
+          <div class="group-head">
+            <h3 class="group-title">Preset</h3>
+            <span class="preset-state" id="preset-state" aria-live="polite"><span class="muted">Modified</span><button type="button" class="btn-link" id="btn-preset-reset">Reset</button></span>
+          </div>
+          <div class="seg seg-full" id="preset-pills" role="radiogroup" aria-label="Preset"></div>
         </div>
+
         <div class="group">
           <label class="switch-row">
             <span>Thinking</span>
@@ -172,14 +176,17 @@
             <span class="label">Temperature <span class="muted" id="val-temp">1.00</span></span>
             <input type="range" id="rng-temp" min="0" max="1.5" step="0.05" value="1.0" />
           </label>
-          <label class="field">
-            <span class="label">Top-p <span class="muted" id="val-top-p">0.95</span></span>
-            <input type="range" id="rng-top-p" min="0.1" max="1.0" step="0.05" value="0.95" />
-          </label>
-          <label class="field">
-            <span class="label">Max output tokens <span class="muted" id="val-max-tokens">No limit</span></span>
-            <input type="range" id="rng-max-tokens" min="512" max="16896" step="512" value="16896" />
-          </label>
+          <details class="disclosure" id="advanced-params">
+            <summary>Advanced</summary>
+            <div class="param-grid">
+              <label class="field"><span class="label">Top-p</span><input type="number" class="input" id="num-top-p" min="0.05" max="1" step="0.05" /></label>
+              <label class="field"><span class="label">Top-k</span><input type="number" class="input" id="num-top-k" min="0" max="200" step="1" /></label>
+              <label class="field"><span class="label">Min-p</span><input type="number" class="input" id="num-min-p" min="0" max="1" step="0.01" /></label>
+              <label class="field"><span class="label">Presence penalty</span><input type="number" class="input" id="num-presence" min="0" max="2" step="0.1" /></label>
+              <label class="field"><span class="label">Max output</span><input type="number" class="input" id="num-max-tokens" min="0" step="512" placeholder="No limit" /></label>
+              <label class="field"><span class="label">Tool steps</span><input type="number" class="input" id="num-tool-steps" min="1" max="50" step="1" /></label>
+            </div>
+          </details>
         </div>
 
         <div class="group">
@@ -189,8 +196,8 @@
 
         <div class="group">
           <label class="field">
-            <span class="label">System prompt</span>
-            <textarea id="system-prompt-input" class="input" rows="8"></textarea>
+            <span class="group-title">System prompt</span>
+            <textarea id="system-prompt-input" class="input" rows="5"></textarea>
           </label>
         </div>
       </div>
