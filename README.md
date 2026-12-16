@@ -6,18 +6,6 @@ A turnkey, zero-residue local AI stack powered by **`llama.cpp` (CUDA)** in Dock
 
 ---
 
-## Communication Style: Executive Briefing
-
-When explaining findings, plans, or blockers to me, act like a senior engineer briefing a non-technical manager:
-
-- **No jargon or low-level details:** Do not mention code, file names, library names, syntax, or internal mechanics. Translate all technical trade-offs into practical impact (time, risk, reliability, or user experience).
-- **Use this exact 3-part structure:**
-  1. **Summary:** Scale the length to the size of the plan. For small updates, use 2–3 plain-English sentences. For large, multi-stage plans, start with a 2-sentence bottom-line overview followed by a concise bulleted list of the main phases or milestones (1–2 sentences per bullet). Focus strictly on *what changes* and *why it matters*, never *how it is built*.
-  2. **Decisions Needed:** A bulleted list of only the choices that require my input. Present clear options with plain-English pros and cons. (If no decision is needed, write "None.")
-  3. **Recommendation:** State the single option you recommend and explain *why* in terms of risk, effort, or long-term benefit.
-
----
-
 ## Prerequisites
 
 - **OS:** Linux (x86_64)
@@ -137,4 +125,38 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 
 ## Security Note
 
-WMP Harness binds exclusively to `127.0.0.
+WMP Harness binds exclusively to `127.0.0.1` (`WEB_PORT=3000`, `LLAMA_PORT=8080`) with **no built-in authentication** by design, as it manages local Docker containers, processes, Python execution, and git repositories. **Do not expose it directly to a LAN or public network** without placing it behind an authenticated reverse proxy.
+
+---
+
+## Uninstall (Zero Residue)
+
+```bash
+./uninstall.sh
+```
+
+This stops the host harness, runs `docker compose down`, and removes `~/.local/share/applications/wmp-harness.desktop`. Deleting the repository directory leaves zero residue on your system.
+
+---
+
+## Optional Dockerized Web UI & Troubleshooting
+
+`harness-web` is also available in `docker-compose.yml` under an opt-in profile if you prefer running the Web UI in Docker instead of the local `.venv`:
+
+```bash
+docker compose --profile docker-web up -d --build
+```
+
+### Troubleshooting NVIDIA GPU in Docker
+If `docker compose up` reports an NVIDIA runtime error:
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+```
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 worstmageplayer
