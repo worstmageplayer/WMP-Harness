@@ -14,6 +14,7 @@ import psutil
 
 from . import system_monitor
 from .config import (
+    DEFAULTS,
     ENV_EXAMPLE_FILE,
     ENV_FILE,
     PROJECT_ROOT,
@@ -41,17 +42,6 @@ _INT_SETTING_BOUNDS: dict[str, tuple[int, int]] = {
     "VRAM_FIT_TARGET_MIB": (0, 65536),
     "CPU_THREADS": (1, 256),
     "IDLE_STOP_MINUTES": (0, 1440),
-}
-
-_DEFAULTS: dict[str, str] = {
-    "MODEL_REPO": "unsloth/Qwen4-35B-A3B-GGUF",
-    "MODEL_QUANT": "UD-Q3_K_XL",
-    "MODEL_ALIAS": "Qwen4-35B-A3B",
-    "CTX_SIZE": "32768",
-    "VRAM_FIT_TARGET_MIB": "1024",
-    "CPU_THREADS": "12",
-    "IDLE_STOP_MINUTES": "0",
-    "LLAMA_EXTRA_ARGS": "",
 }
 
 REPO_CURATED_QUANTS: dict[str, tuple[dict[str, Any], ...]] = {
@@ -164,6 +154,28 @@ def _is_docker_unavailable(rc: int, stderr: str) -> bool:
     return any(pat in low for pat in _DOCKER_UNAVAILABLE_PATTERNS)
 
 
+def _status_dict(
+    state: str,
+    running: bool,
+    available: bool,
+    status_text: str,
+    detail: str,
+    image: Any = None,
+    container_id: str | None = None,
+    started_at: Any = None,
+) -> dict[str, Any]:
+    return {
+        "state": state,
+        "running": running,
+        "available": available,
+        "status_text": status_text,
+        "detail": detail,
+        "image": image,
+        "container_id": container_id,
+        "started_at": started_at,
+    }
+
+
 async def get_container_status() -> dict[str, Any]:
     rc, stdout, stderr = await _run_cmd(
         "docker",
@@ -176,60 +188,21 @@ async def get_container_status() -> dict[str, Any]:
 
     if rc != 0:
         if _is_docker_unavailable(rc, stderr):
-            return {
-                "state": "docker_unavailable",
-                "running": False,
-                "available": False,
-                "status_text": "Docker daemon unavailable",
-                "detail": stderr or "Cannot reach Docker daemon.",
-                "image": None,
-                "container_id": None,
-                "started_at": None,
-            }
+            return _status_dict("docker_unavailable", False, False, "Docker daemon unavailable", stderr or "Cannot reach Docker daemon.")
         low = stderr.lower()
         if "no such object" in low or "no such container" in low:
-            return {
-                "state": "not_created",
-                "running": False,
-                "available": True,
-                "status_text": "Stopped (not created)",
-                "detail": "llama-server container is not running.",
-                "image": None,
-                "container_id": None,
-                "started_at": None,
-            }
-        return {
-            "state": "docker_unavailable",
-            "running": False,
-            "available": False,
-            "status_text": "Docker check failed",
-            "detail": stderr or f"docker inspect exited with code {rc}",
-            "image": None,
-            "container_id": None,
-            "started_at": None,
-        }
+            return _status_dict("not_created", False, True, "Stopped (not created)", "llama-server container is not running.")
+        return _status_dict("docker_unavailable", False, False, "Docker check failed", stderr or f"docker inspect exited with code {rc}")
 
     try:
         data = json.loads(stdout)
     except json.JSONDecodeError:
-        return {
-            "state": "docker_unavailable",
-            "running": False,
-            "available": False,
-            "status_text": "Invalid docker inspect output",
-            "detail": stdout[:200],
-            "image": None,
-            "container_id": None,
-            "started_at": None,
-        }
+        return _status_dict("docker_unavailable", False, False, "Invalid docker inspect output", stdout[:200])
 
     st = data.get("State") or {}
     raw_status = str(st.get("Status") or "unknown").lower()
-    running = bool(st.get("Running", False))
     started_at = st.get("StartedAt")
     exit_code = st.get("ExitCode")
-    container_id = str(data.get("Id") or "")[:12] or None
-    image = (data.get("Config") or {}).get("Image")
 
     if raw_status == "running":
         status_text = _format_uptime(str(started_at or ""))
@@ -242,88 +215,47 @@ async def get_container_status() -> dict[str, Any]:
     else:
         status_text = raw_status.capitalize()
 
+    return _status_dict(
+        raw_status,
+        bool(st.get("Running", False)),
+        True,
+        status_text,
+        status_text,
+        image=(data.get("Config") or {}).get("Image"),
+        container_id=str(data.get("Id") or "")[:12] or None,
+        started_at=started_at,
+    )
+
+
+async def _action_result(action: str, rc: int, stdout: str, stderr: str) -> dict[str, Any]:
     return {
-        "state": raw_status,
-        "running": running,
-        "available": True,
-        "status_text": status_text,
-        "detail": status_text,
-        "image": image,
-        "container_id": container_id,
-        "started_at": started_at,
+        "ok": rc == 0,
+        "action": action,
+        "exit_code": rc,
+        "stdout": stdout,
+        "stderr": stderr,
+        "status": await get_container_status(),
     }
 
 
 async def start_llama() -> dict[str, Any]:
     (PROJECT_ROOT / "models").mkdir(parents=True, exist_ok=True)
-    rc, stdout, stderr = await _run_cmd(
-        "docker",
-        "compose",
-        "up",
-        "-d",
-        SERVICE_NAME,
-        timeout=120.0,
-    )
-    status = await get_container_status()
-    return {
-        "ok": rc == 0,
-        "action": "start",
-        "exit_code": rc,
-        "stdout": stdout,
-        "stderr": stderr,
-        "status": status,
-    }
+    rc, stdout, stderr = await _run_cmd("docker", "compose", "up", "-d", SERVICE_NAME, timeout=120.0)
+    return await _action_result("start", rc, stdout, stderr)
 
 
 async def stop_llama() -> dict[str, Any]:
     # rm -sf stops and removes only llama-server, guaranteeing immediate GPU VRAM release
-    rc, stdout, stderr = await _run_cmd(
-        "docker",
-        "compose",
-        "rm",
-        "-sf",
-        SERVICE_NAME,
-        timeout=45.0,
-    )
+    rc, stdout, stderr = await _run_cmd("docker", "compose", "rm", "-sf", SERVICE_NAME, timeout=45.0)
     if rc != 0 and not _is_docker_unavailable(rc, stderr):
-        rc, stdout, stderr = await _run_cmd(
-            "docker",
-            "compose",
-            "stop",
-            SERVICE_NAME,
-            timeout=30.0,
-        )
-    status = await get_container_status()
-    return {
-        "ok": rc == 0,
-        "action": "stop",
-        "exit_code": rc,
-        "stdout": stdout,
-        "stderr": stderr,
-        "status": status,
-    }
+        rc, stdout, stderr = await _run_cmd("docker", "compose", "stop", SERVICE_NAME, timeout=30.0)
+    return await _action_result("stop", rc, stdout, stderr)
 
 
 async def restart_llama() -> dict[str, Any]:
     (PROJECT_ROOT / "models").mkdir(parents=True, exist_ok=True)
-    rc, stdout, stderr = await _run_cmd(
-        "docker",
-        "compose",
-        "up",
-        "-d",
-        "--force-recreate",
-        SERVICE_NAME,
-        timeout=120.0,
-    )
-    status = await get_container_status()
-    return {
-        "ok": rc == 0,
-        "action": "restart",
-        "exit_code": rc,
-        "stdout": stdout,
-        "stderr": stderr,
-        "status": status,
-    }
+    rc, stdout, stderr = await _run_cmd("docker", "compose", "up", "-d", "--force-recreate", SERVICE_NAME, timeout=120.0)
+    return await _action_result("restart", rc, stdout, stderr)
 
 
 async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
@@ -368,27 +300,24 @@ async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
         async def _poll_download_progress() -> None:
             last_emitted_bytes: int | None = None
             last_emitted_oid: str | None = None
-            try:
-                # Give initial tailed docker logs a brief moment to flush first
-                await asyncio.sleep(0.4)
-                while True:
-                    try:
-                        prog = await get_download_progress()
-                    except Exception:
-                        prog = None
-                    if prog and prog.get("active"):
-                        cur_bytes = int(prog.get("downloaded_bytes") or 0)
-                        cur_oid = str(prog.get("active_oid") or "")
-                        if cur_bytes != last_emitted_bytes or cur_oid != last_emitted_oid:
-                            last_emitted_bytes = cur_bytes
-                            last_emitted_oid = cur_oid
-                            await queue.put(f"[harness] {prog['summary']}")
-                    else:
-                        last_emitted_bytes = None
-                        last_emitted_oid = None
-                    await asyncio.sleep(3.0)
-            except asyncio.CancelledError:
-                raise
+            # Give initial tailed docker logs a brief moment to flush first
+            await asyncio.sleep(0.4)
+            while True:
+                try:
+                    prog = await get_download_progress()
+                except Exception:
+                    prog = None
+                if prog and prog.get("active"):
+                    cur_bytes = int(prog.get("downloaded_bytes") or 0)
+                    cur_oid = str(prog.get("active_oid") or "")
+                    if cur_bytes != last_emitted_bytes or cur_oid != last_emitted_oid:
+                        last_emitted_bytes = cur_bytes
+                        last_emitted_oid = cur_oid
+                        await queue.put(f"[harness] {prog['summary']}")
+                else:
+                    last_emitted_bytes = None
+                    last_emitted_oid = None
+                await asyncio.sleep(3.0)
 
         reader_task = asyncio.create_task(_read_stdout())
         progress_task = asyncio.create_task(_poll_download_progress())
@@ -400,8 +329,6 @@ async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
             yield item
     except FileNotFoundError:
         yield "[harness] docker CLI not found on PATH."
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         yield f"[harness] Log stream error: {exc}"
     finally:
@@ -431,17 +358,17 @@ def read_env_settings() -> dict[str, Any]:
     settings: dict[str, Any] = {}
     for key in SAFE_SETTINGS_KEYS:
         if key == "LLAMA_EXTRA_ARGS":
-            val = raw_env[key] if key in raw_env else _DEFAULTS[key]
+            val = raw_env[key] if key in raw_env else DEFAULTS[key]
             settings[key] = val
             continue
         val = raw_env.get(key)
         if val is None or val == "":
-            val = _DEFAULTS[key]
+            val = DEFAULTS[key]
         if key in _INT_SETTING_BOUNDS:
             try:
                 settings[key] = int(val)
             except ValueError:
-                settings[key] = int(_DEFAULTS[key])
+                settings[key] = int(DEFAULTS[key])
         else:
             settings[key] = val
 
@@ -720,12 +647,15 @@ def _inspect_quant_entries(entries: list[Path]) -> dict[str, Any]:
     }
 
 
+def _repo_cache_dir(models_dir: Path, model_repo: str) -> Path:
+    return models_dir / f"models--{model_repo.replace('/', '--')}"
+
+
 def _discover_hf_cache_quants(models_dir: Path, model_repo: str) -> dict[str, dict[str, Any]]:
     if not model_repo or not models_dir.is_dir():
         return {}
 
-    repo_folder = f"models--{model_repo.replace('/', '--')}"
-    repo_cache_dir = models_dir / repo_folder
+    repo_cache_dir = _repo_cache_dir(models_dir, model_repo)
     snapshots_dir = repo_cache_dir / "snapshots"
     if not snapshots_dir.is_dir():
         return {}
@@ -980,7 +910,7 @@ async def switch_model(
     """Validate and persist MODEL_REPO/MODEL_ALIAS/MODEL_QUANT to .env, then recreate llama-server."""
     cleaned_quant = validate_quant_name(quant)
     current_settings = read_env_settings()
-    current_repo = str(current_settings.get("MODEL_REPO") or _DEFAULTS["MODEL_REPO"]).strip()
+    current_repo = str(current_settings.get("MODEL_REPO") or DEFAULTS["MODEL_REPO"]).strip()
 
     if model_repo is not None and str(model_repo).strip():
         target_repo = validate_repo_name(str(model_repo))
@@ -1055,14 +985,14 @@ async def estimate_max_context(
     """Estimate maximum safe CTX_SIZE from live GPU VRAM, host RAM, quant footprint, and headroom."""
     settings = read_env_settings()
     resolved_repo = (model_repo.strip() if isinstance(model_repo, str) else "") or str(
-        settings.get("MODEL_REPO") or _DEFAULTS["MODEL_REPO"]
+        settings.get("MODEL_REPO") or DEFAULTS["MODEL_REPO"]
     )
     resolved_quant = (quant.strip() if isinstance(quant, str) else "") or str(
-        settings.get("MODEL_QUANT") or _DEFAULTS["MODEL_QUANT"]
+        settings.get("MODEL_QUANT") or DEFAULTS["MODEL_QUANT"]
     )
     if vram_fit_target_mib is None:
         env_fit = settings.get("VRAM_FIT_TARGET_MIB")
-        raw_fit = int(_DEFAULTS["VRAM_FIT_TARGET_MIB"] if env_fit is None else env_fit)
+        raw_fit = int(DEFAULTS["VRAM_FIT_TARGET_MIB"] if env_fit is None else env_fit)
     else:
         raw_fit = int(vram_fit_target_mib)
     fit_target_mib = max(0, min(_INT_SETTING_BOUNDS["VRAM_FIT_TARGET_MIB"][1], raw_fit))
@@ -1340,8 +1270,7 @@ async def get_download_progress(
     if not resolved_repo:
         return inactive
 
-    repo_folder = f"models--{resolved_repo.replace('/', '--')}"
-    repo_cache_dir = resolved_dir / repo_folder
+    repo_cache_dir = _repo_cache_dir(resolved_dir, resolved_repo)
     active_blobs = await asyncio.to_thread(_scan_active_download_blobs, repo_cache_dir)
     if not active_blobs:
         return inactive
@@ -1360,24 +1289,23 @@ async def get_download_progress(
     shards_total = 0
 
     if tree:
-        oid_map: dict[str, dict[str, Any]] = {}
-        quant_entries: list[dict[str, Any]] = []
-        quant_low = resolved_quant.lower()
-
+        records: list[tuple[dict[str, Any], str]] = []
         for item in tree:
             path_str = str(item.get("path") or "")
             fname = path_str.rsplit("/", 1)[-1]
             if not fname.lower().endswith(".gguf") or _is_mmproj_filename(fname):
                 continue
             lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
-            oid = str(lfs.get("oid") or "").strip()
-            size_val = int(lfs.get("size") or item.get("size") or 0)
-            rec = {"path": path_str, "filename": fname, "oid": oid, "size": size_val}
-            if oid:
-                oid_map[oid] = rec
-            entry_qid = _tree_entry_quant_id(path_str, resolved_repo)
-            if quant_low and entry_qid.lower() == quant_low:
-                quant_entries.append(rec)
+            rec = {
+                "path": path_str,
+                "filename": fname,
+                "oid": str(lfs.get("oid") or "").strip(),
+                "size": int(lfs.get("size") or item.get("size") or 0),
+            }
+            records.append((rec, _tree_entry_quant_id(path_str, resolved_repo).lower()))
+        oid_map = {rec["oid"]: rec for rec, _ in records if rec["oid"]}
+        quant_low = resolved_quant.lower()
+        quant_entries = [rec for rec, qid in records if quant_low and qid == quant_low]
 
         matched_active = oid_map.get(active_oid)
         if matched_active:
@@ -1387,19 +1315,7 @@ async def get_download_progress(
             if not quant_entries or not any(e["oid"] == active_oid for e in quant_entries):
                 inferred_q = _tree_entry_quant_id(matched_active["path"], resolved_repo)
                 if inferred_q:
-                    quant_entries = [
-                        {
-                            "path": str(item.get("path") or ""),
-                            "filename": str(item.get("path") or "").rsplit("/", 1)[-1],
-                            "oid": str((item.get("lfs") or {}).get("oid") or "").strip(),
-                            "size": int((item.get("lfs") or {}).get("size") or item.get("size") or 0),
-                        }
-                        for item in tree
-                        if str(item.get("path") or "").lower().endswith(".gguf")
-                        and not _is_mmproj_filename(str(item.get("path") or "").rsplit("/", 1)[-1])
-                        and _tree_entry_quant_id(str(item.get("path") or ""), resolved_repo).lower()
-                        == inferred_q.lower()
-                    ]
+                    quant_entries = [rec for rec, qid in records if qid == inferred_q.lower()]
 
         if quant_entries:
             shards_total = len(quant_entries)

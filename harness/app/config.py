@@ -71,20 +71,36 @@ def _safe_int(value: str, default: int) -> int:
         return default
 
 
+DEFAULTS: dict[str, str] = {
+    "MODEL_REPO": "unsloth/Qwen4-35B-A3B-GGUF",
+    "MODEL_QUANT": "UD-Q3_K_XL",
+    "MODEL_ALIAS": "Qwen4-35B-A3B",
+    "CTX_SIZE": "32768",
+    "VRAM_FIT_TARGET_MIB": "1024",
+    "CPU_THREADS": "12",
+    "IDLE_STOP_MINUTES": "0",
+    "LLAMA_EXTRA_ARGS": "",
+}
+
+
+def _env_int(key: str) -> int:
+    return _safe_int(get_env(key, DEFAULTS[key]), int(DEFAULTS[key]))
+
+
 def get_runtime_config() -> dict[str, Any]:
     """Dynamically compute current runtime config from OS env + .env."""
     llama_port = _safe_int(get_env("LLAMA_PORT", "8080"), 8080)
     web_port = _safe_int(get_env("WEB_PORT", "3000"), 3000)
     llama_base_url = get_env("LLAMA_BASE_URL", f"http://127.0.0.1:{llama_port}").rstrip("/")
     return {
-        "model_repo": get_env("MODEL_REPO", "unsloth/Qwen4-35B-A3B-GGUF"),
-        "model_quant": get_env("MODEL_QUANT", "UD-Q3_K_XL"),
-        "model_alias": get_env("MODEL_ALIAS", "Qwen4-35B-A3B"),
-        "ctx_size": _safe_int(get_env("CTX_SIZE", "32768"), 32768),
-        "vram_fit_target_mib": _safe_int(get_env("VRAM_FIT_TARGET_MIB", "1024"), 1024),
-        "cpu_threads": _safe_int(get_env("CPU_THREADS", "12"), 12),
-        "idle_stop_minutes": max(0, _safe_int(get_env("IDLE_STOP_MINUTES", "0"), 0)),
-        "llama_extra_args": get_env_preserve_empty("LLAMA_EXTRA_ARGS", ""),
+        "model_repo": get_env("MODEL_REPO", DEFAULTS["MODEL_REPO"]),
+        "model_quant": get_env("MODEL_QUANT", DEFAULTS["MODEL_QUANT"]),
+        "model_alias": get_env("MODEL_ALIAS", DEFAULTS["MODEL_ALIAS"]),
+        "ctx_size": _env_int("CTX_SIZE"),
+        "vram_fit_target_mib": _env_int("VRAM_FIT_TARGET_MIB"),
+        "cpu_threads": _env_int("CPU_THREADS"),
+        "idle_stop_minutes": max(0, _env_int("IDLE_STOP_MINUTES")),
+        "llama_extra_args": get_env_preserve_empty("LLAMA_EXTRA_ARGS", DEFAULTS["LLAMA_EXTRA_ARGS"]),
         "llama_port": llama_port,
         "web_port": web_port,
         "llama_base_url": llama_base_url,
