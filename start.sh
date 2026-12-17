@@ -12,8 +12,12 @@ docker compose up -d llama-server
 echo "Launching local host Harness UI..."
 "$SCRIPT_DIR/launch.sh" "$@"
 
-WEB_PORT="${WEB_PORT:-$(grep -E '^[[:space:]]*WEB_PORT=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true)}"
-LLAMA_PORT="${LLAMA_PORT:-$(grep -E '^[[:space:]]*LLAMA_PORT=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true)}"
+env_value() {
+  grep -E "^[[:space:]]*$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true
+}
+
+WEB_PORT="${WEB_PORT:-$(env_value WEB_PORT)}"
+LLAMA_PORT="${LLAMA_PORT:-$(env_value LLAMA_PORT)}"
 
 echo ""
 echo "============================================================"
