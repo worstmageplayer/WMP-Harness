@@ -116,6 +116,8 @@ const SVG_PATHS = {
   "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   "file-diff": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 13h6"/><path d="M12 10v6"/><path d="M9 18h6"/>',
   "layers": '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  "pause": '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
+  "circle-alert": '<circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
   "rotate-ccw": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
 };
 
@@ -3252,15 +3254,10 @@ function buildMessageNode(msg) {
       bubble.appendChild(txt);
     }
   } else {
-    const statusLine = document.createElement("div");
-    statusLine.className = `msg-status-line ${msg.truncated ? "" : "hidden"}`;
-    if (msg.truncated) statusLine.textContent = truncatedStatusText(msg.stop_reason);
-    bubble.appendChild(statusLine);
-
     const thinkBox = document.createElement("details");
     thinkBox.className = `think-box ${msg.thinking ? "" : "hidden"}`;
     thinkBox.innerHTML = `
-      <summary>Thinking</summary>
+      <summary>${thoughtLabel(msg.metrics)}</summary>
       <div class="think-content"></div>
     `;
     thinkBox.querySelector(".think-content").textContent = msg.thinking || "";
@@ -3273,7 +3270,7 @@ function buildMessageNode(msg) {
 
     if (msg.tool_events && msg.tool_events.length) {
       msg.tool_events.forEach((ev) => {
-        toolWrap.appendChild(createToolCard(ev));
+        addToolCard(toolWrap, createToolCard(ev));
         const handoff = parseHandoffPayload(ev);
         if (handoff) {
           handoffWrap.appendChild(createHandoffCard(handoff));
@@ -3296,6 +3293,7 @@ function buildMessageNode(msg) {
     }
     bubble.appendChild(mdBody);
     bubble.appendChild(handoffWrap);
+    bubble.appendChild(buildResumeRow(el, msg.truncated ? msg.id : null, msg.truncated ? msg.stop_reason : null));
 
     const metricsEl = document.createElement("div");
     metricsEl.className = `msg-metrics ${msg.metrics && msg.metrics.completion_tokens ? "" : "hidden"}`;
@@ -3318,6 +3316,79 @@ function appendMessageNode(msg) {
   const el = buildMessageNode(msg);
   container.appendChild(el);
   return el;
+}
+
+function addToolCard(toolWrap, card) {
+  const group = toolWrap.querySelector(":scope > .tool-group");
+  const loose = toolWrap.querySelector(":scope > .tool-card");
+  if (group) {
+    group.querySelector(".tool-list").appendChild(card);
+  } else if (loose) {
+    const g = document.createElement("details");
+    g.className = "tool-group";
+    g.innerHTML = `<summary><span class="tool-count"></span><span class="tool-mix"></span></summary><div class="tool-list"></div>`;
+    g.querySelector(".tool-list").append(loose, card);
+    toolWrap.appendChild(g);
+  } else {
+    toolWrap.appendChild(card);
+    return;
+  }
+  const g = toolWrap.querySelector(":scope > .tool-group");
+  const cards = g.querySelectorAll(".tool-card");
+  const counts = new Map();
+  cards.forEach((c) => counts.set(c.dataset.toolName, (counts.get(c.dataset.toolName) || 0) + 1));
+  g.querySelector(".tool-count").textContent = `${cards.length} tool calls`;
+  g.querySelector(".tool-mix").innerHTML = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, n]) => `<span class="tool-name">${escapeHtml(name)}</span> ${n}`)
+    .join('<span class="sep">·</span>');
+}
+
+function formatSeconds(sec) {
+  const s = Math.max(0, Math.round(sec));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} m ${s % 60} s`;
+}
+
+function thoughtLabel(metrics) {
+  const sec = metrics && metrics.thinking_sec;
+  return sec ? `Thought for ${formatSeconds(sec)}` : "Thinking";
+}
+
+const STOP_TEXT = {
+  length: "Stopped at the output limit",
+  max_tool_steps: "Paused at the tool step limit",
+  stopped: "Stopped",
+};
+
+function buildResumeRow(el, messageId, reason) {
+  const row = document.createElement("div");
+  row.className = "msg-resume";
+  if (!reason) {
+    row.classList.add("hidden");
+    return row;
+  }
+  if (messageId) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn";
+    b.innerHTML = `${iconSvg("play")}<span>Continue</span>`;
+    b.onclick = () => continueMessage(el, messageId);
+    row.appendChild(b);
+  }
+  const why = document.createElement("span");
+  why.className = "msg-resume-why";
+  why.innerHTML = iconSvg(reason === "max_tool_steps" ? "pause" : "circle-alert");
+  why.append(STOP_TEXT[reason] || STOP_TEXT.length);
+  row.appendChild(why);
+  return row;
+}
+
+function buildLiveRow() {
+  const row = document.createElement("div");
+  row.className = "msg-live";
+  row.setAttribute("role", "status");
+  row.innerHTML = `<span class="live-dot" aria-hidden="true"></span><span class="live-phase"></span><span class="live-meta"></span>`;
+  return row;
 }
 
 function createToolCard(ev) {
@@ -3380,9 +3451,6 @@ function buildMessageActions(el, msg) {
   add("Edit", notYet("Edit"));
   if (msg.role === "assistant") {
     add("Regenerate", notYet("Regenerate"));
-    if (msg.truncated && msg.id) {
-      add("Continue", () => continueMessage(el, msg.id));
-    }
   }
   add("Delete", notYet("Delete"));
   return bar;
@@ -3516,11 +3584,6 @@ async function sendMessage() {
   );
 }
 
-const TRUNCATED_TEXT = "Stopped at the output token limit.";
-const TOOL_LIMIT_TEXT = "Paused at the tool step limit.";
-function truncatedStatusText(stopReason) {
-  return stopReason === "max_tool_steps" ? TOOL_LIMIT_TEXT : TRUNCATED_TEXT;
-}
 const CONTINUE_WORDS = /^(continue|go on|keep going|carry on)[.!]?$/i;
 
 function lastTruncatedAssistant() {
@@ -3532,8 +3595,6 @@ function lastTruncatedAssistant() {
 async function continueMessage(assistantEl, messageId) {
   if (state.streaming || !messageId || !state.activeConvId) return;
   state.stickToBottom = true;
-  const actions = assistantEl.querySelector(".msg-actions");
-  if (actions) actions.replaceWith(buildMessageActions(assistantEl, { role: "assistant" }));
   delete assistantEl.dataset.truncated;
   const result = await streamTurn(
     `/api/conversations/${state.activeConvId}/messages/${encodeURIComponent(messageId)}/continue`,
@@ -3551,7 +3612,6 @@ async function continueMessage(assistantEl, messageId) {
 }
 
 async function streamTurn(url, body, assistantEl, seed = { thinking: "", content: "" }) {
-  const statusLine = assistantEl.querySelector(".msg-status-line");
   const thinkBox = assistantEl.querySelector(".think-box");
   const thinkContent = assistantEl.querySelector(".think-content");
   const toolWrap = assistantEl.querySelector(".tool-cards");
@@ -3559,8 +3619,30 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
   const handoffWrap = assistantEl.querySelector(".handoff-cards");
   const metricsEl = assistantEl.querySelector(".msg-metrics");
 
-  statusLine.classList.remove("hidden");
-  statusLine.textContent = `Connecting to ${getActiveModelLabel()}...`;
+  const thinkSummary = thinkBox.querySelector("summary");
+  assistantEl.querySelector(".msg-resume").replaceWith(buildResumeRow(assistantEl, null, null));
+  const liveRow = buildLiveRow();
+  const actionsEl = assistantEl.querySelector(".msg-actions");
+  if (actionsEl) actionsEl.replaceWith(liveRow);
+  else assistantEl.appendChild(liveRow);
+  const live = { phase: "Reading prompt", since: Date.now(), step: 0, limit: 0 };
+  const paintLive = () => {
+    const sec = (Date.now() - live.since) / 1000;
+    liveRow.querySelector(".live-phase").textContent = live.phase;
+    const meta = [formatSeconds(sec)];
+    if (live.limit > 1) meta.push(`step ${live.step} of ${live.limit}`);
+    liveRow.querySelector(".live-meta").textContent = meta.join(" · ");
+    if (live.phase === "Thinking") thinkSummary.textContent = `Thinking · ${formatSeconds(sec)}`;
+  };
+  const setPhase = (phase) => {
+    if (live.phase === phase) return;
+    if (live.phase === "Thinking") thinkSummary.textContent = "Thinking";
+    live.phase = phase;
+    live.since = Date.now();
+    paintLive();
+  };
+  paintLive();
+  const liveTimer = setInterval(paintLive, 1000);
 
   setStreaming(true);
   state.abortController = new AbortController();
@@ -3568,6 +3650,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
   let accThinking = seed.thinking;
   let accContent = seed.content;
   let truncated = false;
+  let stopReason = null;
   let finished = false;
   let error = "";
   let renderScheduled = false;
@@ -3618,9 +3701,16 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
         }
 
         if (evName === "status") {
-          statusLine.classList.remove("hidden");
-          statusLine.textContent = payload.text || "Working...";
+          if (payload.step && payload.step !== live.step) {
+            live.step = payload.step;
+            live.limit = payload.limit || 0;
+            if (live.phase === "Thinking") thinkSummary.textContent = "Thinking";
+            live.phase = "Reading prompt";
+            live.since = Date.now();
+            paintLive();
+          }
         } else if (evName === "thinking_delta") {
+          setPhase("Thinking");
           accThinking += payload.text || "";
           thinkBox.classList.remove("hidden");
           thinkBox.open = true;
@@ -3628,13 +3718,15 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
           thinkContent.scrollTop = thinkContent.scrollHeight;
           scrollToBottom();
         } else if (evName === "content_delta") {
+          if ((payload.text || "").trim()) setPhase("Writing");
           if (thinkBox.open && !accContent) {
             thinkBox.open = false;
           }
           accContent += payload.text || "";
           scheduleMarkdownRender();
         } else if (evName === "tool_call") {
-          toolWrap.appendChild(createToolCard(payload));
+          setPhase(`Running ${payload.name || "tool"}`);
+          addToolCard(toolWrap, createToolCard(payload));
           scrollToBottom();
         } else if (evName === "tool_result") {
           const card = toolWrap.querySelector(`[data-tool-id="${CSS.escape(payload.id || "")}"]`);
@@ -3662,6 +3754,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
           scrollToBottom();
         } else if (evName === "metrics") {
           fillMetrics(metricsEl, payload);
+          if (payload.thinking_sec) thinkSummary.textContent = thoughtLabel(payload);
         } else if (evName === "error") {
           error = payload.message || "Generation failed";
           accContent += `\n\n> **Error:** ${payload.message || "Generation failed"}`;
@@ -3669,36 +3762,36 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
         } else if (evName === "done") {
           finished = true;
           truncated = !!payload.truncated;
+          stopReason = truncated ? payload.stop_reason || "length" : null;
           if (payload.message_id) assistantEl.dataset.messageId = payload.message_id;
-          statusLine.classList.toggle("hidden", !truncated);
-          statusLine.textContent = truncated ? truncatedStatusText(payload.stop_reason) : "";
         }
       }
     }
   } catch (err) {
     error = err.name === "AbortError" ? "Generation stopped" : err.message;
     if (err.name === "AbortError") {
-      statusLine.textContent = "Generation stopped.";
+      stopReason = "stopped";
     } else {
-      statusLine.classList.add("hidden");
       accContent += `\n\n> **Connection error:** ${err.message}`;
       mdBody.innerHTML = "";
       mdBody.appendChild(renderMarkdown(accContent));
     }
   } finally {
+    clearInterval(liveTimer);
+    if (live.phase === "Thinking" && thinkSummary.textContent.startsWith("Thinking ·")) thinkSummary.textContent = "Thinking";
     setStreaming(false);
     assistantEl.messageContent = accContent;
+    const messageId = assistantEl.dataset.messageId;
     if (finished) {
-      const messageId = assistantEl.dataset.messageId;
       if (truncated) assistantEl.dataset.truncated = "true";
       else delete assistantEl.dataset.truncated;
-      const actions = assistantEl.querySelector(".msg-actions");
-      if (actions) {
-        actions.replaceWith(
-          buildMessageActions(assistantEl, { role: "assistant", id: messageId, truncated, content: accContent }),
-        );
-      }
     }
+    assistantEl
+      .querySelector(".msg-resume")
+      .replaceWith(buildResumeRow(assistantEl, finished && truncated ? messageId : null, stopReason));
+    liveRow.replaceWith(
+      buildMessageActions(assistantEl, { role: "assistant", id: messageId, truncated, content: accContent }),
+    );
     try {
       const listRes = await fetch("/api/conversations");
       const listData = await listRes.json();

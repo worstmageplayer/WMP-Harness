@@ -1153,6 +1153,12 @@ def _tool_context(
     }
 
 
+LAST_STEP_NOTE = (
+    "\n\n[Harness] 1 tool step left. After your next tool call the run pauses until the user "
+    "presses Continue. If the task isn't finished, say briefly what is done and what is next."
+)
+
+
 async def _run_agent_turn(
     *,
     conv_id: str,
@@ -1175,6 +1181,7 @@ async def _run_agent_turn(
     recorded_tool_events: list[dict[str, Any]] = list(continuation.get("tool_events") or [])
     partial: dict[str, Any] | None = continuation.get("partial")
     start_step = int(continuation.get("step") or 0)
+    thinking_sec = float(continuation.get("thinking_sec") or 0.0)
     if continuation.get("untrusted_input"):
         tool_context["untrusted_input"] = True
     enable_thinking = gen["enable_thinking"]
@@ -1189,6 +1196,7 @@ async def _run_agent_turn(
                 {
                     "text": "Thinking..." if enable_thinking else "Generating...",
                     "step": step + 1,
+                    "limit": end_step,
                 },
             )
 
@@ -1202,6 +1210,8 @@ async def _run_agent_turn(
             raw_content = ""
             finish_reason: str | None = None
             step_tool_calls: list[dict[str, Any]] = []
+            think_start: float | None = None
+            think_end = 0.0
 
             async for ev in stream_chat_completion(
                 request_messages,
@@ -1212,6 +1222,9 @@ async def _run_agent_turn(
                 _touch_activity()
                 etype = ev["type"]
                 if etype == "thinking_delta":
+                    think_end = time.monotonic()
+                    if think_start is None:
+                        think_start = think_end
                     yield _sse("thinking_delta", {"text": ev["text"]})
                 elif etype == "content_delta":
                     yield _sse("content_delta", {"text": ev["text"]})
@@ -1221,6 +1234,9 @@ async def _run_agent_turn(
                     finish_reason = ev.get("finish_reason")
                     step_tool_calls = ev["tool_calls"]
                     last_metrics = ev["metrics"]
+
+            if think_start is not None:
+                thinking_sec += think_end - think_start
 
             if prefill:
                 raw_thinking = (prefill.get("thinking") or "") + raw_thinking
@@ -1235,6 +1251,7 @@ async def _run_agent_turn(
                     "tool_events": recorded_tool_events,
                     "partial": {"thinking": raw_thinking, "content": raw_content},
                     "step": step,
+                    "thinking_sec": thinking_sec,
                     "untrusted_input": bool(tool_context.get("untrusted_input")),
                 }
                 if raw_thinking.strip():
@@ -1306,6 +1323,9 @@ async def _run_agent_turn(
                     }
                 )
 
+            if step + 2 == end_step:
+                turn_messages[-1]["content"] += LAST_STEP_NOTE
+
             if raw_content.strip():
                 yield _sse("content_delta", {"text": "\n\n"})
 
@@ -1318,6 +1338,7 @@ async def _run_agent_turn(
                     "tool_events": recorded_tool_events,
                     "partial": None,
                     "step": 0,
+                    "thinking_sec": thinking_sec,
                     "untrusted_input": bool(tool_context.get("untrusted_input")),
                 }
                 break
@@ -1327,6 +1348,8 @@ async def _run_agent_turn(
         truncated = next_continuation is not None
         stop_reason = (next_continuation.get("reason") or "length") if next_continuation else None
         last_metrics = {**last_metrics, "truncated": truncated}
+        if thinking_sec:
+            last_metrics["thinking_sec"] = round(thinking_sec, 1)
         if stop_reason:
             last_metrics["stop_reason"] = stop_reason
 
