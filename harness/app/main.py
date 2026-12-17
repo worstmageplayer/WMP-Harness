@@ -36,8 +36,6 @@ from .docker_control import (
     stop_llama,
     stream_llama_logs,
     switch_model,
-    validate_quant_name,
-    validate_repo_name,
     write_env_settings,
 )
 from .llm_client import get_llama_status, stream_chat_completion, tokenize_texts
@@ -228,11 +226,7 @@ class ContextUsageReq(BaseModel):
     draft_attachments: list[AttachmentItem] = Field(default_factory=list)
 
 
-class CompactAnalyzeReq(BaseModel):
-    system_prompt: str | None = None
-    enabled_tools: list[str] = Field(default_factory=list)
-    draft_text: str = ""
-    draft_attachments: list[AttachmentItem] = Field(default_factory=list)
+class CompactAnalyzeReq(ContextUsageReq):
     custom_instructions: str = ""
 
 
@@ -274,6 +268,17 @@ class CompactApplyReq(BaseModel):
 # ---------------------------------------------------------------------------
 # UI & Status Routes
 # ---------------------------------------------------------------------------
+async def _conv_or_404(conv_id: str) -> dict[str, Any]:
+    conv = await db.get_conversation(conv_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+async def _presets_list() -> list[dict[str, Any]]:
+    return list((await harness_settings.all_presets()).values())
+
+
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
@@ -339,7 +344,7 @@ async def api_status():
             "ram_used_gb": round(mem.used / (1024**3), 1),
             "ram_percent": mem.percent,
         },
-        "presets": list((await harness_settings.all_presets()).values()),
+        "presets": await _presets_list(),
         "harness_settings": await harness_settings.harness_snapshot(),
         "tool_groups": TOOL_GROUPS,
         "workspace_count": len(list_workspace_files()),
@@ -353,6 +358,13 @@ async def api_status():
 # ---------------------------------------------------------------------------
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
 
 
 @app.get("/api/docker/status")
@@ -389,15 +401,7 @@ async def api_docker_logs(tail: int = Query(default=200, ge=1, le=2000)):
         except Exception as exc:
             yield _sse("error", {"message": str(exc)})
 
-    return StreamingResponse(
-        log_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return StreamingResponse(log_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @app.get("/api/settings")
@@ -406,7 +410,7 @@ async def api_get_settings():
         "settings": read_env_settings(),
         "max_context": await estimate_max_context(),
         "harness_settings": await harness_settings.harness_snapshot(),
-        "presets": list((await harness_settings.all_presets()).values()),
+        "presets": await _presets_list(),
     }
 
 
@@ -445,13 +449,6 @@ async def api_models():
 
 @app.post("/api/models/switch")
 async def api_switch_model(req: SwitchModelReq):
-    try:
-        validate_quant_name(req.quant)
-        if req.model_repo is not None and req.model_repo.strip():
-            validate_repo_name(req.model_repo)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
     _touch_activity()
     try:
         result = await switch_model(
@@ -538,9 +535,7 @@ async def api_create_conversation(req: CreateConversationReq):
 
 @app.get("/api/conversations/{conv_id}")
 async def api_get_conversation(conv_id: str):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
     cards: dict[str, Any] = {}
     for msg in conv.get("messages") or []:
         for ev in msg.get("tool_events") or []:
@@ -577,8 +572,7 @@ _titles_in_flight: set[str] = set()
 
 @app.put("/api/conversations/{conv_id}/params")
 async def api_save_chat_params(conv_id: str, req: ChatParamsReq):
-    if not await db.get_conversation(conv_id):
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    await _conv_or_404(conv_id)
     snap = req.model_dump()
     snap["preset"] = (await harness_settings.get_preset(req.preset))["id"]
     known = {g["id"] for g in TOOL_GROUPS}
@@ -600,7 +594,7 @@ async def _change_response(change: dict[str, Any]) -> dict[str, Any]:
         if conv:
             out["chat"] = await harness_settings.chat_snapshot(conv)
     out["harness_settings"] = await harness_settings.harness_snapshot()
-    out["presets"] = list((await harness_settings.all_presets()).values())
+    out["presets"] = await _presets_list()
     return out
 
 
@@ -652,14 +646,12 @@ async def api_save_preset(req: SavePresetReq):
 async def api_delete_preset(preset_id: str):
     if not await harness_settings.delete_preset(preset_id):
         raise HTTPException(status_code=404, detail="Custom preset not found")
-    return {"presets": list((await harness_settings.all_presets()).values())}
+    return {"presets": await _presets_list()}
 
 
 @app.post("/api/conversations/{conv_id}/auto-title")
 async def api_auto_title(conv_id: str):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
     result = {"title": conv["title"], "title_state": conv.get("title_state"), "generated": False}
     if not await db.get_app_setting("auto_titles", True):
         return result
@@ -696,9 +688,7 @@ async def api_delete_conversation(conv_id: str):
 
 @app.get("/api/conversations/{conv_id}/export")
 async def api_export_conversation(conv_id: str):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
     assistant_label = get_runtime_config().get("model_alias") or "Assistant"
     md = db.export_markdown(conv, assistant_label=assistant_label)
     safe_title = "".join(c if c.isalnum() or c in "-_" else "_" for c in conv["title"])[:40]
@@ -712,38 +702,35 @@ async def api_export_conversation(conv_id: str):
 # ---------------------------------------------------------------------------
 # Context Window Meter & Two-Pass Semantic Thread Compactor Routes
 # ---------------------------------------------------------------------------
-@app.post("/api/conversations/{conv_id}/context")
-async def api_conversation_context(conv_id: str, req: ContextUsageReq | None = None):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-
-    req = req or ContextUsageReq()
-    tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
+async def _usage(
+    conv: dict[str, Any],
+    req: Any,
+    draft_text: str = "",
+    draft_attachments: list[AttachmentItem] | None = None,
+) -> dict[str, Any]:
     return await compute_context_usage(
         conv,
         system_prompt=req.system_prompt,
-        tool_schemas=tool_schemas,
-        draft_text=req.draft_text,
-        draft_attachments=[a.model_dump() for a in req.draft_attachments],
+        tool_schemas=get_enabled_tool_schemas(req.enabled_tools),
+        draft_text=draft_text,
+        draft_attachments=[a.model_dump() for a in draft_attachments or []],
     )
+
+
+@app.post("/api/conversations/{conv_id}/context")
+async def api_conversation_context(conv_id: str, req: ContextUsageReq | None = None):
+    conv = await _conv_or_404(conv_id)
+
+    req = req or ContextUsageReq()
+    return await _usage(conv, req, req.draft_text, req.draft_attachments)
 
 
 @app.post("/api/conversations/{conv_id}/compact/analyze")
 async def api_compact_analyze(conv_id: str, req: CompactAnalyzeReq | None = None):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
 
     req = req or CompactAnalyzeReq()
-    tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-    usage = await compute_context_usage(
-        conv,
-        system_prompt=req.system_prompt,
-        tool_schemas=tool_schemas,
-        draft_text=req.draft_text,
-        draft_attachments=[a.model_dump() for a in req.draft_attachments],
-    )
+    usage = await _usage(conv, req, req.draft_text, req.draft_attachments)
     try:
         analysis = await analyze_conversation_threads(
             usage,
@@ -757,16 +744,9 @@ async def api_compact_analyze(conv_id: str, req: CompactAnalyzeReq | None = None
 
 @app.post("/api/conversations/{conv_id}/compact/preview")
 async def api_compact_preview(conv_id: str, req: CompactPreviewReq):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
 
-    tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-    usage = await compute_context_usage(
-        conv,
-        system_prompt=req.system_prompt,
-        tool_schemas=tool_schemas,
-    )
+    usage = await _usage(conv, req)
     try:
         preview = await generate_compaction_preview(
             usage,
@@ -783,9 +763,7 @@ async def api_compact_preview(conv_id: str, req: CompactPreviewReq):
 
 @app.post("/api/conversations/{conv_id}/compact/apply")
 async def api_compact_apply(conv_id: str, req: CompactApplyReq | None = None):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
 
     req = req or CompactApplyReq()
     valid_msg_ids = {m["id"] for m in conv.get("messages", []) if m.get("id")}
@@ -830,11 +808,7 @@ async def api_compact_apply(conv_id: str, req: CompactApplyReq | None = None):
 
     tokens_before = req.tokens_before
     if tokens_before is None:
-        pre_usage = await compute_context_usage(
-            conv,
-            system_prompt=req.system_prompt,
-            tool_schemas=get_enabled_tool_schemas(req.enabled_tools),
-        )
+        pre_usage = await _usage(conv, req)
         tokens_before = sum(int(t.get("tokens") or 0) for t in pre_usage.get("active_turns") or [])
 
     mem_sys_text = format_compacted_memory_system_text(summary_markdown)
@@ -854,11 +828,7 @@ async def api_compact_apply(conv_id: str, req: CompactApplyReq | None = None):
         tokens_after=int(tokens_after),
     )
     updated_conv = await db.get_conversation(conv_id)
-    usage = await compute_context_usage(
-        updated_conv,
-        system_prompt=req.system_prompt,
-        tool_schemas=get_enabled_tool_schemas(req.enabled_tools),
-    )
+    usage = await _usage(updated_conv, req)
     return {
         "ok": True,
         "compaction": compaction,
@@ -870,20 +840,12 @@ async def api_compact_apply(conv_id: str, req: CompactApplyReq | None = None):
 
 @app.post("/api/conversations/{conv_id}/compact/undo")
 async def api_compact_undo(conv_id: str, req: ContextUsageReq | None = None):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    await _conv_or_404(conv_id)
 
     req = req or ContextUsageReq()
     restored = await db.undo_active_compaction(conv_id)
     updated_conv = await db.get_conversation(conv_id)
-    usage = await compute_context_usage(
-        updated_conv,
-        system_prompt=req.system_prompt,
-        tool_schemas=get_enabled_tool_schemas(req.enabled_tools),
-        draft_text=req.draft_text,
-        draft_attachments=[a.model_dump() for a in req.draft_attachments],
-    )
+    usage = await _usage(updated_conv, req, req.draft_text, req.draft_attachments)
     return {
         "ok": True,
         "active_compaction": restored,
@@ -947,16 +909,23 @@ async def api_sandbox_workbench_prune(req: WorkbenchPruneReq):
     return {"removed": removed, "status": status}
 
 
+_HANDOFF_ERRORS = (FileNotFoundError, sandbox.SandboxPolicyError, ValueError)
+
+
+def _handoff_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, FileNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, sandbox.SandboxPolicyError):
+        return HTTPException(status_code=403, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/sandbox/handoff/{repo_name}/diff")
 async def api_sandbox_handoff_diff(repo_name: str):
     try:
         return await asyncio.to_thread(sandbox.get_handoff_diff, repo_name)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except sandbox.SandboxPolicyError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    except _HANDOFF_ERRORS as exc:
+        raise _handoff_error(exc)
 
 
 @app.post("/api/sandbox/handoff/{repo_name}/merge")
@@ -968,12 +937,8 @@ async def api_sandbox_handoff_merge(repo_name: str, req: MergeHandoffReq):
             req.confirm,
             req.allow_dirty,
         )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except sandbox.SandboxPolicyError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    except _HANDOFF_ERRORS as exc:
+        raise _handoff_error(exc)
 
     status_code = int(res.pop("status_code", 200))
     if status_code != 200:
@@ -990,12 +955,27 @@ async def api_workspace_files():
     return {"files": list_workspace_files()}
 
 
-@app.post("/api/attachments/extract")
-async def api_extract_attachment(file: UploadFile = File(...)):
+async def _read_upload(file: UploadFile) -> bytes:
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
         raise HTTPException(status_code=413, detail=f"File exceeds {limit_mb} MB upload limit")
+    return data
+
+
+def _workspace_file_or_404(file_path: str) -> Path:
+    try:
+        target = safe_workspace_path(file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return target
+
+
+@app.post("/api/attachments/extract")
+async def api_extract_attachment(file: UploadFile = File(...)):
+    data = await _read_upload(file)
     try:
         return await asyncio.to_thread(
             extract_text_from_bytes,
@@ -1012,44 +992,31 @@ async def api_extract_attachment(file: UploadFile = File(...)):
 async def api_workspace_upload(file: UploadFile = File(...)):
     name = Path(file.filename or "uploaded.txt").name
     target = safe_workspace_path(name)
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
-        raise HTTPException(status_code=413, detail=f"File exceeds {limit_mb} MB upload limit")
+    data = await _read_upload(file)
     target.write_bytes(data)
     return {"path": name, "size": len(data)}
 
 
 @app.get("/api/workspace/files/{file_path:path}")
 async def api_workspace_download(file_path: str):
-    try:
-        target = safe_workspace_path(file_path)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    if not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
+    target = _workspace_file_or_404(file_path)
     return FileResponse(target, filename=target.name)
 
 
 @app.delete("/api/workspace/files/{file_path:path}")
 async def api_workspace_delete(file_path: str):
-    try:
-        target = safe_workspace_path(file_path)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    if not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
-    target.unlink()
+    _workspace_file_or_404(file_path).unlink()
     return {"deleted": True}
 
 
 # ---------------------------------------------------------------------------
 # Streaming Agent Harness Chat Endpoint (SSE)
 # ---------------------------------------------------------------------------
-def _attachment_blocks(attachments: list[dict[str, Any]]) -> str:
-    return "\n\n".join(
-        format_attachment_block(a["name"], a["content"]) for a in attachments
-    )
+def _with_attachments(text: str, attachments: list[dict[str, Any]] | None) -> str:
+    if not attachments:
+        return text
+    att_text = "\n\n".join(format_attachment_block(a["name"], a["content"]) for a in attachments)
+    return f"{att_text}\n\n{text}" if text else att_text
 
 
 def _build_history_messages(
@@ -1065,14 +1032,9 @@ def _build_history_messages(
     covered_ids: set[str] = set()
     if active_compaction:
         covered_ids = set(active_compaction.get("covered_message_ids") or [])
-        summary_md = (active_compaction.get("summary_markdown") or "").strip()
-        if summary_md:
-            llm_msgs.append(
-                {
-                    "role": "system",
-                    "content": f"[Compacted Conversation Memory]\n{summary_md}",
-                }
-            )
+        memory = format_compacted_memory_system_text(active_compaction.get("summary_markdown") or "")
+        if memory:
+            llm_msgs.append({"role": "system", "content": memory})
 
     for m in conv.get("messages", []):
         if stop_at_message_id is not None and m.get("id") == stop_at_message_id:
@@ -1083,9 +1045,8 @@ def _build_history_messages(
         if role not in ("user", "assistant"):
             continue
         content = m.get("content", "")
-        if role == "user" and m.get("attachments"):
-            att_text = _attachment_blocks(m["attachments"])
-            content = f"{att_text}\n\n{content}" if content else att_text
+        if role == "user":
+            content = _with_attachments(content, m.get("attachments"))
         llm_msgs.append({"role": role, "content": content})
     return llm_msgs
 
@@ -1097,11 +1058,7 @@ def _build_llm_messages(
     attachments: list[AttachmentItem],
 ) -> list[dict[str, Any]]:
     llm_msgs = _build_history_messages(conv, system_prompt)
-    final_user = user_text
-    if attachments:
-        att_text = _attachment_blocks([{"name": a.name, "content": a.content} for a in attachments])
-        final_user = f"{att_text}\n\n{user_text}" if user_text else att_text
-    llm_msgs.append({"role": "user", "content": final_user})
+    llm_msgs.append({"role": "user", "content": _with_attachments(user_text, [a.model_dump() for a in attachments])})
     return llm_msgs
 
 
@@ -1126,6 +1083,15 @@ def _resolve_generation(req: GenerationParams, preset: dict[str, Any]) -> dict[s
         "max_tokens": pick("max_tokens"),
         "enable_thinking": pick("enable_thinking"),
     }
+
+
+async def _turn_setup(conv: dict[str, Any], req: GenerationParams) -> tuple[dict[str, Any], str, dict[str, Any], int]:
+    preset = await harness_settings.get_preset(req.preset)
+    system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
+    gen = _resolve_generation(req, preset)
+    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
+    conv["_preset_name"] = harness_settings.preset_label(preset)
+    return preset, system_prompt, gen, step_limit
 
 
 def _has_attachments(conv: dict[str, Any]) -> bool:
@@ -1162,7 +1128,7 @@ async def _run_agent_turn(
     gen: dict[str, Any],
     continuation: dict[str, Any] | None = None,
     existing_message_id: str | None = None,
-    tool_context: dict[str, Any] | None = None,
+    tool_context: dict[str, Any],
 ) -> AsyncGenerator[str, None]:
     global _active_chats
     _active_chats += 1
@@ -1175,7 +1141,7 @@ async def _run_agent_turn(
     recorded_tool_events: list[dict[str, Any]] = list(continuation.get("tool_events") or [])
     partial: dict[str, Any] | None = continuation.get("partial")
     start_step = int(continuation.get("step") or 0)
-    if tool_context is not None and continuation.get("untrusted_input"):
+    if continuation.get("untrusted_input"):
         tool_context["untrusted_input"] = True
     enable_thinking = gen["enable_thinking"]
     last_metrics: dict[str, Any] = {}
@@ -1233,7 +1199,7 @@ async def _run_agent_turn(
                     "tool_events": recorded_tool_events,
                     "partial": {"thinking": raw_thinking, "content": raw_content},
                     "step": step,
-                    "untrusted_input": bool(tool_context and tool_context.get("untrusted_input")),
+                    "untrusted_input": bool(tool_context.get("untrusted_input")),
                 }
                 if raw_thinking.strip():
                     thinking_parts = thinking_parts + [raw_thinking.strip()]
@@ -1282,11 +1248,10 @@ async def _run_agent_turn(
                 )
 
                 result_text = await execute_tool(tool_name, parsed_args, tool_context)
-                if tool_context is not None:
-                    if harness_settings.taints(tool_name):
-                        tool_context["untrusted_input"] = True
-                    for ev_name, ev_data in tool_context.pop("events", []):
-                        yield _sse(ev_name, ev_data)
+                if harness_settings.taints(tool_name):
+                    tool_context["untrusted_input"] = True
+                for ev_name, ev_data in tool_context.pop("events", []):
+                    yield _sse(ev_name, ev_data)
 
                 event_record = {
                     "id": tc["id"],
@@ -1348,26 +1313,14 @@ async def _run_agent_turn(
         _touch_activity()
 
 
-_SSE_HEADERS = {
-    "Cache-Control": "no-cache",
-    "Connection": "keep-alive",
-    "X-Accel-Buffering": "no",
-}
-
-
 @app.post("/api/conversations/{conv_id}/chat")
 async def api_chat(conv_id: str, req: ChatRequest):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
 
     if not req.message.strip() and not req.attachments:
         raise HTTPException(status_code=400, detail="Message or attachment is required")
 
-    preset = await harness_settings.get_preset(req.preset)
-    system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
-    gen = _resolve_generation(req, preset)
-    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
+    preset, system_prompt, gen, step_limit = await _turn_setup(conv, req)
     await harness_settings.save_chat_snapshot(
         conv_id,
         {
@@ -1388,7 +1341,6 @@ async def api_chat(conv_id: str, req: ChatRequest):
         await db.update_conversation(conv_id, preset=preset["id"], system_prompt=system_prompt)
 
     conv["_untrusted_input"] = _has_attachments(conv) or bool(req.attachments)
-    conv["_preset_name"] = harness_settings.preset_label(preset)
     att_dicts = [a.model_dump(exclude_none=True) for a in req.attachments]
     await db.add_message(conv_id, "user", req.message, attachments=att_dicts)
 
@@ -1411,9 +1363,7 @@ async def api_chat(conv_id: str, req: ChatRequest):
 
 @app.post("/api/conversations/{conv_id}/messages/{message_id}/continue")
 async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
-    conv = await db.get_conversation(conv_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv = await _conv_or_404(conv_id)
     messages = conv.get("messages") or []
     if not messages or messages[-1]["id"] != message_id or messages[-1]["role"] != "assistant":
         raise HTTPException(status_code=409, detail="Only the latest assistant message can be continued")
@@ -1421,15 +1371,10 @@ async def api_continue(conv_id: str, message_id: str, req: GenerationParams):
     if not continuation:
         raise HTTPException(status_code=409, detail="This message finished normally; nothing to continue")
 
-    preset = await harness_settings.get_preset(req.preset)
-    system_prompt = req.system_prompt if req.system_prompt is not None else conv["system_prompt"]
-    gen = _resolve_generation(req, preset)
-
-    conv["_preset_name"] = harness_settings.preset_label(preset)
+    _, system_prompt, gen, step_limit = await _turn_setup(conv, req)
     conv["_untrusted_input"] = _has_attachments(conv)
     llm_messages = _build_history_messages(conv, system_prompt, stop_at_message_id=message_id)
     tool_schemas = get_enabled_tool_schemas(req.enabled_tools)
-    step_limit = int(req.max_tool_steps or preset.get("max_tool_steps") or MAX_TOOL_STEPS)
 
     return StreamingResponse(
         _run_agent_turn(
