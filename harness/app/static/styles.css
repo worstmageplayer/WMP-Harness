@@ -72,7 +72,8 @@
   }
 }
 
-*, *::before, *::after { box-sizing: border-box; min-width: 0; transition: none !important; animation: none !important; }
+*, *::before, *::after { box-sizing: border-box; min-width: 0; }
+*:not([data-motion]), *:not([data-motion])::before, *:not([data-motion])::after { transition: none !important; animation: none !important; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--base); color: var(--text); font: 14px/1.5 var(--sans); }
 h1, h2, h3, p { margin: 0; }
@@ -151,7 +152,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .meter-fill, .bar-fill { display: block; height: 100%; background: var(--text-2); }
 .bar-fill.metric-hot, .meter-fill.metric-hot, .bar-fill.warn { background: var(--warn); }
 .bar-fill.metric-crit, .meter-fill.metric-crit, .bar-fill.danger { background: var(--bad); }
-.meter-fill.bar-download { background: var(--accent); transition: width 0.35s ease; }
+.meter-fill.bar-download { background: var(--accent); }
 .download-progress { display: flex; flex-direction: column; gap: var(--s1); margin: var(--s1) 0 var(--s2); }
 .download-progress-meta { font-size: 11.5px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .banner-download-meter { width: 96px; flex: none; }
@@ -374,6 +375,26 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .btn-end, .btn-kill { height: 28px; padding: 0 var(--s2); font-size: 12px; background: transparent; box-shadow: none; color: var(--text-3); }
 .table tr:hover .btn-end { color: var(--text); background: var(--raised); box-shadow: var(--shadow); }
 .table tr:hover .btn-kill { color: var(--bad); background: var(--raised); box-shadow: var(--shadow); }
+.btn-end:focus-visible { color: var(--text); background: var(--raised); box-shadow: var(--shadow); }
+.btn-kill:focus-visible { color: var(--bad); background: var(--raised); box-shadow: var(--shadow); }
+.action-group { position: relative; display: inline-flex; gap: var(--s1); vertical-align: middle; }
+.action-group.confirming > .btn-end, .action-group.confirming > .btn-kill { visibility: hidden; }
+.btn-confirm {
+  position: absolute; inset: 0; width: 100%; height: 28px; padding: 0 var(--s2); overflow: hidden;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--raised); color: var(--bad); border: 0; border-radius: var(--r); box-shadow: var(--shadow);
+  cursor: pointer; white-space: nowrap; font-size: 12px; font-weight: 500;
+}
+.btn-confirm::before { content: ""; position: absolute; inset: 0; transform-origin: left; background: color-mix(in srgb, var(--bad) 18%, var(--raised)); }
+.btn-confirm > span { position: relative; }
+.btn-confirm:hover { filter: brightness(0.97); }
+.btn-confirm:disabled { opacity: 1; cursor: default; color: var(--text-3); filter: none; }
+.btn-confirm:disabled::before { content: none; }
+@media (prefers-color-scheme: dark) { .btn-confirm:hover { filter: brightness(1.12); } }
+@media (prefers-reduced-motion: no-preference) {
+  .btn-confirm[data-motion="countdown"]::before { animation: countdown var(--countdown-ms) linear var(--countdown-elapsed) forwards; }
+}
+@keyframes countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .shield-badge { color: var(--text-3); font-size: 12px; display: inline-flex; gap: var(--s1); align-items: center; }
 .shield-badge svg { width: 12px; height: 12px; }
 

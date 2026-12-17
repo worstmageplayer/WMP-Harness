@@ -67,7 +67,9 @@ When a UI issue is raised:
 
 ### Motion and stability
 
-- No animations or transitions anywhere. `styles.css` disables them globally, so keep it that way.
+- No animations or transitions unless the user explicitly asks for that specific one. `styles.css` disables them globally for every element without a `data-motion` attribute.
+  - When the user asks for one, put `data-motion="<name>"` on the element, keep the CSS inside `@media (prefers-reduced-motion: no-preference)`, and add the name, its selector and keyframes to the allowlist in `harness/tests/test_motion_allowlist.py`.
+  - Never add `data-motion`, a transition, an animation or an allowlist entry on your own. If `test_motion_allowlist` fails, remove the motion; don't extend the allowlist.
 - Zero layout shift. Nothing moves on hover, focus, active or click.
   - Use a transparent border by default, or use box-shadow or outline, instead of adding a border on hover.
   - Never change font weight on hover or selection.

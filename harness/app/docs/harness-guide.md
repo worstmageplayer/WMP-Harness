@@ -99,7 +99,7 @@ The Files tab shows `./data/workspace`, the folder the Python and workspace tool
 The System view is a live hardware and process monitor.
 - CPU (total and per core), RAM, Swap and GPU (VRAM, use, temperature, power).
 - The process table can be searched and sorted, grouped By app or shown as All PIDs, with a System checkbox for system processes.
-- End Task sends SIGTERM and Kill sends SIGKILL, each with a confirm step. Only your own user's processes can be stopped; system and desktop processes are protected.
+- End task sends SIGTERM and Kill sends SIGKILL. Each turns into a Confirm button for 5 seconds; let it run out, press Esc or click elsewhere to cancel. Only your own user's processes can be stopped; system and desktop processes are protected.
 - Auto-refresh keeps the view updating every few seconds; Refresh updates it once.
 
 ## Running

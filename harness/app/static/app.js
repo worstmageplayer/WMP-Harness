@@ -41,6 +41,7 @@ const state = {
   tmSortDir: "desc",
   tmProcesses: [],
   tmConfirm: null,
+  tmConfirmTimer: null,
   sandboxSummary: null,
   sandboxStatus: null,
   sandboxAvailable: true,
@@ -2213,6 +2214,8 @@ async function confirmQuitHarness() {
   $("#shutdown-overlay").classList.remove("hidden");
 }
 
+const TM_CONFIRM_MS = 5000;
+
 function startTaskManagerPolling() {
   stopTaskManagerPolling();
   if (!state.tmAutoRefresh || state.view !== "task-manager") return;
@@ -2381,6 +2384,7 @@ function renderProcessTable() {
   if (state.tmConfirm && Date.now() > state.tmConfirm.expiresAt) {
     state.tmConfirm = null;
   }
+  const keepFocus = tbody.contains(document.activeElement);
 
   const frag = document.createDocumentFragment();
   items.forEach((proc) => {
@@ -2403,22 +2407,21 @@ function renderProcessTable() {
       actionsHtml = `<span class="shield-badge" title="${escapeHtml(proc.protected_reason || "Protected process")}">${badgeIcon}<span>${badgeLabel}</span></span>`;
     } else {
       const confirming = state.tmConfirm && state.tmConfirm.id === proc.id;
+      const id = escapeHtml(proc.id);
+      const hidden = confirming ? ' tabindex="-1" aria-hidden="true"' : "";
+      let confirmHtml = "";
       if (confirming) {
-        const label = state.tmConfirm.force ? "Force Kill?" : "Confirm End?";
-        actionsHtml = `
-          <div class="action-group">
-            <button type="button" class="btn-confirm-go" data-action="confirm" data-id="${escapeHtml(proc.id)}">${label}</button>
-            <button type="button" class="btn-tiny" data-action="cancel" aria-label="Cancel">${iconSvg("x")}</button>
-          </div>
-        `;
-      } else {
-        actionsHtml = `
-          <div class="action-group">
-            <button type="button" class="btn-end" data-action="end" data-id="${escapeHtml(proc.id)}" title="Gracefully terminate (SIGTERM)">End Task</button>
-            <button type="button" class="btn-kill" data-action="kill" data-id="${escapeHtml(proc.id)}" title="Force kill (SIGKILL)">Kill</button>
-          </div>
-        `;
+        const label = state.tmConfirm.force ? "Confirm kill" : "Confirm end";
+        const elapsed = Math.max(0, Date.now() - (state.tmConfirm.expiresAt - TM_CONFIRM_MS));
+        confirmHtml = `<button type="button" class="btn-confirm" data-motion="countdown" data-action="confirm" data-id="${id}" style="--countdown-ms:${TM_CONFIRM_MS}ms;--countdown-elapsed:-${elapsed}ms"><span>${label}</span></button>`;
       }
+      actionsHtml = `
+        <div class="action-group${confirming ? " confirming" : ""}">
+          <button type="button" class="btn-end" data-action="end" data-id="${id}" title="Gracefully terminate (SIGTERM)"${hidden}>End task</button>
+          <button type="button" class="btn-kill" data-action="kill" data-id="${id}" title="Force kill (SIGKILL)"${hidden}>Kill</button>
+          ${confirmHtml}
+        </div>
+      `;
     }
 
     tr.innerHTML = `
@@ -2439,6 +2442,18 @@ function renderProcessTable() {
 
   tbody.innerHTML = "";
   tbody.appendChild(frag);
+  if (keepFocus) {
+    const confirmBtn = tbody.querySelector(".btn-confirm");
+    if (confirmBtn) confirmBtn.focus({ preventScroll: true });
+  }
+}
+
+function cancelTmConfirm() {
+  clearTimeout(state.tmConfirmTimer);
+  state.tmConfirmTimer = null;
+  if (!state.tmConfirm) return;
+  state.tmConfirm = null;
+  renderProcessTable();
 }
 
 async function handleProcessActionClick(ev) {
@@ -2447,18 +2462,15 @@ async function handleProcessActionClick(ev) {
   const action = btn.dataset.action;
   const rowId = btn.dataset.id;
 
-  if (action === "cancel") {
-    state.tmConfirm = null;
-    renderProcessTable();
-    return;
-  }
-
   if (action === "end" || action === "kill") {
+    clearTimeout(state.tmConfirmTimer);
     state.tmConfirm = {
       id: rowId,
       force: action === "kill",
-      expiresAt: Date.now() + 4500,
+      expiresAt: Date.now() + TM_CONFIRM_MS,
     };
+    state.tmConfirmTimer = setTimeout(cancelTmConfirm, TM_CONFIRM_MS);
+    btn.focus({ preventScroll: true });
     renderProcessTable();
     return;
   }
@@ -2466,6 +2478,8 @@ async function handleProcessActionClick(ev) {
   if (action === "confirm" && state.tmConfirm && state.tmConfirm.id === rowId) {
     const force = state.tmConfirm.force;
     const proc = state.tmProcesses.find((p) => p.id === rowId);
+    clearTimeout(state.tmConfirmTimer);
+    state.tmConfirmTimer = null;
     state.tmConfirm = null;
     if (!proc) {
       renderProcessTable();
@@ -2473,7 +2487,7 @@ async function handleProcessActionClick(ev) {
     }
 
     btn.disabled = true;
-    btn.textContent = "...";
+    btn.textContent = force ? "Killing…" : "Ending…";
     try {
       const res = await postJson("/api/system/kill", { pids: proc.pids || [proc.pid], force });
       const data = await res.json();
@@ -4549,6 +4563,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!$("#logs-modal").classList.contains("hidden")) closeLogsModal();
     if (!$("#settings-modal").classList.contains("hidden")) closeSettingsModal();
     if (!$("#quit-modal").classList.contains("hidden")) closeQuitModal();
+    cancelTmConfirm();
   });
 
   $("#btn-context-meter").onclick = openCompactModal;
@@ -4636,6 +4651,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     };
   });
   $("#tm-proc-tbody").onclick = handleProcessActionClick;
+  document.addEventListener("click", (ev) => {
+    if (state.tmConfirm && !ev.target.closest("#tm-proc-tbody .action-group")) cancelTmConfirm();
+  });
 
   $("#btn-new-chat").onclick = () => startDraftChat();
 
