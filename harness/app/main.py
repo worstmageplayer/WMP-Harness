@@ -1153,6 +1153,14 @@ def _tool_context(
     }
 
 
+def _step_record(thinking: str, thinking_sec: float, note: str = "") -> dict[str, Any]:
+    return {"thinking": thinking.strip(), "thinking_sec": round(thinking_sec, 1), "note": note, "tools": []}
+
+
+def _step_has_content(st: dict[str, Any]) -> bool:
+    return bool(st.get("thinking") or st.get("note") or st.get("tools"))
+
+
 async def _run_agent_turn(
     *,
     conv_id: str,
@@ -1176,6 +1184,10 @@ async def _run_agent_turn(
     partial: dict[str, Any] | None = continuation.get("partial")
     start_step = int(continuation.get("step") or 0)
     thinking_sec = float(continuation.get("thinking_sec") or 0.0)
+    steps: list[dict[str, Any]] = list(continuation.get("steps") or [])
+    display_steps: list[dict[str, Any]] | None = None
+    run = {"tokens": 0, "gen_sec": 0.0, "wall_sec": 0.0, **(continuation.get("run") or {})}
+    run_started = time.monotonic()
     if continuation.get("untrusted_input"):
         tool_context["untrusted_input"] = True
     enable_thinking = gen["enable_thinking"]
@@ -1222,15 +1234,21 @@ async def _run_agent_turn(
                     yield _sse("thinking_delta", {"text": ev["text"]})
                 elif etype == "content_delta":
                     yield _sse("content_delta", {"text": ev["text"]})
+                elif etype == "prompt_progress":
+                    yield _sse("prompt_progress", {k: ev[k] for k in ("processed", "total", "cache")})
                 elif etype == "completion_end":
                     raw_thinking = ev.get("raw_thinking", ev["thinking"])
                     raw_content = ev.get("raw_content", ev["content"])
                     finish_reason = ev.get("finish_reason")
                     step_tool_calls = ev["tool_calls"]
                     last_metrics = ev["metrics"]
+                    run["tokens"] += int(last_metrics.get("completion_tokens") or 0)
+                    run["gen_sec"] += float(last_metrics.get("gen_sec") or 0.0)
 
+            step_think_sec = float((prefill or {}).get("thinking_sec") or 0.0)
             if think_start is not None:
                 thinking_sec += think_end - think_start
+                step_think_sec += think_end - think_start
 
             if prefill:
                 raw_thinking = (prefill.get("thinking") or "") + raw_thinking
@@ -1243,7 +1261,7 @@ async def _run_agent_turn(
                     "thinking_parts": thinking_parts,
                     "content_parts": content_parts,
                     "tool_events": recorded_tool_events,
-                    "partial": {"thinking": raw_thinking, "content": raw_content},
+                    "partial": {"thinking": raw_thinking, "content": raw_content, "thinking_sec": step_think_sec},
                     "step": step,
                     "thinking_sec": thinking_sec,
                     "untrusted_input": bool(tool_context.get("untrusted_input")),
@@ -1252,6 +1270,7 @@ async def _run_agent_turn(
                     thinking_parts = thinking_parts + [raw_thinking.strip()]
                 if raw_content.strip():
                     content_parts = content_parts + [raw_content.strip()]
+                display_steps = steps + [_step_record(raw_thinking, step_think_sec)]
                 break
 
             if raw_thinking.strip():
@@ -1260,9 +1279,11 @@ async def _run_agent_turn(
             if not step_tool_calls:
                 if raw_content.strip():
                     content_parts.append(raw_content.strip())
+                steps.append(_step_record(raw_thinking, step_think_sec))
                 break
 
             step_note = raw_content.strip()
+            step_record = _step_record(raw_thinking, step_think_sec, step_note)
 
             turn_messages.append(
                 {
@@ -1313,6 +1334,7 @@ async def _run_agent_turn(
                 if note:
                     event_record["note"] = note
                 recorded_tool_events.append(event_record)
+                step_record["tools"].append(tc["id"])
                 yield _sse("tool_result", event_record)
 
                 turn_messages.append(
@@ -1322,6 +1344,8 @@ async def _run_agent_turn(
                         "content": result_text,
                     }
                 )
+
+            steps.append(step_record)
 
             if step + 1 >= end_step:
                 next_continuation = {
@@ -1337,6 +1361,12 @@ async def _run_agent_turn(
                 }
                 break
 
+        run["wall_sec"] += time.monotonic() - run_started
+        if next_continuation is not None:
+            next_continuation["steps"] = steps
+            next_continuation["run"] = run
+        saved_steps = [st for st in (display_steps if display_steps is not None else steps) if _step_has_content(st)]
+
         combined_thinking = "\n\n---\n\n".join(thinking_parts).strip()
         combined_content = "\n\n".join(content_parts).strip()
         truncated = next_continuation is not None
@@ -1346,6 +1376,13 @@ async def _run_agent_turn(
             last_metrics["thinking_sec"] = round(thinking_sec, 1)
         if stop_reason:
             last_metrics["stop_reason"] = stop_reason
+        last_metrics["run"] = {
+            "tokens": run["tokens"],
+            "gen_sec": round(run["gen_sec"], 2),
+            "wall_sec": round(run["wall_sec"], 1),
+        }
+        last_metrics["steps"] = saved_steps
+        live_metrics = {k: v for k, v in last_metrics.items() if k != "steps"}
 
         if existing_message_id:
             await db.update_message(
@@ -1370,12 +1407,12 @@ async def _run_agent_turn(
             )
             message_id = saved["id"]
 
-        yield _sse("metrics", last_metrics)
+        yield _sse("metrics", live_metrics)
         yield _sse(
             "done",
             {
                 "message_id": message_id,
-                "metrics": last_metrics,
+                "metrics": live_metrics,
                 "truncated": truncated,
                 "stop_reason": stop_reason,
             },

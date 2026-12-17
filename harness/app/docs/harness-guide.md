@@ -19,9 +19,9 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 ## Chat
 - Enter sends, Shift+Enter adds a new line. Stop ends a reply early.
 - Attach files with the paperclip: PDF, DOCX, ODT, RTF, Markdown, plain text, code, JSON, YAML, CSV and similar. Text is extracted and added to the message. Very large files are refused and very long text is cut short.
-- A reply can show a collapsible Thinking section (when Thinking is on), tool call and result cards, and a metrics line: tok/s, prompt tok/s, tokens out and in, time to first token, and total time.
-- While a reply runs, the row under it shows what the model is doing (Reading prompt, Thinking, Running a tool, Writing), for how long, and the tool step. Two or more tool calls fold into one row; click it to see each call.
-- Message actions: Copy works. A Continue button appears under a reply that was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place. Edit, Regenerate and Delete are shown but not built yet; clicking them says so.
+- Each reply shows the model that wrote it. Above the answer, one collapsed Work row sums up what it did (time, tool calls, thinking time). Open it to see each step in order: its thinking, anything it said, and the tool calls with their arguments and results.
+- While a reply runs, a three-line window shows the latest thinking or the running tool, and the row under the reply shows the phase (Reading prompt with progress, Thinking, Running a tool, Writing), live tok/s and tokens, seconds, and the tool step.
+- Under a finished reply: Copy, and the speed, tokens and time for the whole reply. Click the numbers for prompt speed, input tokens and time to first token. A Continue button appears under a reply that was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place. Errors show in their own row under the reply.
 - New chats are titled automatically from the first exchange. Click the title to rename it.
 - Export saves the chat as Markdown. Search chats filters the list by title.
 - Chats are stored in `./data/harness.db` and survive restarts.

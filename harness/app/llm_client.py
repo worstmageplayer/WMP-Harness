@@ -129,6 +129,7 @@ async def stream_chat_completion(
     Streams normalized events from llama-server /v1/chat/completions:
       - {"type": "thinking_delta", "text": "..."}
       - {"type": "content_delta", "text": "..."}
+      - {"type": "prompt_progress", "processed": n, "total": n, "cache": n}
       - {"type": "completion_end", "content": "...", "thinking": "...", "raw_content": "...",
          "raw_thinking": "...", "finish_reason": "...", "tool_calls": [...], "metrics": {...}}
     """
@@ -146,6 +147,7 @@ async def stream_chat_completion(
         "min_p": min_p,
         "presence_penalty": presence_penalty,
         "chat_template_kwargs": {"enable_thinking": enable_thinking},
+        "return_progress": True,
     }
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = max_tokens
@@ -193,6 +195,14 @@ async def stream_chat_completion(
                     usage = chunk["usage"]
                 if chunk.get("timings"):
                     timings = chunk["timings"]
+                progress = chunk.get("prompt_progress")
+                if isinstance(progress, dict) and t_first_token is None:
+                    yield {
+                        "type": "prompt_progress",
+                        "processed": int(progress.get("processed") or 0),
+                        "total": int(progress.get("total") or 0),
+                        "cache": int(progress.get("cache") or 0),
+                    }
 
                 choices = chunk.get("choices") or []
                 if not choices:
@@ -269,6 +279,8 @@ async def stream_chat_completion(
         "gen_tps": round(float(gen_tps), 1),
         "ttft_sec": round(ttft, 2),
         "elapsed_sec": round(elapsed, 2),
+        "gen_sec": round(gen_time, 3),
+        "model": model_alias,
     }
 
     assembled_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]

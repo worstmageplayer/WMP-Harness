@@ -112,6 +112,20 @@ class StreamPayloadTests(unittest.TestCase):
         self.assertIs(payload["continue_final_message"], True)
         self.assertIs(payload["add_generation_prompt"], False)
 
+    def test_prompt_progress_is_requested_and_reported_until_first_token(self):
+        payload, events = self._run_stream(
+            [
+                {"choices": [], "prompt_progress": {"total": 100, "cache": 0, "processed": 40, "time_ms": 5}},
+                {"choices": [], "prompt_progress": {"total": 100, "cache": 0, "processed": 100, "time_ms": 9}},
+                {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]},
+            ]
+        )
+        self.assertIs(payload["return_progress"], True)
+        progress = [e for e in events if e["type"] == "prompt_progress"]
+        self.assertEqual([e["processed"] for e in progress], [40, 100])
+        self.assertEqual(progress[0]["total"], 100)
+        self.assertIn("model", events[-1]["metrics"])
+
 
 class ContinuationFlowTests(unittest.TestCase):
     def setUp(self):
@@ -333,6 +347,27 @@ class ContinuationFlowTests(unittest.TestCase):
         self.assertEqual(msg["content"], "It printed 1.")
         self.assertEqual(msg["tool_events"][0]["note"], "Let me run it.")
         self.assertEqual(fake.calls[1]["messages"][-2]["content"], "Let me run it.")
+
+    def test_reply_saves_steps_in_order_and_run_totals(self):
+        tc1 = {"id": "call_1", "type": "function", "function": {"name": "run_python", "arguments": "{}"}}
+        fake = FakeLlama(
+            [
+                {"thinking_deltas": ["plan"], "content_deltas": ["Running it."], "tool_calls": [tc1], "finish_reason": "tool_calls"},
+                {"thinking_deltas": ["check"], "content_deltas": ["Done."]},
+            ]
+        )
+        events = self._post(
+            f"/api/conversations/{self.conv['id']}/chat",
+            {"message": "Run it", "enabled_tools": ["run_python"]},
+            fake,
+        )
+        self.assertNotIn("steps", dict(events)["done"]["metrics"])
+        m = self._messages()[-1]["metrics"]
+        self.assertEqual(
+            [(st["thinking"], st["note"], st["tools"]) for st in m["steps"]],
+            [("plan", "Running it.", ["call_1"]), ("check", "", [])],
+        )
+        self.assertEqual(m["run"]["tokens"], 20)
 
 
 class MigrationTests(unittest.TestCase):

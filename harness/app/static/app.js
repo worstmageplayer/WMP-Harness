@@ -3227,10 +3227,12 @@ function buildMessageNode(msg) {
   if (msg.truncated) el.dataset.truncated = "true";
   el.messageContent = msg.content || "";
 
-  const roleLabel = document.createElement("div");
-  roleLabel.className = "msg-role";
-  roleLabel.textContent = msg.role === "user" ? "" : getActiveModelLabel();
-  el.appendChild(roleLabel);
+  if (msg.role !== "user") {
+    const roleLabel = document.createElement("div");
+    roleLabel.className = "msg-role";
+    roleLabel.textContent = (msg.metrics && msg.metrics.model) || "";
+    el.appendChild(roleLabel);
+  }
 
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
@@ -3254,37 +3256,12 @@ function buildMessageNode(msg) {
       bubble.appendChild(txt);
     }
   } else {
-    const thinkBox = document.createElement("details");
-    thinkBox.className = `think-box ${msg.thinking ? "" : "hidden"}`;
-    thinkBox.innerHTML = `
-      <summary>${thoughtLabel(msg.metrics)}</summary>
-      <div class="think-content"></div>
-    `;
-    thinkBox.querySelector(".think-content").textContent = msg.thinking || "";
-    bubble.appendChild(thinkBox);
+    bubble.appendChild(buildWork(msg));
 
-    const toolWrap = document.createElement("div");
-    toolWrap.className = "tool-cards";
-    const handoffWrap = document.createElement("div");
-    handoffWrap.className = "handoff-cards";
-
-    if (msg.tool_events && msg.tool_events.length) {
-      msg.tool_events.forEach((ev) => {
-        addToolCard(toolWrap, createToolCard(ev));
-        const handoff = parseHandoffPayload(ev);
-        if (handoff) {
-          handoffWrap.appendChild(createHandoffCard(handoff));
-        }
-        const settingsRef = parseSettingsPayload(ev);
-        if (settingsRef) {
-          const known = state.settingChanges[settingsRef.change_id];
-          handoffWrap.appendChild(
-            known ? createSettingsCard(known) : createSettingsCard({ id: settingsRef.change_id, status: settingsRef.status }, true),
-          );
-        }
-      });
-    }
-    bubble.appendChild(toolWrap);
+    const peek = document.createElement("div");
+    peek.className = "peek hidden";
+    peek.setAttribute("aria-hidden", "true");
+    bubble.appendChild(peek);
 
     const mdBody = document.createElement("div");
     mdBody.className = "md-body";
@@ -3292,19 +3269,16 @@ function buildMessageNode(msg) {
       mdBody.appendChild(renderMarkdown(msg.content));
     }
     bubble.appendChild(mdBody);
+
+    const handoffWrap = document.createElement("div");
+    handoffWrap.className = "handoff-cards";
+    (msg.tool_events || []).forEach((ev) => appendToolExtras(handoffWrap, ev));
     bubble.appendChild(handoffWrap);
     bubble.appendChild(buildResumeRow(el, msg.truncated ? msg.id : null, msg.truncated ? msg.stop_reason : null));
-
-    const metricsEl = document.createElement("div");
-    metricsEl.className = `msg-metrics ${msg.metrics && msg.metrics.completion_tokens ? "" : "hidden"}`;
-    if (msg.metrics && msg.metrics.completion_tokens) {
-      fillMetrics(metricsEl, msg.metrics);
-    }
-    bubble.appendChild(metricsEl);
   }
 
   el.appendChild(bubble);
-  el.appendChild(buildMessageActions(el, msg));
+  el.appendChild(msg.role === "user" ? buildUserActions(el, msg) : buildReplyFoot(el, msg));
   return el;
 }
 
@@ -3318,30 +3292,93 @@ function appendMessageNode(msg) {
   return el;
 }
 
-function addToolCard(toolWrap, card) {
-  const group = toolWrap.querySelector(":scope > .tool-group");
-  const loose = toolWrap.querySelector(":scope > .tool-card");
-  if (group) {
-    group.querySelector(".tool-list").appendChild(card);
-  } else if (loose) {
-    const g = document.createElement("details");
-    g.className = "tool-group";
-    g.innerHTML = `<summary><span class="tool-count"></span><span class="tool-mix"></span></summary><div class="tool-list"></div>`;
-    g.querySelector(".tool-list").append(loose, card);
-    toolWrap.appendChild(g);
+function appendToolExtras(handoffWrap, ev) {
+  const handoff = parseHandoffPayload(ev);
+  if (handoff) handoffWrap.appendChild(createHandoffCard(handoff));
+  const settingsRef = parseSettingsPayload(ev);
+  if (settingsRef) {
+    const known = state.settingChanges[settingsRef.change_id];
+    handoffWrap.appendChild(
+      known ? createSettingsCard(known) : createSettingsCard({ id: settingsRef.change_id, status: settingsRef.status }, true),
+    );
+  }
+}
+
+function buildWork(msg) {
+  const work = document.createElement("details");
+  work.className = "work";
+  work.innerHTML = `<summary><span class="work-label"></span><span class="work-meta"></span></summary><div class="tl"></div>`;
+  const tl = work.querySelector(".tl");
+  const events = msg.tool_events || [];
+  const steps = msg.metrics && Array.isArray(msg.metrics.steps) ? msg.metrics.steps : null;
+  if (steps) {
+    const byId = new Map(events.map((ev) => [ev.id, ev]));
+    steps.forEach((st) => {
+      if (st.thinking) tl.appendChild(createThoughtRow(st.thinking, st.thinking_sec));
+      if (st.note) tl.appendChild(createNoteRow(st.note));
+      (st.tools || []).forEach((id) => {
+        const ev = byId.get(id);
+        if (ev) tl.appendChild(createToolCard(ev));
+      });
+    });
   } else {
-    toolWrap.appendChild(card);
+    if (msg.thinking) tl.appendChild(createThoughtRow(msg.thinking, msg.metrics && msg.metrics.thinking_sec));
+    events.forEach((ev) => {
+      if (ev.note) tl.appendChild(createNoteRow(ev.note));
+      tl.appendChild(createToolCard(ev));
+    });
+  }
+  setWorkSummary(work, msg.metrics || {});
+  return work;
+}
+
+function setWorkSummary(work, m, live = false) {
+  const tools = work.querySelectorAll(".tl > .tool-card").length;
+  const thoughts = work.querySelectorAll(".tl > .tl-think").length;
+  const label = work.querySelector(".work-label");
+  const meta = work.querySelector(".work-meta");
+  work.classList.toggle("hidden", !live && !tools && !thoughts);
+  const toolText = tools ? `${tools} tool call${tools === 1 ? "" : "s"}` : "";
+  if (live) {
+    label.textContent = "Working";
+    meta.textContent = toolText;
     return;
   }
-  const g = toolWrap.querySelector(":scope > .tool-group");
-  const cards = g.querySelectorAll(".tool-card");
-  const counts = new Map();
-  cards.forEach((c) => counts.set(c.dataset.toolName, (counts.get(c.dataset.toolName) || 0) + 1));
-  g.querySelector(".tool-count").textContent = `${cards.length} tool calls`;
-  g.querySelector(".tool-mix").innerHTML = [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([name, n]) => `<span class="tool-name">${escapeHtml(name)}</span> ${n}`)
-    .join('<span class="sep">·</span>');
+  const wall = m.run && m.run.wall_sec;
+  if (tools) {
+    label.textContent = wall ? `Worked for ${formatSeconds(wall)}` : "Worked";
+    meta.textContent = [toolText, m.thinking_sec ? `thought ${formatSeconds(m.thinking_sec)}` : ""].filter(Boolean).join(" · ");
+  } else {
+    label.textContent = m.thinking_sec ? `Thought for ${formatSeconds(m.thinking_sec)}` : "Thought";
+    meta.textContent = "";
+  }
+}
+
+function createThoughtRow(text, sec) {
+  const row = document.createElement("details");
+  row.className = "tl-think";
+  row.innerHTML = `<summary></summary><div class="think-content"></div>`;
+  row.querySelector("summary").textContent = sec ? `Thought for ${formatSeconds(sec)}` : "Thought";
+  row.querySelector(".think-content").textContent = text;
+  return row;
+}
+
+function createNoteRow(text) {
+  const p = document.createElement("p");
+  p.className = "tl-note";
+  p.textContent = text;
+  return p;
+}
+
+function argPreview(args) {
+  if (!args || typeof args !== "object") return "";
+  for (const k of ["path", "file", "filename", "url", "query", "command", "name"]) {
+    if (typeof args[k] === "string" && args[k].trim()) return args[k].trim();
+  }
+  const text = Object.values(args).find((v) => typeof v === "string" && v.trim());
+  if (text) return text.split("\n").find((l) => l.trim()).trim();
+  const json = JSON.stringify(args);
+  return json === "{}" ? "" : json;
 }
 
 function formatSeconds(sec) {
@@ -3349,24 +3386,21 @@ function formatSeconds(sec) {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} m ${s % 60} s`;
 }
 
-function thoughtLabel(metrics) {
-  const sec = metrics && metrics.thinking_sec;
-  return sec ? `Thought for ${formatSeconds(sec)}` : "Thinking";
-}
-
 const STOP_TEXT = {
   length: "Stopped at the output limit",
   max_tool_steps: "Paused at the tool step limit",
   stopped: "Stopped",
+  error: "Generation failed",
 };
 
-function buildResumeRow(el, messageId, reason) {
+function buildResumeRow(el, messageId, reason, detail = "") {
   const row = document.createElement("div");
   row.className = "msg-resume";
   if (!reason) {
     row.classList.add("hidden");
     return row;
   }
+  if (reason === "error") row.classList.add("error");
   if (messageId) {
     const b = document.createElement("button");
     b.type = "button";
@@ -3378,7 +3412,7 @@ function buildResumeRow(el, messageId, reason) {
   const why = document.createElement("span");
   why.className = "msg-resume-why";
   why.innerHTML = iconSvg(reason === "max_tool_steps" ? "pause" : "circle-alert");
-  why.append(STOP_TEXT[reason] || STOP_TEXT.length);
+  why.append(detail || STOP_TEXT[reason] || STOP_TEXT.length);
   row.appendChild(why);
   return row;
 }
@@ -3387,7 +3421,6 @@ function buildLiveRow() {
   const row = document.createElement("div");
   row.className = "msg-live";
   row.setAttribute("role", "status");
-  row.innerHTML = `<span class="live-dot" aria-hidden="true"></span><span class="live-phase"></span><span class="live-meta"></span>`;
   return row;
 }
 
@@ -3396,66 +3429,86 @@ function createToolCard(ev) {
   details.className = "tool-card";
   details.dataset.toolId = ev.id || "";
   details.dataset.toolName = ev.name || "";
-  const statusText = ev.result !== undefined ? "Done" : "Running...";
+  const done = ev.result !== undefined;
   details.innerHTML = `
-    <summary><span class="tool-name">${escapeHtml(ev.name)}</span><span class="tool-state">${statusText}</span></summary>
+    <summary><span class="tool-name"></span><span class="tool-arg"></span><span class="tool-state">${done ? "" : "Running"}</span></summary>
     <div class="tool-card-body">
-      <div class="tool-note ${ev.note ? "" : "hidden"}"></div>
-      <div><strong>Arguments</strong></div>
       <pre class="tool-pre tool-args"></pre>
-      <div class="tool-res-label ${ev.result !== undefined ? "" : "hidden"}"><strong>Result</strong></div>
-      <pre class="tool-pre tool-res ${ev.result !== undefined ? "" : "hidden"}"></pre>
+      <pre class="tool-pre tool-res ${done ? "" : "hidden"}"></pre>
     </div>
   `;
-  if (ev.note) details.querySelector(".tool-note").textContent = ev.note;
+  details.querySelector(".tool-name").textContent = ev.name || "";
+  details.querySelector(".tool-arg").textContent = argPreview(ev.arguments);
   details.querySelector(".tool-args").textContent = JSON.stringify(ev.arguments || {}, null, 2);
-  if (ev.result !== undefined) {
-    details.querySelector(".tool-res").textContent = ev.result;
-  }
+  if (done) details.querySelector(".tool-res").textContent = ev.result;
   return details;
 }
 
-function fillMetrics(el, m) {
-  el.classList.remove("hidden");
+function replyStats(m) {
   const n = (v) => Number(v || 0).toLocaleString();
-  el.innerHTML = `
-    <span title="Generation speed"><strong>${m.gen_tps || 0}</strong> tok/s</span>
-    <span title="Prompt processing speed">prompt ${n(m.prompt_tps)} tok/s</span>
-    <span title="Tokens generated / prompt tokens">${n(m.completion_tokens)} out · ${n(m.prompt_tokens)} in</span>
-    <span title="Time to first token / total time">${m.ttft_sec || 0} s first token · ${m.elapsed_sec || 0} s total</span>
-  `;
+  const run = m.run;
+  const tokens = run ? run.tokens : m.completion_tokens;
+  const tps = run && run.gen_sec ? Math.round((run.tokens / run.gen_sec) * 10) / 10 : m.gen_tps;
+  const secs = run ? run.wall_sec : m.elapsed_sec;
+  return {
+    main: `<strong>${tps || 0}</strong> tok/s · ${n(tokens)} tokens · ${formatSeconds(secs || 0)}`,
+    more: `prompt ${n(m.prompt_tps)} tok/s · ${n(m.prompt_tokens)} in · ${m.ttft_sec || 0} s first token`,
+  };
 }
 
-function buildMessageActions(el, msg) {
-  const bar = document.createElement("div");
-  bar.className = "msg-actions";
-  const textOf = () => {
-    const md = el.querySelector(".md-body");
-    return md && md.innerText.trim() ? md.innerText : msg.content || "";
-  };
-  const add = (label, fn) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "btn-link";
-    b.textContent = label;
-    b.onclick = fn;
-    bar.appendChild(b);
-  };
-  const notYet = (what) => () => showToast(`${what} needs a backend endpoint. Not built yet.`, "info");
-  add("Copy", async () => {
+function copyButton(textOf) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "btn-link";
+  b.textContent = "Copy";
+  b.onclick = async () => {
     try {
       await navigator.clipboard.writeText(textOf());
       showToast("Copied", "success", 1500);
     } catch {
       showToast("Copy failed", "error");
     }
-  });
-  add("Edit", notYet("Edit"));
-  if (msg.role === "assistant") {
-    add("Regenerate", notYet("Regenerate"));
-  }
-  add("Delete", notYet("Delete"));
+  };
+  return b;
+}
+
+function buildUserActions(el, msg) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
+  bar.appendChild(copyButton(() => msg.content || ""));
   return bar;
+}
+
+function buildReplyFoot(el, msg) {
+  const wrap = document.createElement("div");
+  wrap.className = "reply-foot";
+  const bar = document.createElement("div");
+  bar.className = "foot";
+  bar.appendChild(
+    copyButton(() => {
+      const md = el.querySelector(".md-body");
+      return md && md.innerText.trim() ? md.innerText : el.messageContent || "";
+    }),
+  );
+  const more = document.createElement("div");
+  more.className = "stats-more";
+  const m = msg.metrics || {};
+  if (m.completion_tokens || (m.run && m.run.tokens)) {
+    const stats = replyStats(m);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-link stats";
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = stats.main;
+    more.textContent = stats.more;
+    btn.onclick = () => {
+      const open = more.classList.toggle("open");
+      btn.setAttribute("aria-expanded", String(open));
+    };
+    bar.appendChild(btn);
+  }
+  wrap.append(bar, more);
+  return wrap;
 }
 
 function syncRange(el) {
@@ -3602,10 +3655,7 @@ async function continueMessage(assistantEl, messageId) {
     `/api/conversations/${state.activeConvId}/messages/${encodeURIComponent(messageId)}/continue`,
     generationParams(),
     assistantEl,
-    {
-      thinking: assistantEl.querySelector(".think-content").textContent || "",
-      content: assistantEl.messageContent || "",
-    },
+    { content: assistantEl.messageContent || "" },
   );
   if (!result.finished) {
     await selectConversation(state.activeConvId);
@@ -3613,50 +3663,88 @@ async function continueMessage(assistantEl, messageId) {
   }
 }
 
-async function streamTurn(url, body, assistantEl, seed = { thinking: "", content: "" }) {
-  const thinkBox = assistantEl.querySelector(".think-box");
-  const thinkContent = assistantEl.querySelector(".think-content");
-  const toolWrap = assistantEl.querySelector(".tool-cards");
+async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
+  const roleLabel = assistantEl.querySelector(".msg-role");
+  if (roleLabel && !roleLabel.textContent) roleLabel.textContent = getActiveModelLabel();
+  const work = assistantEl.querySelector(".work");
+  const tl = work.querySelector(".tl");
+  const peek = assistantEl.querySelector(".peek");
   const mdBody = assistantEl.querySelector(".md-body");
   const handoffWrap = assistantEl.querySelector(".handoff-cards");
-  const metricsEl = assistantEl.querySelector(".msg-metrics");
 
-  const thinkSummary = thinkBox.querySelector("summary");
   assistantEl.querySelector(".msg-resume").replaceWith(buildResumeRow(assistantEl, null, null));
   const liveRow = buildLiveRow();
-  const actionsEl = assistantEl.querySelector(".msg-actions");
-  if (actionsEl) actionsEl.replaceWith(liveRow);
-  else assistantEl.appendChild(liveRow);
-  const live = { phase: "Reading prompt", since: Date.now(), step: 0, limit: 0 };
-  const paintLive = () => {
-    const sec = (Date.now() - live.since) / 1000;
-    liveRow.querySelector(".live-phase").textContent = live.phase;
-    const meta = [formatSeconds(sec)];
-    if (live.limit > 1) meta.push(`step ${live.step} of ${live.limit}`);
-    liveRow.querySelector(".live-meta").textContent = meta.join(" · ");
-    if (live.phase === "Thinking") thinkSummary.textContent = `Thinking · ${formatSeconds(sec)}`;
-  };
-  const setPhase = (phase) => {
-    if (live.phase === phase) return;
-    if (live.phase === "Thinking") thinkSummary.textContent = "Thinking";
-    live.phase = phase;
-    live.since = Date.now();
-    paintLive();
-  };
-  paintLive();
-  const liveTimer = setInterval(paintLive, 1000);
+  assistantEl.querySelector(".reply-foot").replaceWith(liveRow);
+  setWorkSummary(work, {}, true);
 
-  setStreaming(true);
-  state.abortController = new AbortController();
-
-  let accThinking = seed.thinking;
-  let accContent = seed.content;
+  let accContent = seed.content || "";
   let stepStart = accContent.length;
   let truncated = false;
   let stopReason = null;
   let finished = false;
   let error = "";
+  let finalMetrics = null;
   let renderScheduled = false;
+  let thought = null;
+  let thoughtText = "";
+  let stepNoted = false;
+
+  const live = { phase: "Reading prompt", since: Date.now(), step: 0, limit: 0, tokens: 0, stamps: [], progress: null };
+
+  const syncPeek = () => {
+    peek.classList.toggle("hidden", work.open || !!accContent.trim() || !peek.textContent);
+  };
+  work.addEventListener("toggle", syncPeek);
+
+  const paintLive = () => {
+    const now = Date.now();
+    const sec = (now - live.since) / 1000;
+    live.stamps = live.stamps.filter((t) => now - t < 2000);
+    const parts = [`<span class="live-dot" aria-hidden="true"></span><span class="live-phase">${escapeHtml(live.phase)}</span>`];
+    if (live.phase === "Reading prompt" && live.progress && live.progress.total) {
+      const pct = Math.min(100, (live.progress.processed / live.progress.total) * 100);
+      parts.push(
+        `<span class="meter" aria-hidden="true"><span class="meter-fill" style="width:${pct}%"></span></span>` +
+          `<span class="live-prog">${live.progress.processed.toLocaleString()} / ${live.progress.total.toLocaleString()}</span>`,
+      );
+    }
+    if (live.phase === "Thinking" || live.phase === "Writing") {
+      const window = Math.min(2, sec);
+      const rate = window >= 0.5 ? live.stamps.length / window : 0;
+      parts.push(
+        `<span class="live-rate"><strong>${rate.toFixed(1)}</strong> tok/s</span>` +
+          `<span class="live-tok">${live.tokens.toLocaleString()} tokens</span>`,
+      );
+    }
+    const meta = [formatSeconds(sec)];
+    if (live.limit > 1) meta.push(`step ${live.step} of ${live.limit}`);
+    parts.push(`<span class="live-meta">${meta.join(" · ")}</span>`);
+    liveRow.innerHTML = parts.join("");
+    if (thought && live.phase === "Thinking") thought.querySelector("summary").textContent = `Thinking · ${formatSeconds(sec)}`;
+  };
+  const endThought = () => {
+    if (thought && live.phase === "Thinking") {
+      thought.querySelector("summary").textContent = `Thought for ${formatSeconds((Date.now() - live.since) / 1000)}`;
+    }
+  };
+  const setPhase = (phase) => {
+    if (live.phase === phase) return;
+    endThought();
+    live.phase = phase;
+    live.since = Date.now();
+    live.tokens = 0;
+    live.stamps = [];
+    paintLive();
+  };
+  const countToken = () => {
+    live.tokens += 1;
+    live.stamps.push(Date.now());
+  };
+  paintLive();
+  const liveTimer = setInterval(paintLive, 250);
+
+  setStreaming(true);
+  state.abortController = new AbortController();
 
   const scheduleMarkdownRender = () => {
     if (renderScheduled) return;
@@ -3664,6 +3752,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
     requestAnimationFrame(() => {
       mdBody.innerHTML = "";
       mdBody.appendChild(renderMarkdown(accContent));
+      syncPeek();
       scrollToBottom();
       renderScheduled = false;
     });
@@ -3705,52 +3794,63 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
 
         if (evName === "status") {
           if (payload.step && payload.step !== live.step) {
+            endThought();
             live.step = payload.step;
-            stepStart = accContent.length;
             live.limit = payload.limit || 0;
-            if (live.phase === "Thinking") thinkSummary.textContent = "Thinking";
-            live.phase = "Reading prompt";
-            live.since = Date.now();
-            paintLive();
+            live.progress = null;
+            stepStart = accContent.length;
+            thought = null;
+            thoughtText = "";
+            stepNoted = false;
+            live.phase = "";
+            setPhase("Reading prompt");
           }
+        } else if (evName === "prompt_progress") {
+          live.progress = payload;
         } else if (evName === "thinking_delta") {
           setPhase("Thinking");
-          accThinking += payload.text || "";
-          thinkBox.classList.remove("hidden");
-          thinkBox.open = true;
-          thinkContent.textContent = accThinking;
-          thinkContent.scrollTop = thinkContent.scrollHeight;
+          countToken();
+          if (!thought) {
+            thought = createThoughtRow("", 0);
+            tl.appendChild(thought);
+            setWorkSummary(work, {}, true);
+          }
+          thoughtText += payload.text || "";
+          thought.querySelector(".think-content").textContent = thoughtText;
+          peek.textContent = thoughtText.slice(-600);
+          syncPeek();
+          peek.scrollTop = peek.scrollHeight;
           scrollToBottom();
         } else if (evName === "content_delta") {
           if ((payload.text || "").trim()) setPhase("Writing");
-          if (thinkBox.open && !accContent) {
-            thinkBox.open = false;
-          }
+          countToken();
           accContent += payload.text || "";
           scheduleMarkdownRender();
         } else if (evName === "tool_call") {
           setPhase(`Running ${payload.name || "tool"}`);
+          const narration = accContent.slice(stepStart).trim();
           if (accContent.length > stepStart) {
             accContent = accContent.slice(0, stepStart);
             scheduleMarkdownRender();
           }
-          addToolCard(toolWrap, createToolCard(payload));
+          const note = payload.note || narration;
+          if (note && !stepNoted) tl.appendChild(createNoteRow(note));
+          stepNoted = true;
+          tl.appendChild(createToolCard(payload));
+          setWorkSummary(work, {}, true);
+          peek.textContent = `${payload.name || ""}  ${argPreview(payload.arguments)}`;
+          syncPeek();
           scrollToBottom();
         } else if (evName === "tool_result") {
-          const card = toolWrap.querySelector(`[data-tool-id="${CSS.escape(payload.id || "")}"]`);
+          const card = tl.querySelector(`[data-tool-id="${CSS.escape(payload.id || "")}"]`);
           const toolName = payload.name || (card && card.dataset.toolName) || "";
           if (card) {
-            card.querySelector(".tool-state").textContent = "Done";
-            card.querySelector(".tool-res-label").classList.remove("hidden");
+            card.querySelector(".tool-state").textContent = "";
             const resPre = card.querySelector(".tool-res");
             resPre.classList.remove("hidden");
             resPre.textContent = payload.result || "";
           }
-          const handoff = parseHandoffPayload({ name: toolName, result: payload.result });
-          if (handoff) {
-            handoffWrap.appendChild(createHandoffCard(handoff));
-            scrollToBottom();
-          }
+          appendToolExtras(handoffWrap, { name: toolName, result: payload.result });
           loadWorkspaceFiles();
           if (toolName.startsWith("sandbox_")) {
             fetchSandboxStatus({ silent: true });
@@ -3761,34 +3861,36 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
           loadSettingsHistory();
           scrollToBottom();
         } else if (evName === "metrics") {
-          fillMetrics(metricsEl, payload);
-          if (payload.thinking_sec) thinkSummary.textContent = thoughtLabel(payload);
+          finalMetrics = payload;
         } else if (evName === "error") {
           error = payload.message || "Generation failed";
-          accContent += `\n\n> **Error:** ${payload.message || "Generation failed"}`;
-          scheduleMarkdownRender();
+          stopReason = "error";
         } else if (evName === "done") {
           finished = true;
           truncated = !!payload.truncated;
-          stopReason = truncated ? payload.stop_reason || "length" : null;
+          if (truncated) stopReason = payload.stop_reason || "length";
+          if (payload.metrics) finalMetrics = payload.metrics;
           if (payload.message_id) assistantEl.dataset.messageId = payload.message_id;
         }
       }
     }
   } catch (err) {
-    error = err.name === "AbortError" ? "Generation stopped" : err.message;
     if (err.name === "AbortError") {
+      error = "Generation stopped";
       stopReason = "stopped";
     } else {
-      accContent += `\n\n> **Connection error:** ${err.message}`;
-      mdBody.innerHTML = "";
-      mdBody.appendChild(renderMarkdown(accContent));
+      error = err.message;
+      stopReason = "error";
     }
   } finally {
     clearInterval(liveTimer);
-    if (live.phase === "Thinking" && thinkSummary.textContent.startsWith("Thinking ·")) thinkSummary.textContent = "Thinking";
+    endThought();
     setStreaming(false);
     assistantEl.messageContent = accContent;
+    work.removeEventListener("toggle", syncPeek);
+    peek.classList.add("hidden");
+    setWorkSummary(work, finalMetrics || {});
+    if (finalMetrics && finalMetrics.model && roleLabel) roleLabel.textContent = finalMetrics.model;
     const messageId = assistantEl.dataset.messageId;
     if (finished) {
       if (truncated) assistantEl.dataset.truncated = "true";
@@ -3796,9 +3898,16 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
     }
     assistantEl
       .querySelector(".msg-resume")
-      .replaceWith(buildResumeRow(assistantEl, finished && truncated ? messageId : null, stopReason));
+      .replaceWith(
+        buildResumeRow(
+          assistantEl,
+          finished && truncated ? messageId : null,
+          stopReason,
+          stopReason === "error" ? error : "",
+        ),
+      );
     liveRow.replaceWith(
-      buildMessageActions(assistantEl, { role: "assistant", id: messageId, truncated, content: accContent }),
+      buildReplyFoot(assistantEl, { role: "assistant", id: messageId, metrics: finalMetrics || {}, content: accContent }),
     );
     try {
       const listRes = await fetch("/api/conversations");
