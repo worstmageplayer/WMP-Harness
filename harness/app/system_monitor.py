@@ -102,6 +102,11 @@ _APP_NAME_HINTS: tuple[tuple[str, str], ...] = (
     ("uvicorn", "WMP Harness"),
 )
 
+MODEL_PROCESS_NAMES: frozenset[str] = frozenset({"llama-server"})
+
+_CPU_SYSFS = Path("/sys/devices/system/cpu")
+_CPU_LAYOUT: list[dict[str, Any]] | None = None
+
 # Cache psutil.Process instances by (pid, create_time) so cpu_percent(interval=None) is accurate and non-blocking
 _PROC_CACHE: dict[int, tuple[float, psutil.Process]] = {}
 
@@ -351,6 +356,124 @@ def _query_gpu_pid_vram_sync() -> dict[int, float]:
     return merged
 
 
+def _parse_cpu_list(raw: str) -> set[int]:
+    cpus: set[int] = set()
+    for part in raw.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            cpus.update(range(int(lo), int(hi) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def _read_sysfs(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def _build_cpu_layout(logical_count: int, sysfs: Path = _CPU_SYSFS) -> list[dict[str, Any]]:
+    efficient: set[int] = set()
+    atom = _read_sysfs(sysfs.parent.parent / "cpu_atom" / "cpus")
+    if atom:
+        try:
+            efficient = _parse_cpu_list(atom)
+        except ValueError:
+            efficient = set()
+    if not efficient:
+        capacities: dict[int, int] = {}
+        for cpu in range(logical_count):
+            raw = _read_sysfs(sysfs / f"cpu{cpu}" / "cpu_capacity")
+            if raw and raw.isdigit():
+                capacities[cpu] = int(raw)
+        if len(capacities) == logical_count and len(set(capacities.values())) > 1:
+            top = max(capacities.values())
+            efficient = {cpu for cpu, cap in capacities.items() if cap < top}
+
+    cores: dict[tuple[str, int, int], list[int]] = {}
+    for cpu in range(logical_count):
+        package = _read_sysfs(sysfs / f"cpu{cpu}" / "topology" / "physical_package_id")
+        core_id = _read_sysfs(sysfs / f"cpu{cpu}" / "topology" / "core_id")
+        try:
+            pkg_n = int(package) if package is not None else 0
+            core_n = int(core_id) if core_id is not None else cpu
+        except ValueError:
+            pkg_n, core_n = 0, cpu
+        kind = "e" if cpu in efficient else "p"
+        cores.setdefault((kind, pkg_n, core_n), []).append(cpu)
+
+    ordered = sorted(cores.items(), key=lambda kv: (kv[0][0] != "p", kv[0][1], min(kv[1])))
+    return [{"type": key[0], "threads": sorted(threads)} for key, threads in ordered]
+
+
+def get_cpu_layout(logical_count: int) -> list[dict[str, Any]]:
+    global _CPU_LAYOUT
+    if _CPU_LAYOUT is None or sum(len(c["threads"]) for c in _CPU_LAYOUT) != logical_count:
+        _CPU_LAYOUT = _build_cpu_layout(logical_count)
+    return _CPU_LAYOUT
+
+
+def _private_and_shared_mib(mem_info: Any) -> tuple[float, float]:
+    if not mem_info:
+        return 0.0, 0.0
+    rss = float(mem_info.rss)
+    shared = float(getattr(mem_info, "shared", 0) or 0)
+    shared = min(shared, rss)
+    mib = 1024 * 1024
+    return round((rss - shared) / mib, 1), round(shared / mib, 1)
+
+
+def _is_model_process(name: str) -> bool:
+    return (name or "").strip().lower() in MODEL_PROCESS_NAMES
+
+
+def _model_process_usage() -> tuple[list[int], float]:
+    pids: list[int] = []
+    file_mib = 0.0
+    for proc in psutil.process_iter(attrs=["pid", "name", "memory_info"]):
+        try:
+            if not _is_model_process(str(proc.info.get("name") or "")):
+                continue
+            pids.append(int(proc.info["pid"]))
+            file_mib += _private_and_shared_mib(proc.info.get("memory_info"))[1]
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return pids, file_mib
+
+
+def _query_compute_vram_sync() -> dict[int, float]:
+    out: dict[int, float] = {}
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_gpu_memory", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return out
+    if res.returncode != 0:
+        return out
+    for line in res.stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        mem = _parse_float(parts[1])
+        if mem:
+            out[pid] = out.get(pid, 0.0) + mem
+    return out
+
+
 async def get_gpu_telemetry() -> dict[str, Any]:
     return await asyncio.to_thread(_query_gpu_sync)
 
@@ -371,9 +494,18 @@ def _get_telemetry_sync() -> dict[str, Any]:
     vm = psutil.virtual_memory()
     sw = psutil.swap_memory()
     gpu = _query_gpu_sync()
+    model_pids, model_file_mib = _model_process_usage()
+    if gpu.get("available") and model_pids:
+        compute = _query_compute_vram_sync()
+        gpu["model_vram_mib"] = round(sum(compute.get(pid, 0.0) for pid in model_pids), 1)
+    else:
+        gpu["model_vram_mib"] = 0.0
 
     gb = 1024**3
     mib = 1024**2
+    reclaimable = max(0.0, float(vm.available) - float(vm.free))
+    model_bytes = min(model_file_mib * mib, reclaimable)
+    logical = psutil.cpu_count(logical=True) or len(per_core)
     return {
         "timestamp": time.time(),
         "cpu": {
@@ -384,6 +516,7 @@ def _get_telemetry_sync() -> dict[str, Any]:
             "load_avg": load_avg,
             "freq_mhz": freq_mhz,
             "freq_max_mhz": freq_max_mhz,
+            "layout": get_cpu_layout(len(per_core) or logical),
         },
         "ram": {
             "total_gb": round(vm.total / gb, 2),
@@ -393,6 +526,8 @@ def _get_telemetry_sync() -> dict[str, Any]:
             "total_mib": round(vm.total / mib, 1),
             "used_mib": round(vm.used / mib, 1),
             "percent": round(vm.percent, 1),
+            "model_gb": round(model_bytes / gb, 2),
+            "cache_gb": round((reclaimable - model_bytes) / gb, 2),
         },
         "swap": {
             "total_gb": round(sw.total / gb, 2),
@@ -412,6 +547,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
     current_uid = os.getuid()
     self_and_ancestors = _get_self_and_ancestors()
     vram_map = _query_gpu_pid_vram_sync()
+    logical = psutil.cpu_count(logical=True) or 1
     active_pids: set[int] = set()
     rows: list[dict[str, Any]] = []
 
@@ -430,7 +566,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
                 _PROC_CACHE[pid] = (create_time, proc)
                 cpu_pct = 0.0
             else:
-                cpu_pct = float(cached[1].cpu_percent(interval=None))
+                cpu_pct = float(cached[1].cpu_percent(interval=None)) / logical
 
             ppid = int(info.get("ppid") or 0)
             name = str(info.get("name") or f"pid-{pid}")
@@ -439,8 +575,8 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
             real_uid = int(uids.real) if uids is not None else None
             is_own_user = real_uid == current_uid
             status = str(info.get("status") or "unknown")
-            mem_info = info.get("memory_info")
-            rss_mib = round((mem_info.rss / (1024 * 1024)) if mem_info else 0.0, 1)
+            private_mib, shared_mib = _private_and_shared_mib(info.get("memory_info"))
+            model_mib = shared_mib if _is_model_process(name) else 0.0
             vram_mib = round(vram_map.get(pid, 0.0), 1)
             exe = str(info.get("exe") or "")
             cmdline_raw = info.get("cmdline") or []
@@ -476,7 +612,8 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
                     "group": _normalize_app_group(name, exe, cmdline),
                     "username": username,
                     "status": status,
-                    "ram_mib": rss_mib,
+                    "ram_mib": private_mib,
+                    "model_mib": model_mib,
                     "vram_mib": vram_mib,
                     "cpu_pct": round(cpu_pct, 1),
                     "is_own_user": is_own_user,
@@ -493,7 +630,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
         _PROC_CACHE.pop(pid, None)
 
     if not grouped:
-        rows.sort(key=lambda r: (r["ram_mib"], r["vram_mib"], r["cpu_pct"]), reverse=True)
+        rows.sort(key=lambda r: (r["ram_mib"] + r["model_mib"], r["vram_mib"], r["cpu_pct"]), reverse=True)
         return {
             "grouped": False,
             "include_system": include_system,
@@ -509,7 +646,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
 
     grouped_rows: list[dict[str, Any]] = []
     for key, members in groups.items():
-        members.sort(key=lambda m: (m["ram_mib"], m["vram_mib"], m["cpu_pct"]), reverse=True)
+        members.sort(key=lambda m: (m["ram_mib"] + m["model_mib"], m["vram_mib"], m["cpu_pct"]), reverse=True)
         lead = members[0]
         all_own = all(m["is_own_user"] for m in members)
         any_protected = any(m["protected"] for m in members) or not all_own
@@ -530,6 +667,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
                 "username": lead["username"],
                 "status": "running" if any_running else lead["status"],
                 "ram_mib": round(sum(m["ram_mib"] for m in members), 1),
+                "model_mib": round(sum(m["model_mib"] for m in members), 1),
                 "vram_mib": round(sum(m["vram_mib"] for m in members), 1),
                 "cpu_pct": round(sum(m["cpu_pct"] for m in members), 1),
                 "is_own_user": all_own,
@@ -539,7 +677,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
             }
         )
 
-    grouped_rows.sort(key=lambda r: (r["ram_mib"], r["vram_mib"], r["cpu_pct"]), reverse=True)
+    grouped_rows.sort(key=lambda r: (r["ram_mib"] + r["model_mib"], r["vram_mib"], r["cpu_pct"]), reverse=True)
     return {
         "grouped": True,
         "include_system": include_system,
@@ -615,8 +753,7 @@ def _terminate_pids_sync(pids: list[int], force: bool = False) -> dict[str, Any]
                 refused.append({"pid": pid, "status": "refused", "reason": reason or "Protected system/desktop process"})
                 continue
 
-            mem_info = proc.memory_info()
-            ram_mib = round((mem_info.rss / (1024 * 1024)) if mem_info else 0.0, 1)
+            ram_mib = _private_and_shared_mib(proc.memory_info())[0]
             vram_mib = round(vram_map.get(pid, 0.0), 1)
             targets.append((pid, proc, ram_mib, vram_mib))
         except psutil.NoSuchProcess:

@@ -312,55 +312,47 @@
 
       <div class="page">
         <section class="stats">
+          <div class="stat stat-mem">
+            <div class="stat-head"><span>Memory</span><span class="stat-num" id="tm-ram-num">—</span></div>
+            <span class="meter meter-split" id="tm-ram-bar"></span>
+            <div class="tm-legend" id="tm-ram-legend"></div>
+            <div class="stat-sub"><span>Swap</span><span id="tm-swap">—</span></div>
+          </div>
+          <div class="stat">
+            <div class="stat-head"><span>GPU memory</span><span class="stat-num" id="tm-gpu-num">—</span></div>
+            <span class="meter meter-split" id="tm-gpu-bar"></span>
+            <div class="tm-legend" id="tm-gpu-legend"></div>
+            <div class="stat-sub"><span id="tm-gpu-name">GPU</span><span id="tm-gpu-extra"></span></div>
+          </div>
           <div class="stat">
             <div class="stat-head"><span>CPU</span><span class="stat-num" id="tm-cpu-pct">—</span></div>
-            <div class="muted" id="tm-cpu-meta">—</div>
-            <div class="core-grid" id="tm-core-grid"></div>
-          </div>
-          <div class="stat">
-            <div class="stat-head"><span>RAM</span><span class="stat-num" id="tm-ram-pct">—</span></div>
-            <div class="muted" id="tm-ram-meta">—</div>
-            <span class="meter"><span class="meter-fill" id="tm-ram-bar" style="width:0%"></span></span>
-            <div class="muted" id="tm-ram-avail"></div>
-          </div>
-          <div class="stat">
-            <div class="stat-head"><span>Swap</span><span class="stat-num" id="tm-swap-pct">—</span></div>
-            <div class="muted" id="tm-swap-meta">—</div>
-            <span class="meter"><span class="meter-fill" id="tm-swap-bar" style="width:0%"></span></span>
-            <div class="muted" id="tm-swap-free"></div>
-          </div>
-          <div class="stat">
-            <div class="stat-head"><span id="tm-gpu-name">GPU</span><span class="stat-num" id="tm-gpu-vram-pct">—</span></div>
-            <div class="muted" id="tm-gpu-vram-meta">—</div>
-            <span class="meter"><span class="meter-fill" id="tm-gpu-vram-bar" style="width:0%"></span></span>
-            <div class="muted" id="tm-gpu-extra"></div>
+            <div class="cpu-cores" id="tm-cpu-cores"></div>
           </div>
         </section>
 
         <section class="row">
-          <div class="search grow"><svg class="icon field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input type="search" id="tm-search" class="input" placeholder="Search processes" aria-label="Search processes" /></div>
+          <div class="search grow"><svg class="icon field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input type="search" id="tm-search" class="input" placeholder="Search" aria-label="Search processes" /></div>
           <div class="seg" role="group" aria-label="Grouping">
-            <button type="button" id="btn-tm-grouped" class="seg-btn active">By app</button>
-            <button type="button" id="btn-tm-allpids" class="seg-btn">All PIDs</button>
+            <button type="button" id="btn-tm-grouped" class="seg-btn active">Apps</button>
+            <button type="button" id="btn-tm-allpids" class="seg-btn">Processes</button>
           </div>
-          <label class="check-row"><input type="checkbox" id="chk-tm-system" /><span>System</span></label>
-          <span class="muted" id="tm-proc-count"></span>
+          <label class="check-row"><input type="checkbox" id="chk-tm-system" /><span>Show system</span></label>
+          <span class="muted tm-count" id="tm-proc-count"></span>
         </section>
 
         <section class="table-wrap">
-          <table class="table">
+          <table class="table tm-table">
+            <colgroup><col /><col class="tm-col-num" /><col class="tm-col-num" /><col class="tm-col-cpu" /><col class="tm-col-act" /></colgroup>
             <thead>
               <tr>
                 <th class="sortable" data-sort="name">Name <span class="sort-ind"></span></th>
-                <th class="sortable num" data-sort="pid">PID <span class="sort-ind"></span></th>
-                <th class="sortable num active-sort" data-sort="ram_mib">RAM <span class="sort-ind">▼</span></th>
-                <th class="sortable num" data-sort="vram_mib">VRAM <span class="sort-ind"></span></th>
+                <th class="sortable num active-sort" data-sort="ram_mib">Memory <span class="sort-ind">▼</span></th>
+                <th class="sortable num" data-sort="vram_mib">GPU memory <span class="sort-ind"></span></th>
                 <th class="sortable num" data-sort="cpu_pct">CPU <span class="sort-ind"></span></th>
-                <th class="sortable" data-sort="status">Status <span class="sort-ind"></span></th>
                 <th class="col-actions"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody id="tm-proc-tbody"><tr><td colspan="7" class="muted">Loading</td></tr></tbody>
+            <tbody id="tm-proc-tbody"><tr><td colspan="5" class="muted">Loading</td></tr></tbody>
           </table>
         </section>
       </div>

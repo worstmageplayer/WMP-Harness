@@ -189,7 +189,7 @@ function formatMib(mib) {
 function formatRamMib(mib) {
   const val = Number(mib || 0);
   if (val >= 1024) return `${(val / 1024).toFixed(2)} GB`;
-  return `${val.toFixed(1)} MB`;
+  return `${val.toFixed(0)} MB`;
 }
 
 function formatBytes(bytes) {
@@ -2255,77 +2255,79 @@ async function refreshTaskManager() {
   }
 }
 
+function gbText(gb) {
+  return `${Number(gb || 0).toFixed(1)} GB`;
+}
+
+function renderSplitStat(prefix, total, parts) {
+  const used = parts.filter((p) => p.used).reduce((sum, p) => sum + p.value, 0);
+  const free = Math.max(0, total - parts.reduce((sum, p) => sum + p.value, 0));
+  $(`#${prefix}-num`).innerHTML = `${used.toFixed(1)} <small>/ ${total.toFixed(1)} GB</small>`;
+  $(`#${prefix}-bar`).innerHTML = parts
+    .filter((p) => p.value > 0 && total > 0)
+    .map((p) => `<i class="seg-${p.key}" style="width:${(p.value / total) * 100}%"></i>`)
+    .join("");
+  $(`#${prefix}-legend`).innerHTML = [...parts.filter((p) => p.value > 0 || p.always), { key: "free", label: "Free", value: free }]
+    .map((p) => `<span class="legend-item"><span class="legend-swatch seg-${p.key}"></span>${p.label} <b>${gbText(p.value)}</b></span>`)
+    .join("");
+}
+
+function renderCpuCores(cpu) {
+  const el = $("#tm-cpu-cores");
+  const per = cpu.per_core_pct || [];
+  const layout = Array.isArray(cpu.layout) && cpu.layout.length ? cpu.layout : per.map((_, i) => ({ type: "p", threads: [i] }));
+  const total = layout.reduce((n, c) => n + c.threads.length, 0);
+  const key = layout.map((c) => `${c.type}${c.threads.join(".")}`).join(",");
+  if (el.dataset.key !== key) {
+    const cols = total <= 32 ? total : 32;
+    el.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    el.classList.toggle("rows", total > cols);
+    el.innerHTML = layout
+      .map((c) => `<span class="cpu-core ${c.type === "e" ? "e" : "p"}" style="grid-column: span ${c.threads.length}">${c.threads.map((t) => `<span class="cpu-thread" data-t="${Number(t)}"><i></i></span>`).join("")}</span>`)
+      .join("");
+    el.dataset.key = key;
+  }
+  el.querySelectorAll(".cpu-thread").forEach((th) => {
+    const pct = Math.max(0, Math.min(100, Number(per[Number(th.dataset.t)] || 0)));
+    th.firstElementChild.style.height = `${pct}%`;
+  });
+}
+
 function renderTelemetryCards(t) {
   const cpu = t.cpu || {};
-  const cpuPct = Number(cpu.total_pct || 0);
-  $("#tm-cpu-pct").textContent = `${cpuPct.toFixed(1)}%`;
-  const freqTxt = cpu.freq_mhz ? `${(cpu.freq_mhz / 1000).toFixed(2)} GHz` : "";
-  const loadTxt = Array.isArray(cpu.load_avg) ? cpu.load_avg.join(" / ") : "—";
-  $("#tm-cpu-meta").textContent = `${cpu.cores_physical || "?"}C/${cpu.cores_logical || "?"}T${freqTxt ? " · " + freqTxt : ""} · Load ${loadTxt}`;
-
-  const coreGrid = $("#tm-core-grid");
-  const cores = cpu.per_core_pct || [];
-  if (coreGrid.childElementCount !== cores.length) {
-    coreGrid.innerHTML = "";
-    cores.forEach((pct, i) => {
-      const wrap = document.createElement("div");
-      wrap.className = "core-bar-wrap";
-      wrap.title = `Core ${i}: ${pct.toFixed(0)}%`;
-      const bar = document.createElement("div");
-      bar.className = "core-bar";
-      wrap.appendChild(bar);
-      coreGrid.appendChild(wrap);
-    });
-  }
-  cores.forEach((pct, i) => {
-    const wrap = coreGrid.children[i];
-    if (!wrap) return;
-    wrap.title = `Core ${i}: ${pct.toFixed(0)}%`;
-    const bar = wrap.firstElementChild;
-    bar.style.height = `${Math.max(6, Math.min(100, pct))}%`;
-    bar.className = `core-bar ${pct >= 80 ? "high" : pct >= 50 ? "med" : ""}`;
-  });
+  $("#tm-cpu-pct").textContent = `${Number(cpu.total_pct || 0).toFixed(0)}%`;
+  renderCpuCores(cpu);
 
   const ram = t.ram || {};
-  const ramPct = Number(ram.percent || 0);
-  $("#tm-ram-pct").textContent = `${ramPct.toFixed(1)}%`;
-  $("#tm-ram-meta").textContent = `${ram.used_gb} / ${ram.total_gb} GB`;
-  $("#tm-ram-avail").textContent = `Available: ${ram.available_gb} GB`;
-  const rBar = $("#tm-ram-bar");
-  rBar.style.width = `${Math.min(100, ramPct)}%`;
-  rBar.className = `bar-fill bar-ram ${barSeverityClass(ramPct)}`;
+  renderSplitStat("tm-ram", Number(ram.total_gb || 0), [
+    { key: "apps", label: "Apps", value: Number(ram.used_gb || 0), used: true, always: true },
+    { key: "model", label: "Model", value: Number(ram.model_gb || 0), used: true },
+    { key: "cache", label: "Other cache", value: Number(ram.cache_gb || 0), always: true },
+  ]);
 
   const sw = t.swap || {};
-  const swPct = Number(sw.percent || 0);
-  $("#tm-swap-pct").textContent = sw.total_gb > 0 ? `${swPct.toFixed(1)}%` : "0%";
-  $("#tm-swap-meta").textContent = sw.total_gb > 0 ? `${sw.used_gb} / ${sw.total_gb} GB` : "No swap configured";
-  $("#tm-swap-free").textContent = `Free: ${sw.free_gb ?? 0} GB`;
-  const sBar = $("#tm-swap-bar");
-  sBar.style.width = `${Math.min(100, swPct)}%`;
-  sBar.className = `bar-fill bar-swap ${barSeverityClass(swPct)}`;
+  $("#tm-swap").textContent = sw.total_gb > 0 ? `${Number(sw.used_gb || 0).toFixed(1)} / ${Number(sw.total_gb).toFixed(1)} GB` : "Off";
 
   const gpu = t.gpu || {};
-  const gBar = $("#tm-gpu-vram-bar");
   if (gpu.available) {
-    $("#tm-gpu-name").textContent = gpu.name || "NVIDIA GPU";
-    const vPct = Number(gpu.vram_pct || 0);
-    $("#tm-gpu-vram-pct").textContent = `${vPct.toFixed(0)}%`;
-    $("#tm-gpu-vram-meta").textContent = `VRAM: ${formatMib(gpu.vram_used_mib)} / ${formatMib(gpu.vram_total_mib)}`;
-    gBar.style.width = `${Math.min(100, vPct)}%`;
-    gBar.className = `bar-fill bar-vram ${barSeverityClass(vPct)}`;
-    const utilStr = gpu.gpu_util_pct != null ? `${gpu.gpu_util_pct}%` : "—";
-    const tempStr = gpu.temp_c != null ? `${Math.round(gpu.temp_c)}°C` : "—";
-    const pwrStr =
-      gpu.power_w != null
-        ? `${gpu.power_w.toFixed(1)}${gpu.power_limit_w != null ? "/" + Math.round(gpu.power_limit_w) : ""}W`
-        : "—";
-    $("#tm-gpu-extra").textContent = `Util: ${utilStr} · Temp: ${tempStr} · Power: ${pwrStr}`;
+    const total = Number(gpu.vram_total_mib || 0) / 1024;
+    const model = Number(gpu.model_vram_mib || 0) / 1024;
+    const other = Math.max(0, Number(gpu.vram_used_mib || 0) / 1024 - model);
+    renderSplitStat("tm-gpu", total, [
+      { key: "model", label: "Model", value: model, used: true },
+      { key: "other", label: "Other", value: other, used: true, always: true },
+    ]);
+    $("#tm-gpu-name").textContent = String(gpu.name || "GPU").replace(/^NVIDIA\s+/i, "").replace(/^GeForce\s+/i, "").replace(/\s+GPU$/i, "");
+    const parts = [`Busy ${gpu.gpu_util_pct != null ? Math.round(gpu.gpu_util_pct) : "—"}%`];
+    if (gpu.temp_c != null) parts.push(`${Math.round(gpu.temp_c)} °C`);
+    if (gpu.power_w != null) parts.push(`${Math.round(gpu.power_w)}${gpu.power_limit_w != null ? " / " + Math.round(gpu.power_limit_w) : ""} W`);
+    $("#tm-gpu-extra").textContent = parts.join(" · ");
   } else {
-    $("#tm-gpu-name").textContent = "NVIDIA GPU";
-    $("#tm-gpu-vram-pct").textContent = "N/A";
-    $("#tm-gpu-vram-meta").textContent = "nvidia-smi unavailable";
-    gBar.style.width = "0%";
-    $("#tm-gpu-extra").textContent = "No NVIDIA GPU telemetry";
+    $("#tm-gpu-num").textContent = "—";
+    $("#tm-gpu-bar").innerHTML = "";
+    $("#tm-gpu-legend").innerHTML = "";
+    $("#tm-gpu-name").textContent = "No NVIDIA GPU found";
+    $("#tm-gpu-extra").textContent = "";
   }
 }
 
@@ -2346,9 +2348,9 @@ function getSortedFilteredProcesses() {
   return [...list].sort((a, b) => {
     let av = a[key];
     let bv = b[key];
-    if (key === "pid" && state.tmGrouped) {
-      av = a.pid_count || 1;
-      bv = b.pid_count || 1;
+    if (key === "ram_mib") {
+      av = (a.ram_mib || 0) + (a.model_mib || 0);
+      bv = (b.ram_mib || 0) + (b.model_mib || 0);
     }
     if (typeof av === "string" || typeof bv === "string") {
       return String(av || "").localeCompare(String(bv || "")) * dir;
@@ -2377,7 +2379,7 @@ function renderProcessTable() {
   updateSortIndicators();
 
   if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="tm-empty">No matching processes found.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="tm-empty">Nothing matches.</td></tr>`;
     return;
   }
 
@@ -2391,19 +2393,16 @@ function renderProcessTable() {
     const tr = document.createElement("tr");
     if (proc.protected) tr.className = "row-protected";
 
-    const pidDisplay =
-      state.tmGrouped && proc.pid_count > 1
-        ? `${proc.pid_count} procs`
-        : String(proc.pid);
-
-    const ramClass = proc.ram_mib >= 2048 ? "metric-crit" : proc.ram_mib >= 768 ? "metric-hot" : "";
-    const vramClass = proc.vram_mib >= 2048 ? "metric-crit" : proc.vram_mib >= 256 ? "metric-hot" : "";
-    const cpuClass = proc.cpu_pct >= 80 ? "metric-crit" : proc.cpu_pct >= 30 ? "metric-hot" : "";
+    const count = proc.pid_count || 1;
+    const subline = state.tmGrouped
+      ? proc.model_mib > 0 ? proc.command || "" : `${count} ${count === 1 ? "process" : "processes"}`
+      : `PID ${proc.pid} · ${proc.command || ""}`;
+    const modelLine = proc.model_mib > 0 ? `<span class="proc-model">+ ${gbText(proc.model_mib / 1024)} model</span>` : "";
 
     let actionsHtml = "";
     if (proc.protected || !proc.is_own_user) {
       const badgeIcon = proc.is_own_user ? iconSvg("shield-check") : iconSvg("lock");
-      const badgeLabel = proc.is_own_user ? "Protected" : "System";
+      const badgeLabel = proc.is_own_user ? "Protected" : "Read-only";
       actionsHtml = `<span class="shield-badge" title="${escapeHtml(proc.protected_reason || "Protected process")}">${badgeIcon}<span>${badgeLabel}</span></span>`;
     } else {
       const confirming = state.tmConfirm && state.tmConfirm.id === proc.id;
@@ -2427,13 +2426,11 @@ function renderProcessTable() {
     tr.innerHTML = `
       <td class="proc-name-cell">
         <div class="proc-name">${escapeHtml(proc.name)}</div>
-        <div class="proc-cmd" title="${escapeHtml(proc.command || "")}">${escapeHtml(proc.command || "")}</div>
+        <div class="proc-cmd">${escapeHtml(subline)}</div>
       </td>
-      <td class="num" title="PIDs: ${escapeHtml((proc.pids || [proc.pid]).join(", "))}">${escapeHtml(pidDisplay)}</td>
-      <td class="num ${ramClass}">${escapeHtml(formatRamMib(proc.ram_mib))}</td>
-      <td class="num ${vramClass}">${escapeHtml(formatMib(proc.vram_mib))}</td>
-      <td class="num ${cpuClass}">${Number(proc.cpu_pct || 0).toFixed(1)}%</td>
-      <td><span class="status-pill ${proc.status === "running" ? "running" : ""}">${escapeHtml(proc.status || "")}</span></td>
+      <td class="num">${escapeHtml(formatRamMib(proc.ram_mib))}${modelLine}</td>
+      <td class="num">${escapeHtml(formatMib(proc.vram_mib))}</td>
+      <td class="num">${Number(proc.cpu_pct || 0).toFixed(1)}%</td>
       <td class="col-actions">${actionsHtml}</td>
     `;
 
@@ -4645,7 +4642,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         state.tmSortDir = state.tmSortDir === "desc" ? "asc" : "desc";
       } else {
         state.tmSortKey = key;
-        state.tmSortDir = key === "name" || key === "status" ? "asc" : "desc";
+        state.tmSortDir = key === "name" ? "asc" : "desc";
       }
       renderProcessTable();
     };

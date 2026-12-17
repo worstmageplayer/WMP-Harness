@@ -97,8 +97,10 @@ The Files tab shows `./data/workspace`, the folder the Python and workspace tool
 
 ## System
 The System view is a live hardware and process monitor.
-- CPU (total and per core), RAM, Swap and GPU (VRAM, use, temperature, power).
-- The process table can be searched and sorted, grouped By app or shown as All PIDs, with a System checkbox for system processes.
+- Memory: a bar split into Apps (memory apps hold and can't give back), Model (the model file llama-server keeps in RAM; Linux counts it as cache, and if apps need that space it is dropped and replies slow down), Other cache and Free, plus Swap.
+- GPU memory: Model (llama-server's VRAM), Other and Free, with how busy the GPU is, its temperature and power draw.
+- CPU: one tile per physical core with a bar per thread. Performance and efficiency cores have different colours.
+- The process table can be searched and sorted. Apps groups an app's processes into one row; Processes lists each one with its PID. Show system adds root and other users' processes, which are read-only. Memory is what the app holds on its own; llama-server also shows the model file it keeps in RAM. CPU is a share of the whole CPU.
 - End task sends SIGTERM and Kill sends SIGKILL. Each turns into a Confirm button for 5 seconds; let it run out, press Esc or click elsewhere to cancel. Only your own user's processes can be stopped; system and desktop processes are protected.
 - Auto-refresh keeps the view updating every few seconds; Refresh updates it once.
 
