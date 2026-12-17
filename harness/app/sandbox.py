@@ -182,11 +182,7 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 def load_policy() -> dict[str, Any]:
     """Load sandbox whitelist & workbench policy from disk."""
     policy_file = _policy_path()
-    policy = {
-        "allowed_dirs": [],
-        "max_workbench_mb": int(DEFAULT_POLICY["max_workbench_mb"]),
-        "prune_days": int(DEFAULT_POLICY["prune_days"]),
-    }
+    policy = {**DEFAULT_POLICY, "allowed_dirs": []}
     if not policy_file.is_file():
         return policy
     try:
@@ -209,11 +205,11 @@ def load_policy() -> dict[str, Any]:
 
     policy["allowed_dirs"] = cleaned_dirs
     try:
-        policy["max_workbench_mb"] = max(64, int(raw.get("max_workbench_mb", 2048)))
+        policy["max_workbench_mb"] = max(64, int(raw.get("max_workbench_mb", DEFAULT_POLICY["max_workbench_mb"])))
     except (TypeError, ValueError):
         pass
     try:
-        policy["prune_days"] = max(1, int(raw.get("prune_days", 3)))
+        policy["prune_days"] = max(1, int(raw.get("prune_days", DEFAULT_POLICY["prune_days"])))
     except (TypeError, ValueError):
         pass
     return policy
@@ -223,8 +219,8 @@ def save_policy(policy: dict[str, Any]) -> dict[str, Any]:
     """Persist sandbox policy atomically."""
     normalized = {
         "allowed_dirs": list(dict.fromkeys(str(p) for p in (policy.get("allowed_dirs") or []))),
-        "max_workbench_mb": max(64, int(policy.get("max_workbench_mb", 2048))),
-        "prune_days": max(1, int(policy.get("prune_days", 3))),
+        "max_workbench_mb": max(64, int(policy.get("max_workbench_mb", DEFAULT_POLICY["max_workbench_mb"]))),
+        "prune_days": max(1, int(policy.get("prune_days", DEFAULT_POLICY["prune_days"]))),
     }
     _atomic_write_json(_policy_path(), normalized)
     return normalized
@@ -1077,6 +1073,35 @@ def _is_bwrap_startup_failure(returncode: int, stderr: str) -> bool:
     return any(line.lstrip().startswith("bwrap:") for line in stderr.splitlines())
 
 
+def _clip(text: str, limit: int) -> str:
+    return text[:limit] + ("\n[...truncated...]" if len(text) > limit else "")
+
+
+async def _run_sandboxed(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(cwd),
+        env={},
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.communicate()
+        raise TimeoutError(timeout_msg)
+
+    returncode = int(proc.returncode or 0)
+    stdout = stdout_b.decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace")
+    if _is_bwrap_startup_failure(returncode, stderr):
+        raise SandboxUnavailableError(
+            f"Kernel sandbox (bwrap) failed to initialize: {stderr.strip()}. Refusing unsandboxed execution."
+        )
+    return returncode, stdout, stderr
+
+
 async def run_python_sandboxed(
     code: str,
     workspace_dir: Path | None = None,
@@ -1098,32 +1123,10 @@ async def run_python_sandboxed(
 
     try:
         cmd = build_python_bwrap_cmd(script_path, workspace_dir=ws_dir, timeout=timeout)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(ws_dir),
-            env={},
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        returncode, stdout, stderr = await _run_sandboxed(
+            cmd, ws_dir, float(timeout), f"Python execution timed out after {timeout} seconds."
         )
-        try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=float(timeout))
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.communicate()
-            raise TimeoutError(f"Python execution timed out after {timeout} seconds.")
-
-        stdout = stdout_b.decode("utf-8", errors="replace")
-        stderr = stderr_b.decode("utf-8", errors="replace")
-        if _is_bwrap_startup_failure(int(proc.returncode or 0), stderr):
-            raise SandboxUnavailableError(
-                f"Kernel sandbox (bwrap) failed to initialize: {stderr.strip()}. Refusing unsandboxed execution."
-            )
-
-        return {
-            "exit_code": int(proc.returncode or 0),
-            "stdout": stdout[:10000] + ("\n[...truncated...]" if len(stdout) > 10000 else ""),
-            "stderr": stderr[:4000] + ("\n[...truncated...]" if len(stderr) > 4000 else ""),
-        }
+        return {"exit_code": returncode, "stdout": _clip(stdout, 10000), "stderr": _clip(stderr, 4000)}
     finally:
         try:
             script_path.unlink(missing_ok=True)
@@ -1143,72 +1146,57 @@ async def sandbox_shell(repo_name: str, command: str, timeout: int = 60) -> dict
     validate_shell_command(command, workbench_repo_dir=wb_repo)
     cmd = build_shell_bwrap_cmd(wb_repo, command, timeout=clamped_timeout)
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=str(wb_repo),
-        env={},
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+    returncode, stdout, stderr = await _run_sandboxed(
+        cmd, wb_repo, float(clamped_timeout + 2), f"Sandbox shell command timed out after {clamped_timeout}s."
     )
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(
-            proc.communicate(), timeout=float(clamped_timeout + 2)
-        )
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.communicate()
-        raise TimeoutError(f"Sandbox shell command timed out after {clamped_timeout}s.")
-
-    stdout = stdout_b.decode("utf-8", errors="replace")
-    stderr = stderr_b.decode("utf-8", errors="replace")
-    if _is_bwrap_startup_failure(int(proc.returncode or 0), stderr):
-        raise SandboxUnavailableError(
-            f"Kernel sandbox (bwrap) failed to initialize: {stderr.strip()}. Refusing unsandboxed execution."
-        )
-
     _touch_workbench_meta(wb_repo.name)
     return {
         "repo_name": wb_repo.name,
         "cwd": str(wb_repo),
-        "exit_code": int(proc.returncode or 0),
-        "stdout": stdout[:_MAX_SHELL_STDOUT]
-        + ("\n[...truncated...]" if len(stdout) > _MAX_SHELL_STDOUT else ""),
-        "stderr": stderr[:_MAX_SHELL_STDERR]
-        + ("\n[...truncated...]" if len(stderr) > _MAX_SHELL_STDERR else ""),
+        "exit_code": returncode,
+        "stdout": _clip(stdout, _MAX_SHELL_STDOUT),
+        "stderr": _clip(stderr, _MAX_SHELL_STDERR),
     }
 
 
 # ---------------------------------------------------------------------------
 # Git Helpers & NVMe Workbench Manager
 # ---------------------------------------------------------------------------
-def _git_run(repo_dir: Path, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
-    env = {
+def _git_env(home: Path) -> dict[str, str]:
+    return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(repo_dir),
+        "HOME": str(home),
         "GIT_TERMINAL_PROMPT": "0",
     }
+
+
+def _git_run(repo_dir: Path, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo_dir), *args],
         capture_output=True,
         text=True,
         timeout=timeout,
-        env=env,
+        env=_git_env(repo_dir),
         check=False,
     )
 
 
+def _git_branch(repo_dir: Path, default: str) -> str:
+    res = _git_run(repo_dir, "symbolic-ref", "--short", "HEAD")
+    return res.stdout.strip() if res.returncode == 0 else default
+
+
+def _git_dirty(repo_dir: Path) -> bool:
+    return bool(_git_run(repo_dir, "status", "--porcelain").stdout.strip())
+
+
 def _git_clone_local(source_repo: Path, dest_dir: Path) -> subprocess.CompletedProcess[str]:
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(dest_dir.parent),
-        "GIT_TERMINAL_PROMPT": "0",
-    }
     return subprocess.run(
         ["git", "clone", "--local", str(source_repo), str(dest_dir)],
         capture_output=True,
         text=True,
         timeout=60.0,
-        env=env,
+        env=_git_env(dest_dir.parent),
         check=False,
     )
 
@@ -1342,14 +1330,13 @@ def _resolve_workbench_name(source_repo: Path) -> str:
 def _inspect_repo_git(repo_dir: Path) -> dict[str, Any]:
     has_commits = _git_run(repo_dir, "rev-parse", "--verify", "HEAD").returncode == 0
     if has_commits:
-        branch_res = _git_run(repo_dir, "symbolic-ref", "--short", "HEAD")
-        branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "DETACHED"
+        branch = _git_branch(repo_dir, "DETACHED")
         sha_res = _git_run(repo_dir, "rev-parse", "--short", "HEAD")
         head_sha = sha_res.stdout.strip() if sha_res.returncode == 0 else None
     else:
         branch = "UNBORN"
         head_sha = None
-    dirty = bool(_git_run(repo_dir, "status", "--porcelain").stdout.strip())
+    dirty = _git_dirty(repo_dir)
     return {
         "has_commits": has_commits,
         "branch": branch,
@@ -1437,11 +1424,9 @@ def list_workbenches() -> list[dict[str, Any]]:
         dirty = False
         commits_ahead = 0
         if (child / ".git").exists():
-            dirty = bool(_git_run(child, "status", "--porcelain").stdout.strip())
+            dirty = _git_dirty(child)
             if not agent_branch:
-                br = _git_run(child, "symbolic-ref", "--short", "HEAD")
-                if br.returncode == 0:
-                    agent_branch = br.stdout.strip()
+                agent_branch = _git_branch(child, "")
             if target_branch and agent_branch:
                 cnt_res = _git_run(
                     child,
@@ -1536,7 +1521,7 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
             "Repository contains .gitmodules; submodules are not initialized inside the air-gapped workbench."
         )
 
-    source_dirty = bool(_git_run(src, "status", "--porcelain").stdout.strip())
+    source_dirty = _git_dirty(src)
     if source_dirty:
         warnings.append(
             f"Source repository has uncommitted changes; the workbench reflects only the last committed state on '{target_branch}'."
@@ -1560,8 +1545,7 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
         if dirty_output:
             _git_run(wb_path, "remote", "set-url", "origin", str(src))
             _git_run(wb_path, "fetch", "origin", target_branch)
-            cur_br_res = _git_run(wb_path, "symbolic-ref", "--short", "HEAD")
-            cur_branch = cur_br_res.stdout.strip() if cur_br_res.returncode == 0 else "DETACHED"
+            cur_branch = _git_branch(wb_path, "DETACHED")
             _save_meta(wb_name, str(src), target_branch, cur_branch)
             return {
                 "status": "dirty_workbench",
@@ -1589,8 +1573,7 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
                 "message": f"Failed to fetch from source repository: {fetch_res.stderr.strip()}",
             }
 
-        cur_br_res = _git_run(wb_path, "symbolic-ref", "--short", "HEAD")
-        cur_branch = cur_br_res.stdout.strip() if cur_br_res.returncode == 0 else ""
+        cur_branch = _git_branch(wb_path, "")
 
         if cur_branch != agent_branch:
             has_branch = _git_run(wb_path, "rev-parse", "--verify", f"refs/heads/{agent_branch}").returncode == 0
@@ -1896,14 +1879,13 @@ def _collect_handoff_git_data(
     target_branch = str(meta["target_branch"])
     agent_branch = str(meta.get("agent_branch") or "")
     if not agent_branch:
-        br = _git_run(wb_path, "symbolic-ref", "--short", "HEAD")
-        agent_branch = br.stdout.strip() if br.returncode == 0 else "HEAD"
+        agent_branch = _git_branch(wb_path, "HEAD")
 
     # Safely refresh workbench origin refs from source_repo (never mutates source_repo)
     _git_run(wb_path, "remote", "set-url", "origin", str(source_repo))
     _git_run(wb_path, "fetch", "origin", target_branch)
 
-    wb_dirty = bool(_git_run(wb_path, "status", "--porcelain").stdout.strip())
+    wb_dirty = _git_dirty(wb_path)
 
     log_res = _git_run(
         wb_path,
@@ -1932,10 +1914,9 @@ def _collect_handoff_git_data(
         else:
             diff_text = raw_diff
 
-    src_br_res = _git_run(source_repo, "symbolic-ref", "--short", "HEAD")
-    current_source_branch = src_br_res.stdout.strip() if src_br_res.returncode == 0 else "DETACHED"
+    current_source_branch = _git_branch(source_repo, "DETACHED")
     branch_matches = current_source_branch == target_branch
-    source_dirty = bool(_git_run(source_repo, "status", "--porcelain").stdout.strip())
+    source_dirty = _git_dirty(source_repo)
 
     warnings: list[str] = []
     if not branch_matches:
@@ -1979,8 +1960,7 @@ def sandbox_handoff(
             "Workbench has an unresolved merge in progress. Resolve conflicts and commit before calling sandbox_handoff."
         )
 
-    wb_dirty_out = _git_run(wb_path, "status", "--porcelain").stdout.strip()
-    if wb_dirty_out:
+    if _git_dirty(wb_path):
         raise SandboxError(
             f"Workbench '{wb_path.name}' still has uncommitted changes. Stage and commit (or revert) them inside the workbench before handoff."
         )
@@ -2036,10 +2016,9 @@ def merge_handoff(
     target_branch = str(meta["target_branch"])
     agent_branch = str(meta.get("agent_branch") or "")
     if not agent_branch:
-        br = _git_run(wb_path, "symbolic-ref", "--short", "HEAD")
-        agent_branch = br.stdout.strip() if br.returncode == 0 else ""
+        agent_branch = _git_branch(wb_path, "")
 
-    if _git_run(wb_path, "status", "--porcelain").stdout.strip():
+    if _git_dirty(wb_path):
         return {
             "status_code": 409,
             "merged": False,
@@ -2047,8 +2026,7 @@ def merge_handoff(
             "message": "Workbench has uncommitted changes; commit or clean them inside the workbench before merging.",
         }
 
-    src_br_res = _git_run(source_repo, "symbolic-ref", "--short", "HEAD")
-    current_source_branch = src_br_res.stdout.strip() if src_br_res.returncode == 0 else "DETACHED"
+    current_source_branch = _git_branch(source_repo, "DETACHED")
     if current_source_branch != target_branch:
         return {
             "status_code": 409,
@@ -2063,7 +2041,7 @@ def merge_handoff(
             ),
         }
 
-    source_dirty = bool(_git_run(source_repo, "status", "--porcelain").stdout.strip())
+    source_dirty = _git_dirty(source_repo)
     if source_dirty and not allow_dirty:
         return {
             "status_code": 409,
