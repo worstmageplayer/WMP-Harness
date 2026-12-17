@@ -20,7 +20,7 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 - Enter sends, Shift+Enter adds a new line. Stop ends a reply early.
 - Attach files with the paperclip: PDF, DOCX, ODT, RTF, Markdown, plain text, code, JSON, YAML, CSV and similar. Text is extracted and added to the message. Very large files are refused and very long text is cut short.
 - A reply can show a collapsible Thinking section (when Thinking is on), tool call and result cards, and a metrics line: tok/s, prompt tok/s, tokens out and in, time to first token, and total time.
-- Message actions: Copy works. Continue appears when a reply was cut off by the Max output limit and resumes it in place. Edit, Regenerate and Delete are shown but not built yet; clicking them says so.
+- Message actions: Copy works. Continue appears when a reply was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place. Edit, Regenerate and Delete are shown but not built yet; clicking them says so.
 - New chats are titled automatically from the first exchange. Click the title to rename it.
 - Export saves the chat as Markdown. Search chats filters the list by title.
 - Chats are stored in `./data/harness.db` and survive restarts.
@@ -117,7 +117,7 @@ The System view is a live hardware and process monitor.
 - Status says Offline: llama-server isn't running. Press Start in the Model tab.
 - Stuck on Loading: the model is downloading or loading; open Logs.
 - Out of memory or the server keeps restarting: lower Context size, pick a smaller quant, or raise VRAM headroom.
-- Replies stop mid-sentence: Max output is set; press Continue or clear Max output.
+- Replies stop mid-sentence or mid-task: Max output or Tool steps was reached; press Continue (or send "continue"), clear Max output, or raise Tool steps.
 - The model forgets earlier messages: the chat is near the context limit; use Compact or raise Context size.
 - A switched model fails to load: clear Extra llama-server args.
 - Docker reports an NVIDIA runtime error: run `sudo nvidia-ctk runtime configure --runtime=docker` then `sudo systemctl restart docker`.

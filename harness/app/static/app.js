@@ -3254,7 +3254,7 @@ function buildMessageNode(msg) {
   } else {
     const statusLine = document.createElement("div");
     statusLine.className = `msg-status-line ${msg.truncated ? "" : "hidden"}`;
-    if (msg.truncated) statusLine.textContent = TRUNCATED_TEXT;
+    if (msg.truncated) statusLine.textContent = truncatedStatusText(msg.stop_reason);
     bubble.appendChild(statusLine);
 
     const thinkBox = document.createElement("details");
@@ -3517,6 +3517,10 @@ async function sendMessage() {
 }
 
 const TRUNCATED_TEXT = "Stopped at the output token limit.";
+const TOOL_LIMIT_TEXT = "Paused at the tool step limit.";
+function truncatedStatusText(stopReason) {
+  return stopReason === "max_tool_steps" ? TOOL_LIMIT_TEXT : TRUNCATED_TEXT;
+}
 const CONTINUE_WORDS = /^(continue|go on|keep going|carry on)[.!]?$/i;
 
 function lastTruncatedAssistant() {
@@ -3667,7 +3671,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
           truncated = !!payload.truncated;
           if (payload.message_id) assistantEl.dataset.messageId = payload.message_id;
           statusLine.classList.toggle("hidden", !truncated);
-          statusLine.textContent = truncated ? TRUNCATED_TEXT : "";
+          statusLine.textContent = truncated ? truncatedStatusText(payload.stop_reason) : "";
         }
       }
     }

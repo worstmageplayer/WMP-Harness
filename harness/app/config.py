@@ -126,7 +126,7 @@ WORKBENCH_DIR = Path(get_env("WORKBENCH_DIR", str(DATA_DIR / "workbench")))
 SANDBOX_POLICY_PATH = Path(get_env("SANDBOX_POLICY_PATH", str(DATA_DIR / "sandbox_policy.json")))
 DB_PATH = DATA_DIR / "harness.db"
 
-MAX_TOOL_STEPS = _safe_int(get_env("MAX_TOOL_STEPS", "6"), 6)
+MAX_TOOL_STEPS = _safe_int(get_env("MAX_TOOL_STEPS", "16"), 16)
 
 TOOL_GROUPS: list[dict[str, str]] = [
     {

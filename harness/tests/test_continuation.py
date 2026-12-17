@@ -237,6 +237,63 @@ class ContinuationFlowTests(unittest.TestCase):
         self.assertEqual(fake.calls[0]["max_tokens"], 0)
         self.assertTrue(all(p["max_tokens"] == 0 for p in PRESETS.values()))
 
+    def test_max_tool_steps_pauses_cleanly_without_dropping_tools_and_resumes(self):
+        tc1 = {"id": "call_1", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(1)\"}"}}
+        tc2 = {"id": "call_2", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(2)\"}"}}
+        tc3 = {"id": "call_3", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(3)\"}"}}
+        fake = FakeLlama(
+            [
+                {"thinking_deltas": ["step 1"], "tool_calls": [tc1], "finish_reason": "tool_calls"},
+                {"thinking_deltas": ["step 2"], "tool_calls": [tc2], "finish_reason": "tool_calls"},
+            ]
+        )
+        events = self._post(
+            f"/api/conversations/{self.conv['id']}/chat",
+            {"message": "Run three steps", "enabled_tools": ["run_python"], "max_tool_steps": 2},
+            fake,
+        )
+        done = dict(events)["done"]
+        self.assertEqual(len(fake.calls), 2)
+        self.assertTrue(all(c["tools"] for c in fake.calls))
+        self.assertTrue(done["truncated"])
+        self.assertEqual(done["stop_reason"], "max_tool_steps")
+
+        msgs = self._messages()
+        self.assertEqual(len(msgs), 2)
+        self.assertTrue(msgs[-1]["truncated"])
+        self.assertEqual(msgs[-1]["stop_reason"], "max_tool_steps")
+        self.assertEqual(len(msgs[-1]["tool_events"]), 2)
+
+        fake2 = FakeLlama(
+            [
+                {"thinking_deltas": ["step 3"], "tool_calls": [tc3], "finish_reason": "tool_calls"},
+                {"thinking_deltas": ["done"], "content_deltas": ["All three finished."]},
+            ]
+        )
+        events2 = self._post(
+            f"/api/conversations/{self.conv['id']}/messages/{done['message_id']}/continue",
+            {"enabled_tools": ["run_python"], "max_tool_steps": 2},
+            fake2,
+        )
+        done2 = dict(events2)["done"]
+        self.assertFalse(done2["truncated"])
+        self.assertIsNone(done2["stop_reason"])
+        self.assertFalse(fake2.calls[0]["continue_final_message"])
+        self.assertTrue(all(c["tools"] for c in fake2.calls))
+
+        sent = fake2.calls[0]["messages"]
+        self.assertEqual(sent[-4]["tool_calls"], [tc1])
+        self.assertEqual(sent[-3], {"role": "tool", "tool_call_id": "call_1", "content": "TOOL RESULT"})
+        self.assertEqual(sent[-2]["tool_calls"], [tc2])
+        self.assertEqual(sent[-1], {"role": "tool", "tool_call_id": "call_2", "content": "TOOL RESULT"})
+
+        final = self._messages()[-1]
+        self.assertEqual(final["id"], done["message_id"])
+        self.assertEqual(final["content"], "All three finished.")
+        self.assertEqual(len(final["tool_events"]), 3)
+        self.assertFalse(final["truncated"])
+        self.assertIsNone(final["stop_reason"])
+
 
 class MigrationTests(unittest.TestCase):
     def test_init_db_adds_continuation_column_to_old_database(self):

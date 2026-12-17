@@ -569,6 +569,7 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
         msg_rows = await msg_cursor.fetchall()
         messages = []
         for m in msg_rows:
+            cont = json.loads(m["continuation_json"]) if m["continuation_json"] else None
             messages.append(
                 {
                     "id": m["id"],
@@ -579,7 +580,8 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
                     "tool_events": json.loads(m["tool_events_json"] or "[]"),
                     "metrics": json.loads(m["metrics_json"] or "{}"),
                     "attachments": json.loads(m["attachments_json"] or "[]"),
-                    "truncated": bool(m["continuation_json"]),
+                    "truncated": bool(cont),
+                    "stop_reason": (cont.get("reason") or "length") if cont else None,
                     "created_at": m["created_at"],
                 }
             )
@@ -709,6 +711,7 @@ async def add_message(
         "metrics": metrics,
         "attachments": attachments,
         "truncated": bool(continuation),
+        "stop_reason": (continuation.get("reason") or "length") if continuation else None,
         "created_at": now,
     }
 

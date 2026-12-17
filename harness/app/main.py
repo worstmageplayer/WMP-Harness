@@ -1182,7 +1182,8 @@ async def _run_agent_turn(
     next_continuation: dict[str, Any] | None = None
 
     try:
-        for step in range(start_step, step_limit + 1):
+        end_step = max(start_step + 1, step_limit)
+        for step in range(start_step, end_step):
             yield _sse(
                 "status",
                 {
@@ -1204,7 +1205,7 @@ async def _run_agent_turn(
 
             async for ev in stream_chat_completion(
                 request_messages,
-                tools=tool_schemas if (tool_schemas and step < step_limit) else None,
+                tools=tool_schemas or None,
                 continue_final_message=bool(prefill),
                 **gen,
             ):
@@ -1227,6 +1228,7 @@ async def _run_agent_turn(
 
             if finish_reason == "length":
                 next_continuation = {
+                    "reason": "length",
                     "turn_messages": turn_messages,
                     "thinking_parts": thinking_parts,
                     "content_parts": content_parts,
@@ -1307,10 +1309,26 @@ async def _run_agent_turn(
             if raw_content.strip():
                 yield _sse("content_delta", {"text": "\n\n"})
 
+            if step + 1 >= end_step:
+                next_continuation = {
+                    "reason": "max_tool_steps",
+                    "turn_messages": turn_messages,
+                    "thinking_parts": thinking_parts,
+                    "content_parts": content_parts,
+                    "tool_events": recorded_tool_events,
+                    "partial": None,
+                    "step": 0,
+                    "untrusted_input": bool(tool_context.get("untrusted_input")),
+                }
+                break
+
         combined_thinking = "\n\n---\n\n".join(thinking_parts).strip()
         combined_content = "\n\n".join(content_parts).strip()
         truncated = next_continuation is not None
+        stop_reason = (next_continuation.get("reason") or "length") if next_continuation else None
         last_metrics = {**last_metrics, "truncated": truncated}
+        if stop_reason:
+            last_metrics["stop_reason"] = stop_reason
 
         if existing_message_id:
             await db.update_message(
@@ -1338,7 +1356,12 @@ async def _run_agent_turn(
         yield _sse("metrics", last_metrics)
         yield _sse(
             "done",
-            {"message_id": message_id, "metrics": last_metrics, "truncated": truncated},
+            {
+                "message_id": message_id,
+                "metrics": last_metrics,
+                "truncated": truncated,
+                "stop_reason": stop_reason,
+            },
         )
     except Exception as exc:
         yield _sse("error", {"message": str(exc)})
