@@ -3400,12 +3400,14 @@ function createToolCard(ev) {
   details.innerHTML = `
     <summary><span class="tool-name">${escapeHtml(ev.name)}</span><span class="tool-state">${statusText}</span></summary>
     <div class="tool-card-body">
+      <div class="tool-note ${ev.note ? "" : "hidden"}"></div>
       <div><strong>Arguments</strong></div>
       <pre class="tool-pre tool-args"></pre>
       <div class="tool-res-label ${ev.result !== undefined ? "" : "hidden"}"><strong>Result</strong></div>
       <pre class="tool-pre tool-res ${ev.result !== undefined ? "" : "hidden"}"></pre>
     </div>
   `;
+  if (ev.note) details.querySelector(".tool-note").textContent = ev.note;
   details.querySelector(".tool-args").textContent = JSON.stringify(ev.arguments || {}, null, 2);
   if (ev.result !== undefined) {
     details.querySelector(".tool-res").textContent = ev.result;
@@ -3649,6 +3651,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
 
   let accThinking = seed.thinking;
   let accContent = seed.content;
+  let stepStart = accContent.length;
   let truncated = false;
   let stopReason = null;
   let finished = false;
@@ -3703,6 +3706,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
         if (evName === "status") {
           if (payload.step && payload.step !== live.step) {
             live.step = payload.step;
+            stepStart = accContent.length;
             live.limit = payload.limit || 0;
             if (live.phase === "Thinking") thinkSummary.textContent = "Thinking";
             live.phase = "Reading prompt";
@@ -3726,6 +3730,10 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
           scheduleMarkdownRender();
         } else if (evName === "tool_call") {
           setPhase(`Running ${payload.name || "tool"}`);
+          if (accContent.length > stepStart) {
+            accContent = accContent.slice(0, stepStart);
+            scheduleMarkdownRender();
+          }
           addToolCard(toolWrap, createToolCard(payload));
           scrollToBottom();
         } else if (evName === "tool_result") {

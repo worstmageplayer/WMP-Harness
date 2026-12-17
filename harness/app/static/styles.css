@@ -270,6 +270,7 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .tool-state { color: var(--text-3); }
 .tool-card-body { display: flex; flex-direction: column; gap: var(--s1); padding: var(--s3); background: var(--tint); border-radius: var(--r); font-size: 13px; }
 .tool-card-body .tool-pre { background: transparent; padding: 0; }
+.tool-note { white-space: pre-wrap; color: var(--text-2); }
 .handoff-card { background: var(--raised); box-shadow: var(--shadow); border-radius: var(--r); padding: var(--s3); margin-top: var(--s3); }
 
 .md-body > :first-child { margin-top: 0; }

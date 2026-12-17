@@ -1154,8 +1154,8 @@ def _tool_context(
 
 
 LAST_STEP_NOTE = (
-    "\n\n[Harness] 1 tool step left. After your next tool call the run pauses until the user "
-    "presses Continue. If the task isn't finished, say briefly what is done and what is next."
+    "\n\n[Harness] 1 tool step left. If you call another tool, the run pauses after it "
+    "until the user presses Continue."
 )
 
 
@@ -1262,11 +1262,13 @@ async def _run_agent_turn(
 
             if raw_thinking.strip():
                 thinking_parts.append(raw_thinking.strip())
-            if raw_content.strip():
-                content_parts.append(raw_content.strip())
 
             if not step_tool_calls:
+                if raw_content.strip():
+                    content_parts.append(raw_content.strip())
                 break
+
+            step_note = raw_content.strip()
 
             turn_messages.append(
                 {
@@ -1291,12 +1293,14 @@ async def _run_agent_turn(
                     "status",
                     {"text": f"Running tool: {tool_name}...", "step": step + 1},
                 )
+                note = step_note if tc is step_tool_calls[0] else ""
                 yield _sse(
                     "tool_call",
                     {
                         "id": tc["id"],
                         "name": tool_name,
                         "arguments": parsed_args,
+                        "note": note,
                     },
                 )
 
@@ -1312,6 +1316,8 @@ async def _run_agent_turn(
                     "arguments": parsed_args,
                     "result": result_text,
                 }
+                if note:
+                    event_record["note"] = note
                 recorded_tool_events.append(event_record)
                 yield _sse("tool_result", event_record)
 
@@ -1325,9 +1331,6 @@ async def _run_agent_turn(
 
             if step + 2 == end_step:
                 turn_messages[-1]["content"] += LAST_STEP_NOTE
-
-            if raw_content.strip():
-                yield _sse("content_delta", {"text": "\n\n"})
 
             if step + 1 >= end_step:
                 next_continuation = {

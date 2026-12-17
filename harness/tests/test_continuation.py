@@ -317,6 +317,25 @@ class ContinuationFlowTests(unittest.TestCase):
         self.assertEqual(fake.calls[1]["messages"][-1]["content"], "TOOL RESULT" + LAST_STEP_NOTE)
         self.assertEqual(self._messages()[-1]["tool_events"][0]["result"], "TOOL RESULT")
 
+    def test_text_before_a_tool_call_is_kept_as_a_tool_note_not_the_answer(self):
+        tc1 = {"id": "call_1", "type": "function", "function": {"name": "run_python", "arguments": "{}"}}
+        fake = FakeLlama(
+            [
+                {"content_deltas": ["Let me run it."], "tool_calls": [tc1], "finish_reason": "tool_calls"},
+                {"content_deltas": ["It printed 1."]},
+            ]
+        )
+        events = self._post(
+            f"/api/conversations/{self.conv['id']}/chat",
+            {"message": "Run it", "enabled_tools": ["run_python"]},
+            fake,
+        )
+        self.assertEqual(dict(events)["tool_call"]["note"], "Let me run it.")
+        msg = self._messages()[-1]
+        self.assertEqual(msg["content"], "It printed 1.")
+        self.assertEqual(msg["tool_events"][0]["note"], "Let me run it.")
+        self.assertEqual(fake.calls[1]["messages"][-2]["content"], "Let me run it.")
+
 
 class MigrationTests(unittest.TestCase):
     def test_init_db_adds_continuation_column_to_old_database(self):
