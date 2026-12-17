@@ -122,7 +122,6 @@ async def compute_context_usage(
 
     draft_att_list = draft_attachments or []
 
-    # Build a single flat list of texts to tokenize concurrently
     texts: list[str] = [
         sys_text,
         tools_text,
@@ -572,7 +571,6 @@ async def analyze_conversation_threads(
             }
         )
 
-    # Compute exact source_tokens, shared_turn_indices, and timeline metadata
     ref_counts: dict[int, int] = {idx: 0 for idx in all_turn_indices}
     for th in normalized_threads:
         for idx in th["turn_indices"]:
@@ -584,7 +582,6 @@ async def analyze_conversation_threads(
         th["total_turns"] = total_turns
         th["all_turn_indices"] = list(all_turn_indices)
 
-    # Normalize clarifying questions (max 2)
     normalized_questions: list[dict[str, str]] = []
     raw_questions = parsed.get("questions") if isinstance(parsed, dict) else None
     if isinstance(raw_questions, list):
@@ -695,7 +692,6 @@ async def generate_compaction_preview(
     transcript_budget = max(200, max_prompt_tokens - prompt_overhead)
     transcript = _format_bounded_transcript(kept_turns, transcript_budget, conv=conv)
 
-    # Map question IDs to question text where provided
     q_lookup: dict[str, str] = {}
     for q in questions or []:
         if isinstance(q, dict) and q.get("id") and q.get("question"):

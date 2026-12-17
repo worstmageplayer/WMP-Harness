@@ -57,7 +57,6 @@ from .tools import (
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-# Idle Auto-Stop tracking
 _last_activity_ts: float = time.monotonic()
 _active_chats: int = 0
 _idle_monitor_task: asyncio.Task[None] | None = None
@@ -110,9 +109,6 @@ app = FastAPI(title="WMP Harness", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
-# ---------------------------------------------------------------------------
-# Request Schemas
-# ---------------------------------------------------------------------------
 class CreateConversationReq(BaseModel):
     title: str = "New Chat"
     preset: str = "thinking"
@@ -265,9 +261,6 @@ class CompactApplyReq(BaseModel):
     enabled_tools: list[str] = Field(default_factory=list)
 
 
-# ---------------------------------------------------------------------------
-# UI & Status Routes
-# ---------------------------------------------------------------------------
 async def _conv_or_404(conv_id: str) -> dict[str, Any]:
     conv = await db.get_conversation(conv_id)
     if not conv:
@@ -353,9 +346,6 @@ async def api_status():
     }
 
 
-# ---------------------------------------------------------------------------
-# Docker Lifecycle, Live Logs, Settings & Harness Shutdown Routes
-# ---------------------------------------------------------------------------
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -484,9 +474,6 @@ async def api_harness_shutdown():
     return {"status": "shutting_down"}
 
 
-# ---------------------------------------------------------------------------
-# System Telemetry & Process Monitor Routes (Task Manager)
-# ---------------------------------------------------------------------------
 @app.get("/api/system/telemetry")
 async def api_system_telemetry():
     return await get_telemetry()
@@ -515,9 +502,6 @@ async def api_system_kill(req: KillProcessReq):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-# ---------------------------------------------------------------------------
-# Conversation Routes
-# ---------------------------------------------------------------------------
 @app.get("/api/conversations")
 async def api_list_conversations():
     return {"conversations": await db.list_conversations()}
@@ -699,9 +683,6 @@ async def api_export_conversation(conv_id: str):
     )
 
 
-# ---------------------------------------------------------------------------
-# Context Window Meter & Two-Pass Semantic Thread Compactor Routes
-# ---------------------------------------------------------------------------
 async def _usage(
     conv: dict[str, Any],
     req: Any,
@@ -854,9 +835,6 @@ async def api_compact_undo(conv_id: str, req: ContextUsageReq | None = None):
     }
 
 
-# ---------------------------------------------------------------------------
-# Proposal Sandbox, Whitelist & Human-Only Handoff Routes
-# ---------------------------------------------------------------------------
 @app.get("/api/sandbox/status")
 async def api_sandbox_status():
     return await asyncio.to_thread(sandbox.get_sandbox_status)
@@ -947,9 +925,6 @@ async def api_sandbox_handoff_merge(repo_name: str, req: MergeHandoffReq):
     return res
 
 
-# ---------------------------------------------------------------------------
-# Workspace File Routes
-# ---------------------------------------------------------------------------
 @app.get("/api/workspace/files")
 async def api_workspace_files():
     return {"files": list_workspace_files()}
@@ -1009,9 +984,6 @@ async def api_workspace_delete(file_path: str):
     return {"deleted": True}
 
 
-# ---------------------------------------------------------------------------
-# Streaming Agent Harness Chat Endpoint (SSE)
-# ---------------------------------------------------------------------------
 def _with_attachments(text: str, attachments: list[dict[str, Any]] | None) -> str:
     if not attachments:
         return text

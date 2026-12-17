@@ -88,7 +88,6 @@ def _env_int(key: str) -> int:
 
 
 def get_runtime_config() -> dict[str, Any]:
-    """Dynamically compute current runtime config from OS env + .env."""
     llama_port = _safe_int(get_env("LLAMA_PORT", "8080"), 8080)
     web_port = _safe_int(get_env("WEB_PORT", "3000"), 3000)
     llama_base_url = get_env("LLAMA_BASE_URL", f"http://127.0.0.1:{llama_port}").rstrip("/")

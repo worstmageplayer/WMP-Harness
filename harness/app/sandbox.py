@@ -180,7 +180,6 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 
 def load_policy() -> dict[str, Any]:
-    """Load sandbox whitelist & workbench policy from disk."""
     policy_file = _policy_path()
     policy = {**DEFAULT_POLICY, "allowed_dirs": []}
     if not policy_file.is_file():
@@ -216,7 +215,6 @@ def load_policy() -> dict[str, Any]:
 
 
 def save_policy(policy: dict[str, Any]) -> dict[str, Any]:
-    """Persist sandbox policy atomically."""
     normalized = {
         "allowed_dirs": list(dict.fromkeys(str(p) for p in (policy.get("allowed_dirs") or []))),
         "max_workbench_mb": max(64, int(policy.get("max_workbench_mb", DEFAULT_POLICY["max_workbench_mb"]))),
@@ -349,7 +347,6 @@ def classify_directory(path_str: str) -> dict[str, Any]:
 
 
 def add_allowed_dir(path_str: str, confirm_risky: bool = False) -> dict[str, Any]:
-    """Validate and add a directory to the sandbox whitelist."""
     info = classify_directory(path_str)
     if info["risk"] == "blocked":
         return {"ok": False, "status_code": 403, **info}
@@ -538,9 +535,6 @@ def validate_repo_name(repo_name: str) -> Path:
     return target
 
 
-# ---------------------------------------------------------------------------
-# Kernel bwrap Sandbox & Command Filter
-# ---------------------------------------------------------------------------
 def _rootfs_mount_args() -> list[str]:
     args: list[str] = []
     if Path("/usr").is_dir():
@@ -1159,9 +1153,6 @@ async def sandbox_shell(repo_name: str, command: str, timeout: int = 60) -> dict
     }
 
 
-# ---------------------------------------------------------------------------
-# Git Helpers & NVMe Workbench Manager
-# ---------------------------------------------------------------------------
 def _git_env(home: Path) -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -1402,7 +1393,6 @@ def list_repos() -> list[dict[str, Any]]:
 
 
 def list_workbenches() -> list[dict[str, Any]]:
-    """Return status metadata for all active workbench clones."""
     wb_root = _workbench_dir()
     if not wb_root.is_dir():
         return []
@@ -1628,7 +1618,6 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
             "warnings": warnings,
         }
 
-    # New workbench clone
     current_mb = _workbench_total_mb()
     max_mb = float(policy.get("max_workbench_mb", 2048))
     if current_mb >= max_mb:
@@ -1830,9 +1819,6 @@ def prune_workbenches(all_clones: bool = False, repo_name: str | None = None) ->
     return removed
 
 
-# ---------------------------------------------------------------------------
-# Programmatic Git Handoff, Read-Only Diff & Human-Only Merge
-# ---------------------------------------------------------------------------
 def build_handoff_commands(
     source_repo: str | Path,
     workbench_path: str | Path,
@@ -2090,7 +2076,6 @@ def merge_handoff(
 
 
 def get_sandbox_status() -> dict[str, Any]:
-    """Return full sandbox status payload for /api/sandbox/status."""
     policy = load_policy()
     classified_dirs = [classify_directory(d) for d in policy["allowed_dirs"]]
     return {
@@ -2107,7 +2092,6 @@ def get_sandbox_status() -> dict[str, Any]:
 
 
 def get_sandbox_summary() -> dict[str, Any]:
-    """Return compact sandbox summary payload for GET /api/status."""
     policy = load_policy()
     classified_dirs = [classify_directory(d) for d in policy["allowed_dirs"]]
     workbenches = list_workbenches()

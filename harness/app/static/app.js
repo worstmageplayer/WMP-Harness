@@ -20,7 +20,6 @@ const state = {
   dockerAvailable: true,
   dockerActionBusy: false,
   shuttingDown: false,
-  // Model & quantization switcher state
   modelsCatalog: null,
   downloadProgress: null,
   activeRepo: "",
@@ -32,9 +31,7 @@ const state = {
   sidebarQuantDirty: false,
   switchingModel: null,
   settingsAliasManuallyEdited: false,
-  // Live logs stream
   logsEventSource: null,
-  // Task Manager state
   tmGrouped: true,
   tmIncludeSystem: false,
   tmAutoRefresh: true,
@@ -44,7 +41,6 @@ const state = {
   tmSortDir: "desc",
   tmProcesses: [],
   tmConfirm: null,
-  // Sandbox & Handoff state
   sandboxSummary: null,
   sandboxStatus: null,
   sandboxAvailable: true,
@@ -56,11 +52,9 @@ const state = {
     conflictOutput: null,
     busy: false,
   },
-  // Settings Max-Context Estimator state
   maxContextEstimate: null,
   maxContextDebounceTimer: null,
   maxContextReqSeq: 0,
-  // Context Window Meter & Two-Pass Thread Compactor state
   activeCompaction: null,
   contextUsage: null,
   contextDebounceTimer: null,
@@ -97,9 +91,6 @@ function deriveModelAliasFromRepo(repo) {
   return tail.replace(/[-_]gguf$/i, "").replace(/^[-_]+|[-_]+$/g, "") || tail;
 }
 
-// ---------------------------------------------------------------------------
-// Inline Lucide-Style SVG Icons (16px uniform stroke icons)
-// ---------------------------------------------------------------------------
 const SVG_PATHS = {
   "play": '<polygon points="6 3 20 12 6 21 6 3"/>',
   "square": '<rect width="12" height="12" x="6" y="6" rx="2"/>',
@@ -134,9 +125,6 @@ function iconSvg(name, extraClass = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 const $ = (sel) => document.querySelector(sel);
 
 function escapeHtml(str) {
@@ -262,9 +250,6 @@ function renderMarkdown(md) {
   return p;
 }
 
-// ---------------------------------------------------------------------------
-// View Navigation, Collapsible Rails & Tabbed Right Inspector
-// ---------------------------------------------------------------------------
 function toggleSidebar() {
   setSidebarCollapsed(!state.sidebarCollapsed);
 }
@@ -326,9 +311,6 @@ function setView(viewName) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Security Trust Pill & Exfiltration Warning Banner
-// ---------------------------------------------------------------------------
 function getSecuritySnapshot() {
   const sb = state.sandboxStatus;
   const sum = state.sandboxSummary;
@@ -382,9 +364,6 @@ function updateSecurityIndicators() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Status, Model Quant Switcher & Compact Engine Dock
-// ---------------------------------------------------------------------------
 function formatQuantSizeGb(sizeGb) {
   const num = Number(sizeGb || 0);
   if (num >= 0.1) return `${num.toFixed(1)} GB`;
@@ -892,9 +871,6 @@ async function runDockerAction(endpoint, label) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Sandbox & Security View + Right Drawer Workbench Tab
-// ---------------------------------------------------------------------------
 async function fetchSandboxStatus({ silent = false } = {}) {
   try {
     const res = await fetch("/api/sandbox/status");
@@ -978,13 +954,11 @@ function renderSandboxView() {
     bwrapDetail.textContent = bwrap.error || "bubblewrap unavailable; sandboxed execution blocked.";
   }
 
-  // Secret mask patterns
   const patterns = Array.isArray(st.secret_mask_patterns) ? st.secret_mask_patterns : [];
   patternsEl.innerHTML = patterns.length
     ? patterns.map((p) => `<span class="pattern-pill">${escapeHtml(p)}</span>`).join("")
     : `<span class="empty-muted">Default secret patterns active</span>`;
 
-  // Whitelisted directories
   const dirs = (Array.isArray(st.allowed_dirs) ? st.allowed_dirs : []).map(normalizeAllowedDir);
   if (!dirs.length) {
     whitelistEl.innerHTML = `<div class="empty-muted">No directories whitelisted yet. Add a project folder above to grant read-only access.</div>`;
@@ -1014,7 +988,6 @@ function renderSandboxView() {
     });
   }
 
-  // Discovered Git Repositories
   const repos = Array.isArray(st.repos) ? st.repos : [];
   if (!repos.length) {
     reposEl.innerHTML = `<div class="empty-muted">No Git repositories discovered inside whitelisted folders yet.</div>`;
@@ -1043,7 +1016,6 @@ function renderSandboxView() {
     });
   }
 
-  // NVMe Workbench Manager
   const usedMb = Number(st.workbench_size_mb || 0);
   const maxMb = Math.max(1, Number(st.max_workbench_mb || 2048));
   const pct = Math.min(100, Math.max(0, (usedMb / maxMb) * 100));
@@ -1328,9 +1300,6 @@ async function startSandboxChat(repo) {
   showToast(`Started Repo chat for ${repo.name || repoPath}`, "ok", 3000);
 }
 
-// ---------------------------------------------------------------------------
-// Structured Git Handoff Card & Diff/Merge Modal
-// ---------------------------------------------------------------------------
 function parseSettingsPayload(ev) {
   if (!ev || !["change_settings", "save_preset"].includes(ev.name) || !ev.result) return null;
   try {
@@ -1795,9 +1764,6 @@ function sendConflictToAssistant() {
   showToast("Conflict details loaded into chat prompt.", "info", 3500);
 }
 
-// ---------------------------------------------------------------------------
-// Live Server Logs Modal (SSE)
-// ---------------------------------------------------------------------------
 function renderDownloadProgress(download) {
   const wrap = $("#download-progress-wrap");
   const bar = $("#download-progress-bar");
@@ -1904,9 +1870,6 @@ function startLogsStream() {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Model & Tuning Settings Modal
-// ---------------------------------------------------------------------------
 function formatContextShort(ctx) {
   const n = Number(ctx);
   if (!Number.isFinite(n) || n <= 0) return "—";
@@ -2220,9 +2183,6 @@ async function saveSettings(applyRestart) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Quit Harness Modal
-// ---------------------------------------------------------------------------
 function openQuitModal() {
   if (state.shuttingDown) return;
   $("#quit-modal-warn").classList.toggle("hidden", !state.streaming);
@@ -2253,9 +2213,6 @@ async function confirmQuitHarness() {
   $("#shutdown-overlay").classList.remove("hidden");
 }
 
-// ---------------------------------------------------------------------------
-// Task Manager (Telemetry & Safe Process Monitor)
-// ---------------------------------------------------------------------------
 function startTaskManagerPolling() {
   stopTaskManagerPolling();
   if (!state.tmAutoRefresh || state.view !== "task-manager") return;
@@ -2543,9 +2500,6 @@ async function handleProcessActionClick(ev) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Conversation & Workspace API Calls (Preserved)
-// ---------------------------------------------------------------------------
 async function loadConversations() {
   const res = await fetch("/api/conversations");
   const data = await res.json();
@@ -2678,9 +2632,6 @@ async function loadWorkspaceFiles() {
   } catch {}
 }
 
-// ---------------------------------------------------------------------------
-// Chat UI Rendering (Grouped Conversations, Presets, Messages)
-// ---------------------------------------------------------------------------
 function renderConversationList() {
   const list = $("#conv-list");
   list.innerHTML = "";
@@ -3494,9 +3445,6 @@ function initScrollFollow() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Chat Streaming
-// ---------------------------------------------------------------------------
 async function sendMessage() {
   if (state.streaming || state.attachingFiles) return;
   state.stickToBottom = true;
@@ -3858,9 +3806,6 @@ function renderAttachmentsBar() {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Two-Pass Semantic Thread Compactor Modal
-// ---------------------------------------------------------------------------
 function renderCompactModalHeaderAndBreakdown() {
   const usage = state.contextUsage;
   if (!usage) return;
@@ -4161,7 +4106,6 @@ function renderCompactStep1() {
     listEl.appendChild(card);
   });
 
-  // Clarifying questions (if 1-2 present)
   const qBlock = $("#compact-questions-block");
   const qList = $("#compact-questions-list");
   const questions = state.compactModal.questions || [];
@@ -4422,11 +4366,7 @@ async function applyCompactionFromModal() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Event Wiring
-// ---------------------------------------------------------------------------
 window.addEventListener("DOMContentLoaded", async () => {
-  // Primary View Switcher & Rail Toggles
   $("#nav-chat").onclick = () => setView("chat");
   $("#nav-sandbox").onclick = () => setView("sandbox");
   $("#nav-tm").onclick = () => setView("task-manager");
@@ -4453,20 +4393,17 @@ window.addEventListener("DOMContentLoaded", async () => {
     showToast("Disabled web_search and fetch_url for offline security.", "ok", 3500);
   };
 
-  // Conversation Search
   $("#conv-search").oninput = (ev) => {
     state.convSearch = ev.target.value;
     renderConversationList();
   };
 
-  // Right Inspector Tabs
   $("#tab-btn-model").onclick = () => setDrawerTab("model");
   $("#tab-btn-controls").onclick = () => setDrawerTab("controls");
   $("#tab-btn-workbench").onclick = () => setDrawerTab("workbench");
   $("#tab-btn-workspace").onclick = () => setDrawerTab("workspace");
   $("#btn-drawer-manage-whitelist").onclick = () => setView("sandbox");
 
-  // Sandbox View Controls
   $("#btn-sandbox-refresh").onclick = () => fetchSandboxStatus({ silent: false });
   $("#btn-sb-whitelist-add").onclick = handleWhitelistAdd;
   $("#sb-whitelist-input").addEventListener("keydown", (ev) => {
@@ -4497,7 +4434,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     pruneWorkbenches({ all: true, repoName: null });
   };
 
-  // Handoff Diff & Merge Modal
   $("#btn-handoff-close").onclick = closeHandoffModal;
   $("#btn-hm-cancel").onclick = closeHandoffModal;
   $("#handoff-modal").onclick = (ev) => {
@@ -4519,7 +4455,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-hm-apply-merge").onclick = applyHandoffMerge;
   $("#btn-hm-send-conflict").onclick = sendConflictToAssistant;
 
-  // Sidebar Power & Lifecycle Controls
   $("#btn-docker-toggle").onclick = () => {
     if (state.dockerRunning) {
       runDockerAction("/api/docker/stop", "Stopping llama-server");
@@ -4545,14 +4480,12 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-open-settings").onclick = openSettingsModal;
   $("#btn-quit-harness").onclick = openQuitModal;
 
-  // Logs Modal
   $("#btn-logs-close").onclick = closeLogsModal;
   $("#btn-logs-clear").onclick = () => ($("#logs-output").textContent = "");
   $("#logs-modal").onclick = (ev) => {
     if (ev.target.id === "logs-modal") closeLogsModal();
   };
 
-  // Settings Modal
   initNumberSteppers();
   $("#btn-settings-close").onclick = closeSettingsModal;
   $("#btn-settings-cancel").onclick = closeSettingsModal;
@@ -4603,14 +4536,12 @@ window.addEventListener("DOMContentLoaded", async () => {
     saveSettings(true);
   };
 
-  // Quit Modal
   $("#btn-quit-cancel").onclick = closeQuitModal;
   $("#quit-modal").onclick = (ev) => {
     if (ev.target.id === "quit-modal") closeQuitModal();
   };
   $("#btn-quit-confirm").onclick = confirmQuitHarness;
 
-  // Escape key closes open modals
   window.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape") return;
     if (!$("#compact-modal").classList.contains("hidden")) closeCompactModal();
@@ -4620,7 +4551,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!$("#quit-modal").classList.contains("hidden")) closeQuitModal();
   });
 
-  // Context Meter & Semantic Thread Compactor Modal
   $("#btn-context-meter").onclick = openCompactModal;
   $("#btn-open-compact").onclick = openCompactModal;
   $("#btn-compact-close").onclick = closeCompactModal;
@@ -4655,7 +4585,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     renderCompactStep1();
   };
 
-  // Task Manager Toolbar & Table
   $("#btn-tm-refresh").onclick = refreshTaskManager;
   $("#btn-tm-autorefresh").onclick = () => {
     state.tmAutoRefresh = !state.tmAutoRefresh;
@@ -4708,7 +4637,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   $("#tm-proc-tbody").onclick = handleProcessActionClick;
 
-  // Chat Controls
   $("#btn-new-chat").onclick = () => startDraftChat();
 
   $("#btn-toggle-drawer").onclick = () => setDrawerVisible(!state.drawerVisible);

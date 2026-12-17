@@ -87,7 +87,6 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .icon { width: 18px; height: 18px; flex: none; }
 
-/* controls */
 button, input, select, textarea { font: inherit; color: inherit; }
 .btn, .btn-primary, .btn-ghost, .btn-sm, .btn-tiny, .btn-danger, .btn-danger-ghost, .btn-emerald,
 .btn-end, .btn-kill, .seg-btn, .stepper-btn, .ctx-chip, .fidelity-btn, .copy-code-btn {
@@ -193,7 +192,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .disclosure[open] > summary { margin-bottom: var(--s2); }
 .pre, .tool-pre { margin: 0; padding: var(--s3); background: var(--sunken); border-radius: var(--r); overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
 
-/* shell */
 .app-shell { display: flex; height: 100vh; overflow: hidden; }
 .sidebar { width: var(--sidebar-w); flex: none; display: flex; flex-direction: column; background: var(--side); box-shadow: inset -1px 0 0 var(--line); }
 .sidebar.collapsed { display: none; }
@@ -231,7 +229,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .status-dot.loading { background: var(--warn); }
 .status-dot.offline { background: var(--bad); }
 
-/* chat */
 .messages { flex: 1; overflow-y: auto; padding: var(--s5) var(--s4) var(--s6); }
 .empty-state { max-width: var(--read-w); margin: 20vh auto 0; text-align: center; color: var(--text-3); }
 .msg { max-width: var(--read-w); margin: 0 auto var(--s5); }
@@ -302,7 +299,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 #sandbox-trust-pill { text-decoration: none; }
 #sandbox-trust-pill:hover { text-decoration: underline; }
 
-/* drawer */
 .drawer { width: var(--drawer-w); flex: none; display: flex; flex-direction: column; background: var(--side); box-shadow: inset 1px 0 0 var(--line); overflow: hidden; }
 .drawer.collapsed { display: none; }
 .tabs { display: flex; height: 56px; align-items: flex-end; gap: 0; padding: 0 var(--s2); box-shadow: inset 0 -1px 0 var(--line); flex: none; }
@@ -344,7 +340,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .wb-mini-name { font-weight: 600; }
 .wb-mini-meta { color: var(--text-3); }
 
-/* pages */
 .page { flex: 1; overflow-y: auto; padding: var(--s5); display: flex; flex-direction: column; gap: var(--s6); max-width: 1100px; width: 100%; margin: 0 auto; container-type: inline-size; }
 .section { display: flex; flex-direction: column; gap: var(--s3); }
 .list { display: flex; flex-direction: column; }
@@ -382,7 +377,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .shield-badge { color: var(--text-3); font-size: 12px; display: inline-flex; gap: var(--s1); align-items: center; }
 .shield-badge svg { width: 12px; height: 12px; }
 
-/* modals */
 .modal-backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / .4); display: grid; place-items: center; padding: var(--s4); z-index: 50; }
 .modal { width: min(560px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--base); border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / .3), 0 0 0 1px var(--line); }
 .modal.wide { width: min(960px, 100%); }
@@ -429,7 +423,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .sb-dir-item .btn-danger-ghost, .sb-wb-actions .btn-danger-ghost { height: 28px; padding: 0 var(--s1); box-shadow: none; background: transparent; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; font-weight: 400; }
 .table .status-pill { background: transparent; padding: 0; color: var(--text-2); }
 
-/* ---- custom form controls ---- */
 input[type="checkbox"], input[type="radio"] {
   appearance: none; -webkit-appearance: none; margin: 0; flex: none; cursor: pointer;
   width: 18px; height: 18px; background: var(--sunken); box-shadow: var(--inset); border: 0; border-radius: 4px;
@@ -536,7 +529,6 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 .btn, .btn-quiet, .btn-primary, .input, select, .seg > button { font-size: var(--fs-control); }
 .section > .list { margin: 0 calc(-1 * var(--s3)); }
 
-/* ---- responsive ---- */
 .scrim { display: none; }
 .bar > * { flex-shrink: 0; }
 .bar .model-status { flex: 0 1 auto; min-width: 0; }

@@ -58,7 +58,6 @@ PROTECTED_PREFIXES: tuple[str, ...] = (
     "dbus-broker",
 )
 
-# Friendly grouping map for multi-process desktop apps & helpers
 _FIREFOX_HELPERS: frozenset[str] = frozenset(
     {
         "firefox",
@@ -489,7 +488,6 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
-    # Prune dead PIDs from CPU cache
     stale = [pid for pid in _PROC_CACHE if pid not in active_pids]
     for pid in stale:
         _PROC_CACHE.pop(pid, None)
@@ -503,7 +501,6 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
             "processes": rows,
         }
 
-    # Roll up into app groups
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         # Separate user vs non-user processes with same name so ownership is never blurred

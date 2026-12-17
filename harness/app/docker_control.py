@@ -411,7 +411,6 @@ def validate_extra_args(args: Any) -> str:
 
 
 def derive_model_alias(model_repo: str) -> str:
-    """Derive a clean display alias from a Hugging Face repo ID."""
     tail = (model_repo or "").strip().split("/")[-1].strip()
     if not tail:
         return "Local-Model"
@@ -1084,9 +1083,6 @@ async def estimate_max_context(
     }
 
 
-# ---------------------------------------------------------------------------
-# Live Model Download Progress Tracking (HF cache blobs + HF repo tree API)
-# ---------------------------------------------------------------------------
 _HF_TREE_CACHE_TTL_S = 600.0
 _HF_TREE_FAIL_TTL_S = 60.0
 _hf_tree_cache: dict[str, tuple[float, list[dict[str, Any]] | None]] = {}
