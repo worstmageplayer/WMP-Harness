@@ -67,17 +67,19 @@ The Model tab controls `llama-server` and shows its state.
 - Start/stop and Restart buttons control the container. The status line explains what is happening, including download progress.
 - Logs opens a live log of the server, useful on first run while the model downloads and loads. Settings opens Settings.
 - The list shows the model name, quant, context size, idle stop and API address. RAM and VRAM bars show memory use.
-- Model and Quant dropdowns list GGUF models already downloaded in `./models`. Pick one and press Switch: it updates `.env` and restarts the server with that model.
+- Models lists every model and quant in `./models`: Active (the one the server runs), Ready, a progress bar while downloading, or Partial with the percent saved. Select a row to act on it.
+- Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads, and the download refuses to start if the disk is too full. Gated repos need `HF_TOKEN` in `.env`.
+- Pause stops a download and Resume carries on from where it stopped, also after a restart of the harness. Delete removes the selected quant's files after a confirm; it can't delete the active model.
+- Extra llama-server flags belong to the selected model, so each model keeps its own. Changes save when you leave the field. For the active model they apply on the next restart.
+- Switch loads the selected model: it writes the model, quant and that model's flags to `.env` and restarts the server. If the server then fails to start, for example because the model rejects a flag, the status line shows the error from its log. Clear the flag and Switch again.
 - A quant is a compression level for model weights. Lower (Q2, IQ2) uses less memory but is less accurate; higher (Q4, Q5, Q8) is more accurate and uses more memory.
 - Other apps (IDEs, CLIs) can use the model through the API address shown in the Model tab, like any OpenAI-compatible API.
 
 ## Settings
 Settings opens from the gear in the Model tab. Most fields edit `.env`.
 - Preset for new chats and Auto chat titles (name new chats from the first reply).
-- Downloaded models: quick pick from the local cache.
-- Hugging Face repo (owner/name-GGUF), Display name, and Quant. A new repo is downloaded on next start.
 - Context size: tokens the model can see. More context uses more VRAM and RAM. "Max that fits" estimates the largest size that fits from free VRAM, RAM and the quant size, and the chips offer common sizes.
-- Advanced: VRAM headroom (MiB left free for the desktop), CPU threads, Stop when idle (stops llama-server after the chosen number of minutes with no chat activity, to free VRAM), and Extra llama-server args (model-specific flags; clear these when switching to a model that doesn't support them). HF token shows whether a Hugging Face token is set for gated models.
+- Advanced: VRAM headroom (MiB left free for the desktop), CPU threads, and Stop when idle (stops llama-server after the chosen number of minutes with no chat activity, to free VRAM). HF token shows whether a Hugging Face token is set for gated models.
 - Save writes the settings. Save and restart also restarts the server so they take effect.
 
 ## Sandbox
@@ -132,7 +134,7 @@ How llama.cpp picks each token, and what the Parameters tab controls. The harnes
 - Order: llama.cpp applies penalties, then top-k, top-p and min-p, then temperature last.
 - Max output caps tokens per reply, thinking included. Empty means no limit (until the context is full).
 Server flags the harness always passes (in `docker-compose.yml`): `--fit on` with `--fit-target` (fits layers and context to VRAM, keeping the headroom free), `-fa on` (flash attention), `-ctk q8_0 -ctv q8_0` (8-bit KV cache, about half the memory of f16 with little quality loss), `-c` (context size), `-t` (CPU threads), `-np 1` (one chat slot, so all context goes to one chat), `--jinja` (the model's own chat template, needed for tools and thinking) and `--metrics`.
-Model-specific flags go in Extra llama-server args. The Qwen setup in `.env.example` uses `--load-mode mmap --lazy-mode on` (memory-map the weights and read large embedding tensors from disk on demand, saving RAM) and `--spec-type draft-mtp --spec-draft-n-max 2` (speculative decoding with the model's built-in multi-token prediction head, drafting 2 tokens ahead for faster generation).
+Model-specific flags go in Extra llama-server flags in the Model tab, saved per model. The Qwen setup in `.env.example` uses `--load-mode mmap --lazy-mode on` (memory-map the weights and read large embedding tensors from disk on demand, saving RAM) and `--spec-type draft-mtp --spec-draft-n-max 2` (speculative decoding with the model's built-in multi-token prediction head, drafting 2 tokens ahead for faster generation).
 
 ## Qwen
 Reference for the default model, Qwen4-35B-A3B (from the Qwen and Unsloth model cards).

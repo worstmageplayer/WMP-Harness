@@ -35,6 +35,7 @@ SAFE_SETTINGS_KEYS: tuple[str, ...] = (
     "MODEL_REPO",
     "IDLE_STOP_MINUTES",
     "LLAMA_EXTRA_ARGS",
+    "MODEL_FILE",
 )
 
 _INT_SETTING_BOUNDS: dict[str, tuple[int, int]] = {
@@ -81,6 +82,7 @@ def get_curated_quants_for_repo(model_repo: str) -> tuple[dict[str, Any], ...]:
 _QUANT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _EXTRA_ARGS_RE = re.compile(r"^[A-Za-z0-9._:=,/+\-\s]{0,512}$")
+_MODEL_FILE_RE = re.compile(r"^[A-Za-z0-9._/+\-]+$")
 _SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _ANY_SHARD_SUFFIX_RE = re.compile(r"-\d{4,5}-of-\d{4,5}$", re.IGNORECASE)
 
@@ -357,7 +359,7 @@ def read_env_settings() -> dict[str, Any]:
     raw_env = parse_env_file(ENV_FILE) if ENV_FILE.is_file() else parse_env_file(ENV_EXAMPLE_FILE)
     settings: dict[str, Any] = {}
     for key in SAFE_SETTINGS_KEYS:
-        if key == "LLAMA_EXTRA_ARGS":
+        if key in ("LLAMA_EXTRA_ARGS", "MODEL_FILE"):
             val = raw_env[key] if key in raw_env else DEFAULTS[key]
             settings[key] = val
             continue
@@ -410,6 +412,19 @@ def validate_extra_args(args: Any) -> str:
     return " ".join(args.split())
 
 
+def validate_model_file(path: Any) -> str:
+    if not isinstance(path, str):
+        raise ValueError("MODEL_FILE must be a string")
+    if not path:
+        return ""
+    if len(path) > 400 or not _MODEL_FILE_RE.fullmatch(path):
+        raise ValueError("MODEL_FILE contains disallowed characters")
+    parts = path.split("/")
+    if path.startswith("/") or any(p in ("", ".", "..") for p in parts) or not path.lower().endswith(".gguf"):
+        raise ValueError("MODEL_FILE must be a relative .gguf path inside ./models")
+    return path
+
+
 def derive_model_alias(model_repo: str) -> str:
     tail = (model_repo or "").strip().split("/")[-1].strip()
     if not tail:
@@ -455,6 +470,8 @@ def _validate_updates(updates: dict[str, Any]) -> dict[str, str]:
             cleaned[key] = validate_repo_name(str(raw_val))
         elif key == "LLAMA_EXTRA_ARGS":
             cleaned[key] = validate_extra_args(str(raw_val))
+        elif key == "MODEL_FILE":
+            cleaned[key] = validate_model_file(str(raw_val))
         else:
             val_str = str(raw_val).strip()
             if not val_str:
@@ -905,8 +922,10 @@ async def switch_model(
     quant: str,
     model_repo: str | None = None,
     model_alias: str | None = None,
+    extra_args: str | None = None,
+    model_file: str = "",
 ) -> dict[str, Any]:
-    """Validate and persist MODEL_REPO/MODEL_ALIAS/MODEL_QUANT to .env, then recreate llama-server."""
+    """Persist MODEL_REPO/ALIAS/QUANT/FILE and the model's own LLAMA_EXTRA_ARGS to .env, then recreate llama-server."""
     cleaned_quant = validate_quant_name(quant)
     current_settings = read_env_settings()
     current_repo = str(current_settings.get("MODEL_REPO") or DEFAULTS["MODEL_REPO"]).strip()
@@ -917,7 +936,7 @@ async def switch_model(
         target_repo = current_repo
 
     repo_changed = target_repo.lower() != current_repo.lower()
-    updates: dict[str, Any] = {"MODEL_QUANT": cleaned_quant}
+    updates: dict[str, Any] = {"MODEL_QUANT": cleaned_quant, "MODEL_FILE": validate_model_file(model_file)}
 
     if repo_changed:
         updates["MODEL_REPO"] = target_repo
@@ -928,13 +947,8 @@ async def switch_model(
     elif isinstance(model_alias, str) and model_alias.strip():
         updates["MODEL_ALIAS"] = model_alias.strip()
 
-    extra_args = str(current_settings.get("LLAMA_EXTRA_ARGS") or "").strip()
-    warning: str | None = None
-    if repo_changed and extra_args:
-        warning = (
-            "Model repo changed while LLAMA_EXTRA_ARGS is set. "
-            "Open Settings to verify or clear model-specific flags if llama-server fails to start."
-        )
+    if extra_args is not None:
+        updates["LLAMA_EXTRA_ARGS"] = validate_extra_args(extra_args)
 
     saved = write_env_settings(updates)
     restart = await restart_llama()
@@ -945,11 +959,22 @@ async def switch_model(
         "model_alias": saved.get("MODEL_ALIAS", derive_model_alias(target_repo)),
         "quant": cleaned_quant,
         "repo_changed": repo_changed,
-        "warning": warning,
         "settings": saved,
         "restart": restart,
         "models": models,
     }
+
+
+async def last_start_error(tail: int = 80) -> str:
+    rc, stdout, stderr = await _run_cmd("docker", "logs", "--tail", str(tail), CONTAINER_NAME, timeout=5.0)
+    if rc != 0:
+        return ""
+    lines = (stdout + "\n" + stderr).splitlines()
+    for line in reversed(lines):
+        low = line.lower()
+        if "error" in low or "invalid argument" in low or "unknown argument" in low:
+            return line.strip()[:300]
+    return ""
 
 
 MODEL_MAX_CTX = 262144
@@ -974,6 +999,52 @@ def _resolve_quant_footprint_gb(
     if model_repo.strip().lower() == "unsloth/qwen4-35b-a3b-gguf":
         return 29.0
     return 16.0
+
+
+def fit_context(est_gb: float, gpu: dict[str, Any], ram_total_bytes: float, fit_target_mib: int) -> dict[str, Any]:
+    gpu_base_mib = int(2400 + est_gb * 22)
+    kv_vram_mib_per_1k = 26.0
+    kv_ram_mib_per_1k = 28.0
+
+    gpu_available = bool(gpu.get("available")) and float(gpu.get("vram_total_mib") or 0.0) > 0.0
+    vram_total_mib_f = float(gpu["vram_total_mib"]) if gpu_available else None
+
+    vram_max_ctx: int | None = None
+    gpu_offload_credit_mib = 0.0
+    if vram_total_mib_f is not None:
+        vram_avail_for_ctx_mib = max(0.0, vram_total_mib_f - fit_target_mib - gpu_base_mib)
+        vram_max_ctx = int((vram_avail_for_ctx_mib / kv_vram_mib_per_1k) * 1024)
+        gpu_offload_credit_mib = min(max(0.0, vram_total_mib_f - fit_target_mib), gpu_base_mib + 1500)
+
+    ram_total_mib = ram_total_bytes / (1024**2)
+    active_ram_mib = est_gb * 1024.0 * 0.62
+    ram_avail_for_ctx_mib = max(
+        0.0,
+        ram_total_mib - 5120.0 - max(0.0, active_ram_mib - gpu_offload_credit_mib),
+    )
+    ram_max_ctx = int((ram_avail_for_ctx_mib / kv_ram_mib_per_1k) * 1024)
+
+    if vram_max_ctx is not None:
+        raw_max = min(vram_max_ctx, ram_max_ctx, MODEL_MAX_CTX)
+        if min(vram_max_ctx, ram_max_ctx) >= MODEL_MAX_CTX:
+            limiting_factor = "model_ceiling"
+        elif vram_max_ctx <= ram_max_ctx:
+            limiting_factor = "vram"
+        else:
+            limiting_factor = "ram"
+    else:
+        raw_max = min(ram_max_ctx, MODEL_MAX_CTX)
+        limiting_factor = "model_ceiling" if ram_max_ctx >= MODEL_MAX_CTX else "ram"
+
+    step = 4096 if raw_max >= 8192 else 1024
+    return {
+        "raw_max": (raw_max // step) * step,
+        "limiting_factor": limiting_factor,
+        "gpu_name": str(gpu.get("name") or "NVIDIA GPU") if gpu_available else None,
+        "vram_total_mib_f": vram_total_mib_f,
+        "vram_total_mib": int(round(vram_total_mib_f)) if vram_total_mib_f is not None else None,
+        "ram_total_gb": round(ram_total_bytes / (1024**3), 1),
+    }
 
 
 async def estimate_max_context(
@@ -1009,46 +1080,13 @@ async def estimate_max_context(
     )
 
     est_gb = _resolve_quant_footprint_gb(resolved_quant, quants_list, resolved_repo)
-    gpu_base_mib = int(2400 + est_gb * 22)
-    kv_vram_mib_per_1k = 26.0
-    kv_ram_mib_per_1k = 28.0
-
-    gpu_available = bool(gpu.get("available")) and float(gpu.get("vram_total_mib") or 0.0) > 0.0
-    gpu_name = str(gpu.get("name") or "NVIDIA GPU") if gpu_available else None
-    vram_total_mib_f = float(gpu["vram_total_mib"]) if gpu_available else None
-    vram_total_mib = int(round(vram_total_mib_f)) if vram_total_mib_f is not None else None
-
-    vram_max_ctx: int | None = None
-    gpu_offload_credit_mib = 0.0
-    if vram_total_mib_f is not None:
-        vram_avail_for_ctx_mib = max(0.0, vram_total_mib_f - fit_target_mib - gpu_base_mib)
-        vram_max_ctx = int((vram_avail_for_ctx_mib / kv_vram_mib_per_1k) * 1024)
-        gpu_offload_credit_mib = min(max(0.0, vram_total_mib_f - fit_target_mib), gpu_base_mib + 1500)
-
-    ram_total_mib = float(vm.total) / (1024**2)
-    ram_total_gb = round(float(vm.total) / (1024**3), 1)
-    active_ram_mib = est_gb * 1024.0 * 0.62
-    ram_avail_for_ctx_mib = max(
-        0.0,
-        ram_total_mib - 5120.0 - max(0.0, active_ram_mib - gpu_offload_credit_mib),
-    )
-    ram_max_ctx = int((ram_avail_for_ctx_mib / kv_ram_mib_per_1k) * 1024)
-
-    if vram_max_ctx is not None:
-        raw_max = min(vram_max_ctx, ram_max_ctx, MODEL_MAX_CTX)
-        if min(vram_max_ctx, ram_max_ctx) >= MODEL_MAX_CTX:
-            limiting_factor = "model_ceiling"
-        elif vram_max_ctx <= ram_max_ctx:
-            limiting_factor = "vram"
-        else:
-            limiting_factor = "ram"
-    else:
-        raw_max = min(ram_max_ctx, MODEL_MAX_CTX)
-        limiting_factor = "model_ceiling" if ram_max_ctx >= MODEL_MAX_CTX else "ram"
-
-    step = 4096 if raw_max >= 8192 else 1024
-    rounded = (raw_max // step) * step
-    max_fit_ctx = max(MIN_CTX, min(MODEL_MAX_CTX, rounded))
+    fit = fit_context(est_gb, gpu, float(vm.total), fit_target_mib)
+    gpu_name = fit["gpu_name"]
+    vram_total_mib_f = fit["vram_total_mib_f"]
+    vram_total_mib = fit["vram_total_mib"]
+    ram_total_gb = fit["ram_total_gb"]
+    limiting_factor = fit["limiting_factor"]
+    max_fit_ctx = max(MIN_CTX, min(MODEL_MAX_CTX, fit["raw_max"]))
 
     presets = sorted({p for p in _CTX_PRESETS if p <= max_fit_ctx} | {max_fit_ctx})
 

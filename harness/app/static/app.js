@@ -25,12 +25,16 @@ const state = {
   activeRepo: "",
   activeAlias: "",
   activeQuant: "",
-  repoSignature: "",
-  quantSignature: "",
-  sidebarRepoDirty: false,
-  sidebarQuantDirty: false,
+  library: [],
+  libSelected: null,
+  libSig: "",
+  libStatus: "",
+  libBusy: false,
+  libPollTimer: null,
+  libConfirm: null,
+  libConfirmTimer: null,
+  addModel: { result: null, selected: null, busy: false },
   switchingModel: null,
-  settingsAliasManuallyEdited: false,
   logsEventSource: null,
   tmGrouped: true,
   tmIncludeSystem: false,
@@ -84,12 +88,6 @@ function getActiveModelLabel() {
     (state.modelsCatalog && state.modelsCatalog.model_alias) ||
     "Assistant"
   );
-}
-
-function deriveModelAliasFromRepo(repo) {
-  const tail = String(repo || "").trim().split("/").pop() || "";
-  if (!tail) return "";
-  return tail.replace(/[-_]gguf$/i, "").replace(/^[-_]+|[-_]+$/g, "") || tail;
 }
 
 const SVG_PATHS = {
@@ -365,24 +363,48 @@ function updateSecurityIndicators() {
   }
 }
 
-function formatQuantSizeGb(sizeGb) {
-  const num = Number(sizeGb || 0);
-  if (num >= 0.1) return `${num.toFixed(1)} GB`;
-  if (num > 0) return `${num.toFixed(2)} GB`;
-  return "0.0 GB";
+function formatGb(bytes) {
+  return `${(Number(bytes || 0) / 1073741824).toFixed(1)} GB`;
 }
 
-function formatQuantOptionLabel(q, includeNote = false) {
-  let status;
-  if (q.downloaded && q.complete) {
-    status = `Cached (${formatQuantSizeGb(q.size_gb)})`;
-  } else if (q.downloaded) {
-    status = `Partial (${formatQuantSizeGb(q.size_gb)})`;
-  } else {
-    const est = q.est_gb ? `~${Math.round(Number(q.est_gb))} GB` : "on demand";
-    status = `Download (${est})`;
+function formatEta(seconds) {
+  const s = Number(seconds);
+  if (!Number.isFinite(s) || s < 0) return "";
+  if (s < 60) return `${Math.round(s)}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(Math.round(s % 60)).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+function libKey(row) {
+  return `${String(row.repo || "").toLowerCase()}|${row.quant}`;
+}
+
+function selectedLibRow() {
+  return state.library.find((r) => libKey(r) === state.libSelected) || null;
+}
+
+function libRowStateText(r) {
+  if (r.state === "downloading") return `${Math.floor(Number(r.percent || 0))}%`;
+  if (r.state === "partial") {
+    if (r.error) return "Failed";
+    return r.percent == null ? "Partial" : `Partial ${Math.floor(Number(r.percent))}%`;
   }
-  return includeNote && q.note ? `${q.label} · ${status} · ${q.note}` : `${q.label} · ${status}`;
+  if (r.active) return "Active";
+  if (r.state === "missing") return "Not downloaded";
+  return "Ready";
+}
+
+function libRowSubText(r) {
+  const parts = [r.quant];
+  if (r.state === "downloading" || (r.state === "partial" && r.percent != null)) {
+    parts.push(`${formatGb(r.done_bytes)} / ${formatGb(r.size_bytes)}`);
+    const eta = r.state === "downloading" ? formatEta(r.eta_seconds) : "";
+    if (eta) parts.push(eta);
+  } else if (Number(r.size_bytes) > 0) {
+    parts.push(formatGb(r.size_bytes));
+  }
+  return parts.join(" · ");
 }
 
 function postJson(url, body, options = {}) {
@@ -394,265 +416,196 @@ function postJson(url, body, options = {}) {
   });
 }
 
-function getRepoEntry(repoId, catalog = state.modelsCatalog) {
-  const repos = (catalog && catalog.repos) || [];
-  const needle = String(repoId || "").trim().toLowerCase();
-  return repos.find((r) => String(r.repo || "").toLowerCase() === needle) || null;
-}
+function renderModelLibrary(models) {
+  if (!models || !Array.isArray(models.library)) return;
+  state.modelsCatalog = models;
+  state.library = models.library;
+  if (models.model_repo) state.activeRepo = models.model_repo;
+  if (models.active_quant) state.activeQuant = models.active_quant;
+  if (models.model_alias) state.activeAlias = models.model_alias;
 
-function getQuantsForSelectedSidebarRepo() {
-  const repoSel = $("#sidebar-repo-select");
-  const selectedRepo = repoSel ? repoSel.value : state.activeRepo;
-  const entry = getRepoEntry(selectedRepo);
-  if (entry && Array.isArray(entry.quants)) {
-    return entry.quants;
-  }
-  return (state.modelsCatalog && state.modelsCatalog.quants) || [];
-}
-
-function updateQuantControlsState() {
-  const repoSel = $("#sidebar-repo-select");
-  const sel = $("#sidebar-quant-select");
-  const btn = $("#btn-quant-switch");
-  if (!sel || !btn) return;
-
-  const selectedRepo = (repoSel && repoSel.value) || state.activeRepo;
-  const quants = getQuantsForSelectedSidebarRepo();
-  const selectedId = sel.value || state.activeQuant;
-
-  if (repoSel) {
-    repoSel.disabled = state.dockerActionBusy;
-  }
-  sel.disabled = state.dockerActionBusy || quants.length === 0;
-  const switchStatus = $("#quant-switch-status");
-  if (switchStatus) switchStatus.textContent = state.switchingModel ? `Switching to ${state.switchingModel}…` : "";
-  const repoChanged = selectedRepo && selectedRepo.toLowerCase() !== String(state.activeRepo || "").toLowerCase();
-  const quantChanged = selectedId && selectedId !== state.activeQuant;
-  btn.disabled = state.dockerActionBusy || !selectedId || (!repoChanged && !quantChanged);
-}
-
-function populateSidebarQuantsForRepo(repoId, preferredQuant = "") {
-  const sel = $("#sidebar-quant-select");
-  if (!sel) return;
-  const entry = getRepoEntry(repoId);
-  const quants = (entry && Array.isArray(entry.quants) ? entry.quants : null) ||
-    (state.modelsCatalog && state.modelsCatalog.quants) ||
-    [];
-
-  sel.innerHTML = "";
-  quants.forEach((q) => {
-    const opt = document.createElement("option");
-    opt.value = q.id;
-    opt.textContent = formatQuantOptionLabel(q, false);
-    sel.appendChild(opt);
-  });
-
-  if (preferredQuant && quants.some((q) => q.id === preferredQuant)) {
-    sel.value = preferredQuant;
-  } else if (
-    String(repoId || "").toLowerCase() === String(state.activeRepo || "").toLowerCase() &&
-    state.activeQuant &&
-    quants.some((q) => q.id === state.activeQuant)
-  ) {
-    sel.value = state.activeQuant;
-  } else {
-    const best = quants.find((q) => q.downloaded && q.complete) || quants.find((q) => q.downloaded) || quants[0];
-    if (best) sel.value = best.id;
-  }
-}
-
-function renderQuantSwitcher(modelsData) {
-  if (!modelsData || !Array.isArray(modelsData.quants)) return;
-  const repoSel = $("#sidebar-repo-select");
-  const sel = $("#sidebar-quant-select");
-  if (!sel) return;
-
-  state.modelsCatalog = modelsData;
-  const prevActiveRepo = state.activeRepo;
-  const prevActiveQuant = state.activeQuant;
-  const nextActiveRepo = modelsData.model_repo || "";
-  const nextActiveQuant = modelsData.active_quant || "";
-  state.activeRepo = nextActiveRepo;
-  state.activeQuant = nextActiveQuant;
-  if (modelsData.model_alias) {
-    state.activeAlias = modelsData.model_alias;
+  const rows = state.library;
+  if (!rows.some((r) => libKey(r) === state.libSelected)) {
+    const active = rows.find((r) => r.active) || rows[0];
+    state.libSelected = active ? libKey(active) : null;
+    state.libStatus = "";
   }
 
-  const repos = modelsData.repos;
-
-  const repoSig = JSON.stringify(
-    repos.map((r) => [r.repo, r.alias, r.active, r.cached_count, r.total_size_gb])
-  );
-  const selectedRepoBefore = repoSel ? repoSel.value : "";
-
-  if (repoSel && repoSig !== state.repoSignature) {
-    state.repoSignature = repoSig;
-    repoSel.innerHTML = "";
-    repos.forEach((r) => {
-      const opt = document.createElement("option");
-      opt.value = r.repo;
-      const countText = r.cached_count > 0 ? `${r.cached_count} cached` : "on demand";
-      opt.textContent = `${r.alias} · ${countText}`;
-      opt.title = r.repo;
-      repoSel.appendChild(opt);
-    });
-    if (state.sidebarRepoDirty && selectedRepoBefore && repos.some((r) => r.repo === selectedRepoBefore)) {
-      repoSel.value = selectedRepoBefore;
-    } else if (nextActiveRepo && repos.some((r) => r.repo === nextActiveRepo)) {
-      repoSel.value = nextActiveRepo;
-      state.sidebarRepoDirty = false;
+  const list = $("#model-list");
+  const sig = JSON.stringify([state.libSelected, rows]);
+  if (list && sig !== state.libSig) {
+    state.libSig = sig;
+    const focusedKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    list.innerHTML = rows.length
+      ? rows
+          .map((r) => {
+            const key = libKey(r);
+            const meter =
+              r.state === "downloading"
+                ? `<span class="meter"><span class="meter-fill bar-download" style="width:${Math.min(100, Math.max(0, Number(r.percent || 0)))}%"></span></span>`
+                : "";
+            return `<button type="button" class="mrow" role="radio" aria-checked="${key === state.libSelected}" data-key="${escapeHtml(key)}" title="${escapeHtml(r.repo)}"><span class="mname">${escapeHtml(r.alias)}</span><span class="mstate">${escapeHtml(libRowStateText(r))}</span><span class="msub">${escapeHtml(libRowSubText(r))}</span>${meter}</button>`;
+          })
+          .join("")
+      : `<p class="mlist-empty">No models</p>`;
+    if (focusedKey) {
+      const again = [...list.querySelectorAll(".mrow")].find((b) => b.dataset.key === focusedKey);
+      if (again) again.focus();
     }
-  } else if (repoSel && (nextActiveRepo !== prevActiveRepo || !state.sidebarRepoDirty)) {
-    if (nextActiveRepo && repos.some((r) => r.repo === nextActiveRepo)) {
-      repoSel.value = nextActiveRepo;
-    }
-    state.sidebarRepoDirty = false;
   }
+  updateModelControls();
 
-  const targetRepo = (repoSel && repoSel.value) || nextActiveRepo;
-  const targetEntry = repos.find((r) => r.repo === targetRepo);
-  const quants = (targetEntry && targetEntry.quants) || modelsData.quants;
-  const sig = JSON.stringify(
-    [targetRepo, quants.map((q) => [q.id, q.downloaded, q.complete, q.size_gb, q.active, q.note, q.est_gb])]
-  );
-
-  if (sig !== state.quantSignature) {
-    state.quantSignature = sig;
-    const prevSelected = sel.value;
-    populateSidebarQuantsForRepo(
-      targetRepo,
-      state.sidebarQuantDirty ? prevSelected : ""
-    );
-    if (!state.sidebarQuantDirty && targetRepo === nextActiveRepo && nextActiveQuant) {
-      sel.value = nextActiveQuant;
-    }
-  } else if (nextActiveQuant !== prevActiveQuant || !state.sidebarQuantDirty) {
-    if (targetRepo === nextActiveRepo && nextActiveQuant && quants.some((q) => q.id === nextActiveQuant)) {
-      sel.value = nextActiveQuant;
-    }
-    state.sidebarQuantDirty = false;
-  }
-
-  updateQuantControlsState();
+  clearTimeout(state.libPollTimer);
+  state.libPollTimer = rows.some((r) => r.state === "downloading") ? setTimeout(refreshModelLibrary, 1500) : null;
 }
 
-function syncSettingsQuantOptions(modelsData, currentQuant, targetRepo = null) {
-  const quantSelect = $("#set-quant-select");
-  const quantCustom = $("#set-quant-custom");
-  let quants = [];
-  if (targetRepo && modelsData && Array.isArray(modelsData.repos)) {
-    const entry = getRepoEntry(targetRepo, modelsData);
-    if (entry && Array.isArray(entry.quants)) {
-      quants = entry.quants;
-    }
-  } else if (modelsData && Array.isArray(modelsData.quants)) {
-    quants = modelsData.quants;
-  }
-
-  quantSelect.innerHTML = "";
-  quants.forEach((q) => {
-    const opt = document.createElement("option");
-    opt.value = q.id;
-    opt.textContent = formatQuantOptionLabel(q, true);
-    quantSelect.appendChild(opt);
-  });
-  const customOpt = document.createElement("option");
-  customOpt.value = "custom";
-  customOpt.textContent = "Custom quant...";
-  quantSelect.appendChild(customOpt);
-
-  const knownIds = quants.map((q) => q.id);
-  if (currentQuant && knownIds.includes(currentQuant)) {
-    quantSelect.value = currentQuant;
-    quantCustom.classList.add("hidden");
-    quantCustom.value = "";
-  } else {
-    quantSelect.value = "custom";
-    quantCustom.classList.remove("hidden");
-    quantCustom.value = currentQuant || "";
+async function refreshModelLibrary() {
+  try {
+    const res = await fetch("/api/models");
+    if (res.ok) renderModelLibrary(await res.json());
+  } catch {
+    clearTimeout(state.libPollTimer);
+    state.libPollTimer = setTimeout(refreshModelLibrary, 5000);
   }
 }
 
-function syncSettingsCachedRepos(modelsData, currentRepo) {
-  const row = $("#set-cached-repo-row");
-  const sel = $("#set-cached-repo-select");
-  if (!row || !sel) return;
-  const repos = (modelsData && Array.isArray(modelsData.repos) ? modelsData.repos : []).filter(
-    (r) => r.cached_count > 0 || r.active
-  );
-  if (repos.length === 0) {
-    row.classList.add("hidden");
-    sel.innerHTML = "";
+function updateModelControls() {
+  const r = selectedLibRow();
+  const busy = state.dockerActionBusy || state.libBusy;
+  const flags = $("#model-flags");
+  if (flags && document.activeElement !== flags) flags.value = r ? r.extra_args : "";
+  if (flags) flags.disabled = !r || busy;
+
+  const delBtn = $("#btn-model-delete");
+  delBtn.disabled = !r || r.active || r.state === "missing" || r.state === "downloading" || busy;
+  renderModelDeleteConfirm();
+
+  const pauseBtn = $("#btn-model-pause");
+  const resumable = r && r.state === "partial";
+  pauseBtn.textContent = r && r.state === "downloading" ? "Pause" : "Resume";
+  pauseBtn.classList.toggle("invisible", !(r && (r.state === "downloading" || resumable)));
+  pauseBtn.disabled = busy;
+
+  $("#btn-quant-switch").disabled = !r || r.active || r.state !== "ready" || busy;
+
+  const status = $("#quant-switch-status");
+  const text = state.switchingModel ? `Switching to ${state.switchingModel}…` : state.libStatus || (r && r.error) || "";
+  status.textContent = text;
+  status.title = text;
+}
+
+function renderModelDeleteConfirm() {
+  const group = $("#model-delete-group");
+  const existing = group.querySelector(".btn-confirm");
+  const armed = state.libConfirm && state.libConfirm.key === state.libSelected;
+  group.classList.toggle("confirming", Boolean(armed));
+  if (!armed) {
+    if (existing) existing.remove();
     return;
   }
-  row.classList.remove("hidden");
-  sel.innerHTML = "";
-  repos.forEach((r) => {
-    const opt = document.createElement("option");
-    opt.value = r.repo;
-    const sizeText = r.total_size_gb > 0 ? ` · ${r.total_size_gb} GB` : "";
-    opt.textContent = `${r.repo} (${r.cached_count} cached${sizeText})`;
-    sel.appendChild(opt);
-  });
-  const match = repos.find(
-    (r) => String(r.repo || "").toLowerCase() === String(currentRepo || "").trim().toLowerCase()
+  if (existing) return;
+  const elapsed = Math.max(0, Date.now() - (state.libConfirm.expiresAt - TM_CONFIRM_MS));
+  group.insertAdjacentHTML(
+    "beforeend",
+    `<button type="button" class="btn-confirm" data-motion="countdown" style="--countdown-ms:${TM_CONFIRM_MS}ms;--countdown-elapsed:-${elapsed}ms"><span>Confirm delete</span></button>`
   );
-  if (match) {
-    sel.value = match.repo;
+  group.querySelector(".btn-confirm").onclick = deleteSelectedModel;
+}
+
+function cancelModelDeleteConfirm() {
+  clearTimeout(state.libConfirmTimer);
+  state.libConfirmTimer = null;
+  if (!state.libConfirm) return;
+  state.libConfirm = null;
+  renderModelDeleteConfirm();
+}
+
+function armModelDelete() {
+  const r = selectedLibRow();
+  if (!r) return;
+  clearTimeout(state.libConfirmTimer);
+  state.libConfirm = { key: libKey(r), expiresAt: Date.now() + TM_CONFIRM_MS };
+  state.libConfirmTimer = setTimeout(cancelModelDeleteConfirm, TM_CONFIRM_MS);
+  renderModelDeleteConfirm();
+  $("#model-delete-group .btn-confirm").focus();
+}
+
+async function libraryAction(url, body, doneText = "") {
+  state.libBusy = true;
+  state.libStatus = "";
+  updateModelControls();
+  try {
+    const res = await postJson(url, body);
+    const data = await res.json();
+    if (!res.ok) {
+      state.libStatus = extractErrorDetail(data, `HTTP ${res.status}`);
+      return null;
+    }
+    state.libStatus = doneText;
+    if (data.models) renderModelLibrary(data.models);
+    return data;
+  } catch (err) {
+    state.libStatus = err.message;
+    return null;
+  } finally {
+    state.libBusy = false;
+    updateModelControls();
+  }
+}
+
+async function deleteSelectedModel() {
+  const r = selectedLibRow();
+  cancelModelDeleteConfirm();
+  if (!r) return;
+  await libraryAction("/api/models/delete", { repo: r.repo, quant: r.quant });
+}
+
+async function pauseOrResumeModel() {
+  const r = selectedLibRow();
+  if (!r) return;
+  if (r.state === "downloading") {
+    await libraryAction("/api/models/pause", { repo: r.repo, quant: r.quant });
   } else {
-    const customOpt = document.createElement("option");
-    customOpt.value = "";
-    customOpt.textContent = "Custom repository below...";
-    sel.insertBefore(customOpt, sel.firstChild);
-    sel.value = "";
+    await libraryAction("/api/models/download", { repo: r.repo, quant: r.quant });
+  }
+}
+
+async function saveModelFlags() {
+  const r = selectedLibRow();
+  const value = $("#model-flags").value.trim();
+  if (!r || value === r.extra_args) return;
+  const data = await libraryAction("/api/models/flags", { repo: r.repo, extra_args: value });
+  if (data) {
+    state.libStatus = data.active ? "Saved. Restart to apply" : "Saved";
+    updateModelControls();
   }
 }
 
 async function switchModelQuant() {
-  const repoSel = $("#sidebar-repo-select");
-  const sel = $("#sidebar-quant-select");
-  const targetRepo = (repoSel && repoSel.value) || state.activeRepo;
-  const targetQuant = sel ? sel.value : "";
-  const repoChanged = targetRepo && targetRepo.toLowerCase() !== String(state.activeRepo || "").toLowerCase();
-  if (!targetQuant || (!repoChanged && targetQuant === state.activeQuant) || state.dockerActionBusy) return;
+  const r = selectedLibRow();
+  if (!r || r.active || r.state !== "ready" || state.dockerActionBusy) return;
 
-  const entry = getRepoEntry(targetRepo);
-  const label = entry ? `${entry.alias} (${targetQuant})` : targetQuant;
+  const label = `${r.alias} (${r.quant})`;
   state.dockerActionBusy = true;
   state.switchingModel = label;
+  state.libStatus = "";
   updateDockerPowerButtons({ running: state.dockerRunning, available: state.dockerAvailable }, null);
 
   const banner = $("#server-banner");
   if (banner) {
     banner.classList.remove("hidden");
-    $("#server-banner-text").textContent =
-      `Switching to ${label}... downloading/loading in llama-server. Click View Logs to watch progress.`;
+    $("#server-banner-text").textContent = `Loading ${label}`;
   }
-  showToast(`Switching to ${label}... downloading/loading in llama-server`, "info", 5000);
 
   try {
-    const res = await postJson("/api/models/switch", { model_repo: targetRepo, quant: targetQuant });
+    const res = await postJson("/api/models/switch", { model_repo: r.repo, quant: r.quant });
     const data = await res.json();
     if (!res.ok) {
-      const msg = extractErrorDetail(data, `HTTP ${res.status}`);
-      showToast(`Switch failed: ${msg}`, "err", 6000);
+      showToast(`Switch failed: ${extractErrorDetail(data, `HTTP ${res.status}`)}`, "err", 6000);
     } else {
-      state.sidebarRepoDirty = false;
-      state.sidebarQuantDirty = false;
-      if (data.models) {
-        renderQuantSwitcher(data.models);
-      }
-      if (data.warning) {
-        showToast(data.warning, "warn", 7000);
-      }
+      if (data.models) renderModelLibrary(data.models);
       if (data.restart && data.restart.ok === false) {
-        showToast(
-          `Saved ${data.model_repo} (${data.quant}), but llama-server restart failed: ${data.restart.stderr || "Docker error"}`,
-          "warn",
-          6500
-        );
-      } else {
-        showToast(`Switched to ${data.model_alias || data.model_repo} (${data.quant}). Loading in llama-server.`, "ok", 5000);
+        showToast(`Saved ${label}, but llama-server restart failed: ${data.restart.stderr || "Docker error"}`, "warn", 6500);
       }
     }
   } catch (err) {
@@ -661,6 +614,107 @@ async function switchModelQuant() {
     state.dockerActionBusy = false;
     state.switchingModel = null;
     await fetchStatus();
+  }
+}
+
+function openAddModelModal() {
+  state.addModel = { result: null, selected: null, busy: false };
+  $("#add-model-ref").value = "";
+  $("#add-model-flags").value = "";
+  $("#add-model-status").textContent = "";
+  $("#add-model-result").classList.add("hidden");
+  updateAddModelControls();
+  $("#add-model-modal").classList.remove("hidden");
+  $("#add-model-ref").focus();
+}
+
+function closeAddModelModal() {
+  $("#add-model-modal").classList.add("hidden");
+}
+
+function renderAddModelQuants() {
+  const res = state.addModel.result;
+  const wrap = $("#add-model-quants");
+  if (!res) {
+    wrap.innerHTML = "";
+    return;
+  }
+  const head = `<div class="qrow qhead"><span>Quant</span><span>Size</span><span>Context</span></div>`;
+  wrap.innerHTML =
+    head +
+    res.quants
+      .map((q) => {
+        const ctx = q.state === "ready" ? "Ready" : q.max_ctx ? formatContextShort(q.max_ctx) : "Too big";
+        const off = !q.max_ctx || q.state === "ready" ? " off" : "";
+        return `<button type="button" class="qrow${off}" role="radio" aria-checked="${q.id === state.addModel.selected}" data-quant="${escapeHtml(q.id)}"><span>${escapeHtml(q.id)}</span><span>${escapeHtml(formatGb(q.size_bytes))}</span><span>${escapeHtml(ctx)}</span></button>`;
+      })
+      .join("");
+}
+
+function updateAddModelControls() {
+  const am = state.addModel;
+  const q = am.result && am.result.quants.find((x) => x.id === am.selected);
+  $("#btn-model-lookup").disabled = am.busy;
+  const dl = $("#btn-model-download");
+  dl.disabled = am.busy || !q || q.state === "ready";
+  dl.textContent = q && q.state === "partial" ? "Resume" : "Download";
+}
+
+async function lookupModel() {
+  const ref = $("#add-model-ref").value.trim();
+  if (!ref || state.addModel.busy) return;
+  const status = $("#add-model-status");
+  state.addModel = { result: null, selected: null, busy: true };
+  $("#add-model-result").classList.add("hidden");
+  status.textContent = "Looking up";
+  updateAddModelControls();
+  try {
+    const res = await fetch(`/api/models/lookup?ref=${encodeURIComponent(ref)}`);
+    const data = await res.json();
+    if (!res.ok) {
+      status.textContent = extractErrorDetail(data, `HTTP ${res.status}`);
+      return;
+    }
+    state.addModel.result = data;
+    $("#add-model-repo").textContent = data.repo;
+    $("#add-model-arch").textContent = data.arch || "—";
+    $("#add-model-disk").textContent = `${formatGb(data.disk_free_bytes)} free`;
+    $("#add-model-flags").value = data.extra_args || "";
+    $("#add-model-result").classList.remove("hidden");
+    renderAddModelQuants();
+    status.textContent = "";
+  } catch (err) {
+    status.textContent = err.message;
+  } finally {
+    state.addModel.busy = false;
+    updateAddModelControls();
+  }
+}
+
+async function downloadAddedModel() {
+  const am = state.addModel;
+  if (!am.result || !am.selected || am.busy) return;
+  const status = $("#add-model-status");
+  am.busy = true;
+  status.textContent = "";
+  updateAddModelControls();
+  try {
+    const body = { repo: am.result.repo, quant: am.selected, extra_args: $("#add-model-flags").value.trim() };
+    const res = await postJson("/api/models/download", body);
+    const data = await res.json();
+    if (!res.ok) {
+      status.textContent = extractErrorDetail(data, `HTTP ${res.status}`);
+      return;
+    }
+    state.libSelected = `${am.result.repo.toLowerCase()}|${am.selected}`;
+    state.libStatus = "";
+    if (data.models) renderModelLibrary(data.models);
+    closeAddModelModal();
+  } catch (err) {
+    status.textContent = err.message;
+  } finally {
+    am.busy = false;
+    updateAddModelControls();
   }
 }
 
@@ -675,7 +729,7 @@ function updateDockerPowerButtons(docker, llama) {
 
   toggleBtn.disabled = state.dockerActionBusy || !dockerAvail;
   restartBtn.disabled = state.dockerActionBusy || !dockerAvail || !running;
-  updateQuantControlsState();
+  updateModelControls();
 
   toggleBtn.setAttribute("aria-busy", state.dockerActionBusy ? "true" : "false");
   if (state.dockerActionBusy) return;
@@ -801,7 +855,7 @@ async function fetchStatus() {
 
     updateDockerPowerButtons(docker, llama);
     if (data.models) {
-      renderQuantSwitcher(data.models);
+      renderModelLibrary({ ...data.models, library: data.library });
     }
 
     const wbBadge = $("#drawer-workbench-badge");
@@ -829,14 +883,15 @@ async function fetchStatus() {
     } else if (state.switchingModel) {
       banner.classList.remove("hidden");
       if (bannerMeter) bannerMeter.classList.add("hidden");
-      $("#server-banner-text").textContent =
-        `Switching to ${state.switchingModel}... downloading/loading in llama-server. Click View Logs to watch progress.`;
+      $("#server-banner-text").textContent = `Loading ${state.switchingModel}`;
     } else if (llama.state !== "ready") {
       banner.classList.remove("hidden");
       if (bannerMeter) bannerMeter.classList.add("hidden");
       $("#server-banner-text").textContent =
         llama.state === "offline"
-          ? `${llama.detail} Start it from the Model panel.`
+          ? String(llama.detail || "").startsWith("llama-server failed")
+            ? llama.detail
+            : `${llama.detail} Start it from the Model panel.`
           : `${llama.detail} Click View Logs to watch download & GPU offload progress.`;
     } else {
       banner.classList.add("hidden");
@@ -1878,15 +1933,6 @@ function formatContextShort(ctx) {
   return `${(n / 1024).toFixed(1)}K`;
 }
 
-function getSelectedSettingsQuant() {
-  const sel = $("#set-quant-select");
-  if (!sel) return "";
-  if (sel.value === "custom") {
-    return ($("#set-quant-custom")?.value || "").trim();
-  }
-  return sel.value || "";
-}
-
 function syncCtxActiveHighlight() {
   const input = $("#set-ctx-size");
   const curVal = parseInt(input?.value || "", 10);
@@ -1954,10 +2000,6 @@ function renderMaxContextEstimate(mc) {
 async function fetchMaxContextEstimate() {
   const reqSeq = ++state.maxContextReqSeq;
   const params = new URLSearchParams();
-  const repo = $("#set-model-repo")?.value?.trim();
-  if (repo) params.set("model_repo", repo);
-  const quant = getSelectedSettingsQuant();
-  if (quant) params.set("quant", quant);
 
   const fitRaw = $("#set-vram-fit")?.value;
   if (fitRaw !== undefined && fitRaw !== "") {
@@ -2042,38 +2084,22 @@ function initNumberSteppers() {
 async function openSettingsModal() {
   const modal = $("#settings-modal");
   modal.classList.remove("hidden");
-  state.settingsAliasManuallyEdited = false;
   fillHarnessSettingsFields();
   if (state.maxContextDebounceTimer) {
     clearTimeout(state.maxContextDebounceTimer);
     state.maxContextDebounceTimer = null;
   }
   try {
-    const [settingsRes, modelsRes] = await Promise.all([
-      fetch("/api/settings"),
-      fetch("/api/models").catch(() => null),
-    ]);
+    const settingsRes = await fetch("/api/settings");
     const data = await settingsRes.json();
     const s = data.settings || {};
     if (data.presets) setPresets(data.presets);
     if (data.harness_settings) state.harnessSettings = data.harness_settings;
     fillHarnessSettingsFields();
 
-    let modelsData = state.modelsCatalog;
-    if (modelsRes && modelsRes.ok) {
-      modelsData = await modelsRes.json();
-      renderQuantSwitcher(modelsData);
-    }
-    const currentRepo = s.MODEL_REPO ?? "";
-    syncSettingsCachedRepos(modelsData, currentRepo);
-    syncSettingsQuantOptions(modelsData, s.MODEL_QUANT, currentRepo);
-
     $("#set-ctx-size").value = s.CTX_SIZE ?? 32768;
     $("#set-vram-fit").value = s.VRAM_FIT_TARGET_MIB ?? 1024;
     $("#set-cpu-threads").value = s.CPU_THREADS ?? 12;
-    $("#set-model-alias").value = s.MODEL_ALIAS ?? "";
-    $("#set-model-repo").value = currentRepo;
-    $("#set-extra-args").value = s.LLAMA_EXTRA_ARGS ?? "";
 
     const idleSel = $("#set-idle-stop");
     const idleVal = String(s.IDLE_STOP_MINUTES ?? 0);
@@ -2133,22 +2159,11 @@ async function saveHarnessSettingsFields() {
 }
 
 async function saveSettings(applyRestart) {
-  const quantSel = $("#set-quant-select").value;
-  const quant = quantSel === "custom" ? $("#set-quant-custom").value.trim() : quantSel;
-  if (!quant) {
-    showToast("Please specify a MODEL_QUANT value.", "warn");
-    return;
-  }
-
   const payload = {
-    MODEL_QUANT: quant,
     CTX_SIZE: parseInt($("#set-ctx-size").value, 10),
     VRAM_FIT_TARGET_MIB: parseInt($("#set-vram-fit").value, 10),
     CPU_THREADS: parseInt($("#set-cpu-threads").value, 10),
     IDLE_STOP_MINUTES: parseInt($("#set-idle-stop").value, 10),
-    MODEL_ALIAS: $("#set-model-alias").value.trim(),
-    MODEL_REPO: $("#set-model-repo").value.trim(),
-    LLAMA_EXTRA_ARGS: $("#set-extra-args").value.trim(),
     apply_restart: applyRestart,
   };
 
@@ -2164,7 +2179,6 @@ async function saveSettings(applyRestart) {
     if (!res.ok) {
       throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     }
-    state.sidebarQuantDirty = false;
     closeSettingsModal();
     if (applyRestart) {
       if (data.restart && data.restart.ok === false) {
@@ -4474,17 +4488,37 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   };
   $("#btn-docker-restart").onclick = () => runDockerAction("/api/docker/restart", "Restarting llama-server");
-  $("#sidebar-repo-select").onchange = () => {
-    const selectedRepo = $("#sidebar-repo-select").value;
-    state.sidebarRepoDirty = selectedRepo.toLowerCase() !== String(state.activeRepo || "").toLowerCase();
-    state.sidebarQuantDirty = false;
-    populateSidebarQuantsForRepo(selectedRepo);
-    updateQuantControlsState();
+  $("#model-list").addEventListener("click", (ev) => {
+    const row = ev.target.closest(".mrow");
+    if (!row || row.dataset.key === state.libSelected) return;
+    state.libSelected = row.dataset.key;
+    state.libStatus = "";
+    cancelModelDeleteConfirm();
+    renderModelLibrary(state.modelsCatalog);
+  });
+  $("#model-flags").addEventListener("change", saveModelFlags);
+  $("#model-flags").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") ev.target.blur();
+  });
+  $("#btn-model-delete").onclick = armModelDelete;
+  $("#btn-model-pause").onclick = pauseOrResumeModel;
+  $("#btn-add-model").onclick = openAddModelModal;
+  $("#btn-add-model-close").onclick = closeAddModelModal;
+  $("#add-model-modal").onclick = (ev) => {
+    if (ev.target.id === "add-model-modal") closeAddModelModal();
   };
-  $("#sidebar-quant-select").onchange = () => {
-    state.sidebarQuantDirty = $("#sidebar-quant-select").value !== state.activeQuant;
-    updateQuantControlsState();
+  $("#add-model-form").onsubmit = (ev) => {
+    ev.preventDefault();
+    lookupModel();
   };
+  $("#add-model-quants").addEventListener("click", (ev) => {
+    const row = ev.target.closest(".qrow[data-quant]");
+    if (!row) return;
+    state.addModel.selected = row.dataset.quant;
+    renderAddModelQuants();
+    updateAddModelControls();
+  });
+  $("#btn-model-download").onclick = downloadAddedModel;
   $("#btn-quant-switch").onclick = switchModelQuant;
   $("#btn-open-logs").onclick = openLogsModal;
   $("#btn-banner-logs").onclick = openLogsModal;
@@ -4503,39 +4537,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#settings-modal").onclick = (ev) => {
     if (ev.target.id === "settings-modal") closeSettingsModal();
   };
-  $("#set-model-alias").addEventListener("input", () => {
-    state.settingsAliasManuallyEdited = true;
-  });
-  $("#set-cached-repo-select").onchange = (ev) => {
-    const repo = ev.target.value;
-    if (!repo) return;
-    $("#set-model-repo").value = repo;
-    const entry = getRepoEntry(repo);
-    if (!state.settingsAliasManuallyEdited) {
-      $("#set-model-alias").value = (entry && entry.alias) || deriveModelAliasFromRepo(repo);
-    }
-    const preferredQuant =
-      (entry && entry.quants && (entry.quants.find((q) => q.downloaded && q.complete) || entry.quants.find((q) => q.downloaded) || entry.quants[0])?.id) ||
-      "";
-    syncSettingsQuantOptions(state.modelsCatalog, preferredQuant, repo);
-    scheduleMaxContextRefresh(150);
-  };
-  $("#set-model-repo").addEventListener("input", () => {
-    const repo = $("#set-model-repo").value.trim();
-    if (!state.settingsAliasManuallyEdited && repo) {
-      $("#set-model-alias").value = deriveModelAliasFromRepo(repo);
-    }
-    syncSettingsQuantOptions(state.modelsCatalog, getSelectedSettingsQuant(), repo);
-    scheduleMaxContextRefresh(150);
-  });
-  $("#set-quant-select").onchange = (ev) => {
-    const customInput = $("#set-quant-custom");
-    customInput.classList.toggle("hidden", ev.target.value !== "custom");
-    if (ev.target.value === "custom") customInput.focus();
-    scheduleMaxContextRefresh(150);
-  };
-  $("#set-quant-custom").addEventListener("input", () => scheduleMaxContextRefresh(150));
-  $("#set-quant-custom").addEventListener("change", () => scheduleMaxContextRefresh(150));
   $("#set-vram-fit").addEventListener("input", () => scheduleMaxContextRefresh(150));
   $("#set-vram-fit").addEventListener("change", () => scheduleMaxContextRefresh(150));
   $("#set-ctx-size").addEventListener("input", syncCtxActiveHighlight);
@@ -4559,8 +4560,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (!$("#handoff-modal").classList.contains("hidden")) closeHandoffModal();
     if (!$("#logs-modal").classList.contains("hidden")) closeLogsModal();
     if (!$("#settings-modal").classList.contains("hidden")) closeSettingsModal();
+    if (!$("#add-model-modal").classList.contains("hidden")) closeAddModelModal();
     if (!$("#quit-modal").classList.contains("hidden")) closeQuitModal();
     cancelTmConfirm();
+    cancelModelDeleteConfirm();
   });
 
   $("#btn-context-meter").onclick = openCompactModal;

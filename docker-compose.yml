@@ -16,6 +16,7 @@ services:
       CTX_SIZE: ${CTX_SIZE:-32768}
       CPU_THREADS: ${CPU_THREADS:-12}
       LLAMA_EXTRA_ARGS: ${LLAMA_EXTRA_ARGS:-}
+      MODEL_FILE: ${MODEL_FILE:-}
     volumes:
       - ./models:/models
     deploy:
@@ -29,8 +30,9 @@ services:
     command:
       - |
         set -f
+        if [ -n "$$MODEL_FILE" ]; then set -- -m "/models/$$MODEL_FILE"; else set -- -hf "$$MODEL_REPO:$$MODEL_QUANT"; fi
         exec /app/llama-server \
-          -hf "$$MODEL_REPO:$$MODEL_QUANT" \
+          "$$@" \
           --alias "$$MODEL_ALIAS" \
           --host 0.0.0.0 \
           --port 8080 \

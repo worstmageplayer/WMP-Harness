@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import database as db
-from . import harness_settings, sandbox
+from . import harness_settings, model_library, sandbox
 from .chat_titles import first_exchange, generate_title
 from .config import MAX_TOOL_STEPS, PID_FILE, get_runtime_config
 from .context_compactor import (
@@ -30,12 +30,12 @@ from .docker_control import (
     get_container_status,
     get_download_progress,
     get_models_catalog,
+    last_start_error,
     read_env_settings,
     restart_llama,
     start_llama,
     stop_llama,
     stream_llama_logs,
-    switch_model,
     write_env_settings,
 )
 from .llm_client import get_llama_status, stream_chat_completion, tokenize_texts
@@ -193,7 +193,17 @@ class KillProcessReq(BaseModel):
 class SwitchModelReq(BaseModel):
     quant: str
     model_repo: str | None = None
-    model_alias: str | None = None
+
+
+class ModelQuantReq(BaseModel):
+    repo: str
+    quant: str
+    extra_args: str | None = None
+
+
+class ModelFlagsReq(BaseModel):
+    repo: str
+    extra_args: str = ""
 
 
 class WhitelistCheckReq(BaseModel):
@@ -292,7 +302,14 @@ async def api_status():
     download: dict[str, Any] | None = None
     if llama.get("state") != "ready":
         d_state = docker.get("state")
-        if d_state in ("exited", "not_created", "created"):
+        failed = d_state == "restarting" or (
+            d_state == "exited" and docker.get("status_text") not in ("Exited", "Exited (0)")
+        )
+        if failed:
+            llama["state"] = "offline"
+            err = await last_start_error()
+            llama["detail"] = f"llama-server failed to start: {err}" if err else "llama-server failed to start. Open the logs."
+        elif d_state in ("exited", "not_created", "created"):
             llama["state"] = "offline"
             llama["detail"] = "llama-server is stopped."
         elif d_state == "docker_unavailable" and llama.get("state") == "loading":
@@ -317,6 +334,7 @@ async def api_status():
         "llama": llama,
         "docker": docker,
         "download": download,
+        "library": model_library.library_rows(models),
         "gpu": gpu,
         "config": {
             "model_repo": cfg["model_repo"],
@@ -420,6 +438,8 @@ async def api_get_max_context(
 @app.post("/api/settings")
 async def api_update_settings(req: UpdateSettingsReq):
     updates = req.model_dump(exclude={"apply_restart"}, exclude_none=True)
+    if "MODEL_REPO" in updates or "MODEL_QUANT" in updates:
+        updates["MODEL_FILE"] = ""
     try:
         saved = write_env_settings(updates)
     except ValueError as exc:
@@ -432,23 +452,67 @@ async def api_update_settings(req: UpdateSettingsReq):
     return result
 
 
+def _models_payload() -> dict[str, Any]:
+    catalog = get_models_catalog()
+    return {**catalog, "library": model_library.library_rows(catalog)}
+
+
+async def _library_call(coro: Any) -> dict[str, Any]:
+    try:
+        result = await coro
+    except model_library.DownloadBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {**result, "models": await asyncio.to_thread(_models_payload)}
+
+
 @app.get("/api/models")
 async def api_models():
-    return await asyncio.to_thread(get_models_catalog)
+    return await asyncio.to_thread(_models_payload)
+
+
+@app.get("/api/models/lookup")
+async def api_models_lookup(ref: str = Query(..., max_length=500)):
+    try:
+        return await model_library.lookup(ref)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/models/download")
+async def api_models_download(req: ModelQuantReq):
+    return await _library_call(model_library.start_download(req.repo, req.quant, req.extra_args))
+
+
+@app.post("/api/models/pause")
+async def api_models_pause(req: ModelQuantReq):
+    return await _library_call(model_library.pause_download(req.repo, req.quant))
+
+
+@app.post("/api/models/delete")
+async def api_models_delete(req: ModelQuantReq):
+    return await _library_call(model_library.delete_quant(req.repo, req.quant))
+
+
+@app.post("/api/models/flags")
+async def api_models_flags(req: ModelFlagsReq):
+    async def _set() -> dict[str, Any]:
+        return model_library.set_extra_args(req.repo, req.extra_args)
+
+    return await _library_call(_set())
 
 
 @app.post("/api/models/switch")
 async def api_switch_model(req: SwitchModelReq):
     _touch_activity()
+    repo = (req.model_repo or "").strip() or str(read_env_settings().get("MODEL_REPO") or "")
     try:
-        result = await switch_model(
-            quant=req.quant,
-            model_repo=req.model_repo,
-            model_alias=req.model_alias,
-        )
+        result = await model_library.switch(repo, req.quant)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _touch_activity()
+    result["models"] = await asyncio.to_thread(_models_payload)
     return result
 
 

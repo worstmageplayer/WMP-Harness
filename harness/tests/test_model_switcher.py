@@ -11,7 +11,7 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import docker_control
+from app import docker_control, model_library
 from app.main import app
 
 
@@ -39,6 +39,9 @@ class ModelSwitcherTests(unittest.TestCase):
             "LLAMA_EXTRA_ARGS=--load-mode mmap --lazy-mode on\n",
             encoding="utf-8",
         )
+        patcher = mock.patch.object(model_library, "PROFILES_FILE", self.root / "models.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         self._tmpdir.cleanup()
@@ -133,28 +136,33 @@ class ModelSwitcherTests(unittest.TestCase):
             mock.patch.object(docker_control, "PROJECT_ROOT", self.root),
             mock.patch.object(docker_control, "restart_llama", side_effect=_fake_restart),
         ):
-            # Same-repo quant switch preserves custom MODEL_ALIAS and emits no warning
             docker_control.write_env_settings({"MODEL_ALIAS": "MyCustomAlias"})
             res_same = asyncio.run(docker_control.switch_model(quant="UD-IQ4_XS"))
             self.assertTrue(res_same["ok"])
             self.assertFalse(res_same["repo_changed"])
-            self.assertIsNone(res_same["warning"])
             self.assertEqual(res_same["settings"]["MODEL_QUANT"], "UD-IQ4_XS")
             self.assertEqual(res_same["settings"]["MODEL_ALIAS"], "MyCustomAlias")
+            self.assertEqual(res_same["settings"]["LLAMA_EXTRA_ARGS"], "--load-mode mmap --lazy-mode on")
 
-            # Cross-repo switch updates MODEL_REPO, auto-derives MODEL_ALIAS, and warns about LLAMA_EXTRA_ARGS
             res_cross = asyncio.run(
                 docker_control.switch_model(
                     quant="Q4_K_M",
                     model_repo="bartowski/Llama-3.3-70B-Instruct-GGUF",
+                    extra_args="",
+                    model_file="models--bartowski--Llama-3.3-70B-Instruct-GGUF/snapshots/abc/Llama-Q4_K_M.gguf",
                 )
             )
             self.assertTrue(res_cross["ok"])
             self.assertTrue(res_cross["repo_changed"])
-            self.assertIsNotNone(res_cross["warning"])
             self.assertEqual(res_cross["model_repo"], "bartowski/Llama-3.3-70B-Instruct-GGUF")
             self.assertEqual(res_cross["model_alias"], "Llama-3.3-70B-Instruct")
             self.assertEqual(res_cross["quant"], "Q4_K_M")
+            self.assertEqual(res_cross["settings"]["LLAMA_EXTRA_ARGS"], "")
+            self.assertTrue(res_cross["settings"]["MODEL_FILE"].endswith("Llama-Q4_K_M.gguf"))
+
+            for bad in ("../x.gguf", "/abs/x.gguf", "a/b.bin", "a//b.gguf", "a b.gguf"):
+                with self.assertRaises(ValueError):
+                    docker_control.validate_model_file(bad)
 
     def test_api_models_switch_and_settings_clear_extra_args(self) -> None:
         async def _fake_restart():

@@ -324,6 +324,26 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .btn-sq:disabled { opacity: 1; background: var(--tint); box-shadow: none; color: var(--text-3); filter: none; }
 .switch-row { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
 .switch-status { flex: 1; color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.invisible { visibility: hidden; }
+.mlist, .qlist { display: flex; flex-direction: column; gap: 2px; }
+.mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s2); align-items: center; width: 100%; padding: var(--s2); border: 0; border-radius: var(--r); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mrow:hover { background: var(--tint); }
+.mrow[aria-checked="true"] { background: var(--tint-2); }
+.mrow:focus-visible, .qrow:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.mrow .meter { grid-column: 1 / -1; margin-top: var(--s1); }
+.mname { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msub { grid-column: 1 / -1; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mstate { min-width: 64px; font-size: 12px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.mlist-empty { padding: var(--s2); font-size: 13px; color: var(--text-3); }
+#model-delete-group { min-width: 104px; }
+.action-group.confirming > .btn-link { visibility: hidden; }
+.add-model-result { display: flex; flex-direction: column; gap: var(--s4); }
+.qrow { display: grid; grid-template-columns: minmax(0, 1fr) 80px 80px; gap: var(--s2); align-items: center; width: 100%; height: var(--h-control); padding: 0 var(--s2); border: 0; border-radius: var(--r); background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; }
+.qrow > span:not(:first-child) { text-align: right; }
+.qrow:hover { background: var(--tint); }
+.qrow[aria-checked="true"] { background: var(--tint-2); }
+.qrow.off { color: var(--text-3); }
+.qhead, .qhead:hover { height: 24px; background: transparent; color: var(--text-3); font-size: 12px; cursor: default; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s4); margin: 0; font-size: 13px; }
 .kv dt { color: var(--text-3); }
 .kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

@@ -80,6 +80,7 @@ DEFAULTS: dict[str, str] = {
     "CPU_THREADS": "12",
     "IDLE_STOP_MINUTES": "0",
     "LLAMA_EXTRA_ARGS": "",
+    "MODEL_FILE": "",
 }
 
 

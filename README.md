@@ -66,8 +66,9 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 
 ### Multi-Repo Model & Quant Switcher
 - **Hugging Face Cache Discovery:** Automatically scans `./models/models--*` for all locally cached GGUF repositories and quantizations (including multi-shard GGUFs and partial downloads).
-- **One-Click Switching:** Switch between cached repositories and quantizations directly from the sidebar dock, or enter any Hugging Face GGUF `owner/repo` in **Settings**.
-- **Model-Specific Flags (`LLAMA_EXTRA_ARGS`):** Universal `llama-server` flags (`--fit on`, `-fa on`, `-ctk q8_0`, `-ctv q8_0`, `--jinja`, `--metrics`) live in `docker-compose.yml`, while model-specific flags live in `LLAMA_EXTRA_ARGS` so any GGUF architecture can run cleanly.
+- **Add from Hugging Face:** Paste a Hugging Face link in **Model → Add model**, pick a quant (size and fit shown), and download it in the background with pause/resume while the current model keeps running.
+- **One-Click Switching:** Switch between downloaded models and quants from the Model tab.
+- **Per-Model Flags:** Universal `llama-server` flags (`--fit on`, `-fa on`, `-ctk q8_0`, `-ctv q8_0`, `--jinja`, `--metrics`) live in `docker-compose.yml`. Model-specific flags are saved per model in `data/models.json` and written to `LLAMA_EXTRA_ARGS` on switch.
 - **Hardware-Aware Max Context Estimator:** Estimates safe `CTX_SIZE` from live NVIDIA VRAM, host RAM, quant footprint, and `VRAM_FIT_TARGET_MIB`.
 
 ### AI Chat & Agent Harness
@@ -118,9 +119,9 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 | `UD-Q4_K_XL` | ~36 GB | Max quality (XL) |
 
 **Using any other GGUF model:**
-1. Open **Settings** in the Web UI (or edit `.env`), set `MODEL_REPO` (e.g. `bartowski/Llama-3.3-70B-Instruct-GGUF`), `MODEL_QUANT` (e.g. `Q4_K_M`), and `MODEL_ALIAS`.
-2. **Clear `LLAMA_EXTRA_ARGS`** (leave it blank unless your target model supports those specific flags).
-3. Click **Save & Restart Model**.
+1. In the Model tab, press **Add model**, paste the Hugging Face link and press **Look up**.
+2. Pick a quant, add flags only if that model supports them, and press **Download**.
+3. When it shows Ready, select it and press **Switch**.
 
 ---
 

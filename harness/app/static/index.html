@@ -141,17 +141,23 @@
           </div>
         </div>
 
-        <div class="group" id="quant-switcher">
+        <div class="group">
+          <div class="group-head">
+            <h3 class="group-title">Models</h3>
+            <button type="button" id="btn-add-model" class="btn">Add model</button>
+          </div>
+          <div class="mlist" id="model-list" role="radiogroup" aria-label="Models"></div>
+        </div>
+
+        <div class="group">
           <label class="field">
-            <span class="label">Model</span>
-            <select id="sidebar-repo-select" class="input"><option value="">Loading</option></select>
-          </label>
-          <label class="field">
-            <span class="label">Quant</span>
-            <select id="sidebar-quant-select" class="input"><option value="">—</option></select>
+            <span class="label">Extra llama-server flags</span>
+            <input type="text" id="model-flags" class="input mono" placeholder="None" spellcheck="false" autocomplete="off" />
           </label>
           <div class="switch-row">
+            <span class="action-group" id="model-delete-group"><button type="button" id="btn-model-delete" class="btn-link danger">Delete</button></span>
             <span class="switch-status" id="quant-switch-status" role="status" aria-live="polite"></span>
+            <button type="button" id="btn-model-pause" class="btn invisible">Pause</button>
             <button type="button" id="btn-quant-switch" class="btn" disabled>Switch</button>
           </div>
         </div>
@@ -432,19 +438,6 @@
         <button type="button" id="btn-settings-close" class="btn-quiet" aria-label="Close">Close</button>
       </div>
       <form id="settings-form" class="modal-body">
-        <label class="field hidden" id="set-cached-repo-row">
-          <span class="label">Downloaded models</span>
-          <select id="set-cached-repo-select" class="input"></select>
-        </label>
-        <div class="cols">
-          <label class="field"><span class="label">Hugging Face repo</span><input type="text" id="set-model-repo" class="input" placeholder="owner/model-GGUF" /></label>
-          <label class="field"><span class="label">Display name</span><input type="text" id="set-model-alias" class="input" /></label>
-        </div>
-        <label class="field">
-          <span class="label">Quant</span>
-          <select id="set-quant-select" class="input"><option value="custom">Custom</option></select>
-          <input type="text" id="set-quant-custom" class="input hidden" placeholder="Q4_K_M" />
-        </label>
         <div class="field">
           <label class="label" for="set-ctx-size">Context size</label>
           <div class="row">
@@ -497,16 +490,44 @@
               <option value="60">60 min</option>
             </select>
           </label>
-          <label class="field">
-            <span class="label">Extra llama-server args</span>
-            <input type="text" id="set-extra-args" class="input mono" />
-          </label>
           <p class="muted">HF token: <span id="set-hf-status">—</span></p>
         </details>
         <div class="modal-foot">
           <button type="button" id="btn-settings-cancel" class="btn">Cancel</button>
           <button type="button" id="btn-settings-save" class="btn">Save</button>
           <button type="submit" id="btn-settings-save-restart" class="btn btn-primary">Save and restart</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="add-model-modal" role="dialog" aria-modal="true" aria-labelledby="add-model-title">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="add-model-title">Add model</h2>
+        <div class="bar-spacer"></div>
+        <button type="button" id="btn-add-model-close" class="btn-quiet">Close</button>
+      </div>
+      <form id="add-model-form" class="modal-body">
+        <div class="row">
+          <input type="text" id="add-model-ref" class="input grow" placeholder="Hugging Face link or owner/repo" aria-label="Hugging Face link or owner/repo" spellcheck="false" autocomplete="off" />
+          <button type="submit" id="btn-model-lookup" class="btn">Look up</button>
+        </div>
+        <div class="add-model-result hidden" id="add-model-result">
+          <dl class="kv">
+            <dt>Repo</dt><dd id="add-model-repo"></dd>
+            <dt>Arch</dt><dd id="add-model-arch"></dd>
+            <dt>Disk</dt><dd id="add-model-disk"></dd>
+          </dl>
+          <div class="qlist" id="add-model-quants" role="radiogroup" aria-label="Quant"></div>
+          <label class="field">
+            <span class="label">Extra llama-server flags</span>
+            <input type="text" id="add-model-flags" class="input mono" placeholder="None" spellcheck="false" autocomplete="off" />
+          </label>
+        </div>
+        <div class="modal-foot">
+          <span class="switch-status" id="add-model-status" role="status" aria-live="polite"></span>
+          <button type="button" id="btn-model-download" class="btn btn-primary" disabled>Download</button>
         </div>
       </form>
     </div>

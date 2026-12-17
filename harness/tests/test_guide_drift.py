@@ -34,6 +34,10 @@ BUTTON_IDS = (
     "tab-btn-workbench",
     "tab-btn-workspace",
     "btn-quant-switch",
+    "btn-add-model",
+    "btn-model-lookup",
+    "btn-model-download",
+    "btn-model-delete",
     "btn-preset-reset",
     "btn-preset-save",
     "btn-preset-delete",
@@ -59,7 +63,7 @@ BUTTON_IDS = (
 LABEL_SCOPES = ("tab-panel-controls", "settings-modal")
 LABEL_CLASSES = {"label", "group-title"}
 SKIP_TEXT_CLASSES = {"muted", "count"}
-UNDOCUMENTED_FLAGS = {"-hf", "--alias", "--host", "--port"}
+UNDOCUMENTED_FLAGS = {"-hf", "-m", "--alias", "--host", "--port"}
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "path"}
 
 
