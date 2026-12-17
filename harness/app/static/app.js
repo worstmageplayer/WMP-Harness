@@ -28,6 +28,7 @@ const state = {
   library: [],
   libSelected: null,
   libSig: "",
+  llamaState: "offline",
   libStatus: "",
   libBusy: false,
   libPollTimer: null,
@@ -384,20 +385,24 @@ function selectedLibRow() {
   return state.library.find((r) => libKey(r) === state.libSelected) || null;
 }
 
-function libRowStateText(r) {
-  if (r.state === "downloading") return `${Math.floor(Number(r.percent || 0))}%`;
+function libRowStateHtml(r) {
+  if (r.state === "downloading") return escapeHtml(`${Math.floor(Number(r.percent || 0))}%`);
+  if (r.state === "queued") return "Queued";
   if (r.state === "partial") {
     if (r.error) return "Failed";
-    return r.percent == null ? "Partial" : `Partial ${Math.floor(Number(r.percent))}%`;
+    return escapeHtml(r.percent == null ? "Partial" : `Partial ${Math.floor(Number(r.percent))}%`);
   }
-  if (r.active) return "Active";
+  if (r.active) {
+    const [dot, word] = { ready: ["ready", "Running"], loading: ["loading", "Loading"] }[state.llamaState] || ["offline", "Stopped"];
+    return `<span class="status-dot ${dot}" aria-hidden="true"></span>${word}`;
+  }
   if (r.state === "missing") return "Not downloaded";
   return "Ready";
 }
 
 function libRowSubText(r) {
   const parts = [r.quant];
-  if (r.state === "downloading" || (r.state === "partial" && r.percent != null)) {
+  if (r.state === "downloading" || r.state === "queued" || (r.state === "partial" && r.percent != null)) {
     parts.push(`${formatGb(r.done_bytes)} / ${formatGb(r.size_bytes)}`);
     const eta = r.state === "downloading" ? formatEta(r.eta_seconds) : "";
     if (eta) parts.push(eta);
@@ -432,7 +437,7 @@ function renderModelLibrary(models) {
   }
 
   const list = $("#model-list");
-  const sig = JSON.stringify([state.libSelected, rows]);
+  const sig = JSON.stringify([state.libSelected, state.llamaState, rows]);
   if (list && sig !== state.libSig) {
     state.libSig = sig;
     const focusedKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -441,10 +446,10 @@ function renderModelLibrary(models) {
           .map((r) => {
             const key = libKey(r);
             const meter =
-              r.state === "downloading"
+              r.state === "downloading" || r.state === "queued"
                 ? `<span class="meter"><span class="meter-fill bar-download" style="width:${Math.min(100, Math.max(0, Number(r.percent || 0)))}%"></span></span>`
                 : "";
-            return `<button type="button" class="mrow" role="radio" aria-checked="${key === state.libSelected}" data-key="${escapeHtml(key)}" title="${escapeHtml(r.repo)}"><span class="mname">${escapeHtml(r.alias)}</span><span class="mstate">${escapeHtml(libRowStateText(r))}</span><span class="msub">${escapeHtml(libRowSubText(r))}</span>${meter}</button>`;
+            return `<button type="button" class="mrow" role="radio" aria-checked="${key === state.libSelected}" data-key="${escapeHtml(key)}" title="${escapeHtml(r.repo)}"><span class="mname">${escapeHtml(r.alias)}</span><span class="mstate">${libRowStateHtml(r)}</span><span class="msub">${escapeHtml(libRowSubText(r))}</span>${meter}</button>`;
           })
           .join("")
       : `<p class="mlist-empty">No models</p>`;
@@ -477,13 +482,13 @@ function updateModelControls() {
   if (flags) flags.disabled = !r || busy;
 
   const delBtn = $("#btn-model-delete");
-  delBtn.disabled = !r || r.active || r.state === "missing" || r.state === "downloading" || busy;
+  delBtn.disabled = !r || r.active || r.state === "missing" || busy;
   renderModelDeleteConfirm();
 
   const pauseBtn = $("#btn-model-pause");
-  const resumable = r && r.state === "partial";
-  pauseBtn.textContent = r && r.state === "downloading" ? "Pause" : "Resume";
-  pauseBtn.classList.toggle("invisible", !(r && (r.state === "downloading" || resumable)));
+  const fetching = r && (r.state === "downloading" || r.state === "queued");
+  pauseBtn.textContent = fetching ? "Pause" : "Resume";
+  pauseBtn.classList.toggle("invisible", !(fetching || (r && r.state === "partial")));
   pauseBtn.disabled = busy;
 
   $("#btn-quant-switch").disabled = !r || r.active || r.state !== "ready" || busy;
@@ -509,7 +514,9 @@ function renderModelDeleteConfirm() {
     "beforeend",
     `<button type="button" class="btn-confirm" data-motion="countdown" style="--countdown-ms:${TM_CONFIRM_MS}ms;--countdown-elapsed:-${elapsed}ms"><span>Confirm delete</span></button>`
   );
-  group.querySelector(".btn-confirm").onclick = deleteSelectedModel;
+  const confirmBtn = group.querySelector(".btn-confirm");
+  confirmBtn.onclick = deleteSelectedModel;
+  confirmBtn.focus();
 }
 
 function cancelModelDeleteConfirm() {
@@ -527,7 +534,6 @@ function armModelDelete() {
   state.libConfirm = { key: libKey(r), expiresAt: Date.now() + TM_CONFIRM_MS };
   state.libConfirmTimer = setTimeout(cancelModelDeleteConfirm, TM_CONFIRM_MS);
   renderModelDeleteConfirm();
-  $("#model-delete-group .btn-confirm").focus();
 }
 
 async function libraryAction(url, body, doneText = "") {
@@ -541,8 +547,8 @@ async function libraryAction(url, body, doneText = "") {
       state.libStatus = extractErrorDetail(data, `HTTP ${res.status}`);
       return null;
     }
-    state.libStatus = doneText;
     if (data.models) renderModelLibrary(data.models);
+    state.libStatus = doneText;
     return data;
   } catch (err) {
     state.libStatus = err.message;
@@ -557,13 +563,14 @@ async function deleteSelectedModel() {
   const r = selectedLibRow();
   cancelModelDeleteConfirm();
   if (!r) return;
-  await libraryAction("/api/models/delete", { repo: r.repo, quant: r.quant });
+  const freed = r.state === "ready" ? r.size_bytes : r.done_bytes;
+  await libraryAction("/api/models/delete", { repo: r.repo, quant: r.quant }, `Deleted ${r.quant} · ${formatGb(freed)} freed`);
 }
 
 async function pauseOrResumeModel() {
   const r = selectedLibRow();
   if (!r) return;
-  if (r.state === "downloading") {
+  if (r.state === "downloading" || r.state === "queued") {
     await libraryAction("/api/models/pause", { repo: r.repo, quant: r.quant });
   } else {
     await libraryAction("/api/models/download", { repo: r.repo, quant: r.quant });
@@ -795,6 +802,7 @@ async function fetchStatus() {
     state.activeAlias = llama.model || cfg.model_alias || state.activeAlias;
     state.activeQuant = cfg.model_quant || state.activeQuant;
 
+    state.llamaState = llama.state || "offline";
     const labelMap = { ready: "Ready", loading: "Loading", offline: "Stopped" };
     $("#status-model").textContent = llama.model || cfg.model_alias || "Model";
     $("#status-label").textContent = labelMap[llama.state] || "Unknown";
@@ -4653,6 +4661,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#tm-proc-tbody").onclick = handleProcessActionClick;
   document.addEventListener("click", (ev) => {
     if (state.tmConfirm && !ev.target.closest("#tm-proc-tbody .action-group")) cancelTmConfirm();
+    if (state.libConfirm && !ev.target.closest("#model-delete-group")) cancelModelDeleteConfirm();
   });
 
   $("#btn-new-chat").onclick = () => startDraftChat();

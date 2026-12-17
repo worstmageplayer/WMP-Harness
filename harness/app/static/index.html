@@ -154,12 +154,12 @@
             <span class="label">Extra llama-server flags</span>
             <input type="text" id="model-flags" class="input mono" placeholder="None" spellcheck="false" autocomplete="off" />
           </label>
-          <div class="switch-row">
-            <span class="action-group" id="model-delete-group"><button type="button" id="btn-model-delete" class="btn-link danger">Delete</button></span>
-            <span class="switch-status" id="quant-switch-status" role="status" aria-live="polite"></span>
+          <div class="switch-row model-actions">
+            <span class="action-group" id="model-delete-group"><button type="button" id="btn-model-delete" class="btn-del">Delete</button></span>
             <button type="button" id="btn-model-pause" class="btn invisible">Pause</button>
             <button type="button" id="btn-quant-switch" class="btn" disabled>Switch</button>
           </div>
+          <p class="lib-status" id="quant-switch-status" role="status" aria-live="polite"></p>
         </div>
 
       </div>

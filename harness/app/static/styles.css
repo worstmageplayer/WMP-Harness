@@ -335,8 +335,16 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .msub { grid-column: 1 / -1; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mstate { min-width: 64px; font-size: 12px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
 .mlist-empty { padding: var(--s2); font-size: 13px; color: var(--text-3); }
-#model-delete-group { min-width: 104px; }
-.action-group.confirming > .btn-link { visibility: hidden; }
+.mstate .status-dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.model-actions > .btn { flex: none; }
+#btn-model-pause { margin-left: auto; }
+#model-delete-group { flex: none; }
+.btn-del { display: inline-flex; align-items: center; justify-content: center; min-width: 120px; height: var(--h-control); padding: 0 10px; background: transparent; border: 0; border-radius: var(--r); box-shadow: none; color: var(--text-2); font-size: 14px; font-weight: 400; cursor: pointer; }
+.btn-del:hover, .btn-del:focus-visible { color: var(--bad); background: var(--raised); box-shadow: var(--shadow); }
+.btn-del:disabled { color: var(--text-3); background: transparent; box-shadow: none; }
+#model-delete-group .btn-confirm { height: var(--h-control); padding: 0 10px; font-size: 14px; }
+.action-group.confirming > .btn-del { visibility: hidden; }
+.lib-status { min-height: 20px; margin: 0; font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add-model-result { display: flex; flex-direction: column; gap: var(--s4); }
 .qrow { display: grid; grid-template-columns: minmax(0, 1fr) 80px 80px; gap: var(--s2); align-items: center; width: 100%; height: var(--h-control); padding: 0 var(--s2); border: 0; border-radius: var(--r); background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; }
 .qrow > span:not(:first-child) { text-align: right; }

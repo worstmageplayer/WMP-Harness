@@ -460,8 +460,6 @@ def _models_payload() -> dict[str, Any]:
 async def _library_call(coro: Any) -> dict[str, Any]:
     try:
         result = await coro
-    except model_library.DownloadBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {**result, "models": await asyncio.to_thread(_models_payload)}

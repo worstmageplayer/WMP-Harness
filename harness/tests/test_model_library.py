@@ -122,6 +122,7 @@ class ModelLibraryTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         model_library._info_cache.clear()
         model_library._job = None
+        model_library._queue.clear()
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -206,20 +207,38 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertEqual(self._row("IQ3_S")["state"], "ready")
         self.assertEqual(json.loads(model_library.PROFILES_FILE.read_text())[REPO.lower()].get("pending"), None)
 
-    def test_disk_check_and_busy(self) -> None:
+    def test_disk_check_and_queue(self) -> None:
         with mock.patch.object(model_library, "_disk_free", return_value=10):
             with self.assertRaisesRegex(ValueError, "Not enough disk"):
                 asyncio.run(model_library.start_download(REPO, "IQ3_S"))
 
-        async def two():
+        async def queued():
             await model_library.start_download(REPO, "IQ3_S")
-            try:
-                with self.assertRaises(model_library.DownloadBusy):
-                    await model_library.start_download(REPO, "Q2_K")
-            finally:
-                await model_library.pause_download(REPO, "IQ3_S")
+            await model_library.start_download(REPO, "Q2_K")
+            states = {r["quant"]: r["state"] for r in model_library.library_rows(docker_control.get_models_catalog())}
+            self.assertEqual((states["IQ3_S"], states["Q2_K"]), ("downloading", "queued"))
+            first = model_library._job
+            await first.task
+            self.assertIsNot(model_library._job, first)
+            await model_library._job.task
 
-        asyncio.run(two())
+        asyncio.run(queued())
+        self.assertEqual((self._row("IQ3_S")["state"], self._row("Q2_K")["state"]), ("ready", "ready"))
+
+    def test_pause_queued_and_delete_while_downloading(self) -> None:
+        async def go():
+            await model_library.start_download(REPO, "IQ3_S")
+            await model_library.start_download(REPO, "Q2_K")
+            await model_library.pause_download(REPO, "Q2_K")
+            self.assertFalse(model_library._queue)
+            self.assertEqual(self._row("Q2_K")["state"], "partial")
+            await model_library.delete_quant(REPO, "IQ3_S")
+            self.assertFalse(model_library._job.running)
+
+        asyncio.run(go())
+        quants = {r["quant"] for r in model_library.library_rows(docker_control.get_models_catalog())}
+        self.assertNotIn("IQ3_S", quants)
+        self.assertIn("Q2_K", quants)
 
     def test_delete_quant_keeps_other_quants_and_refuses_active(self) -> None:
         self._download("IQ3_S")

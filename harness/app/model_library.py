@@ -33,10 +33,6 @@ class LibraryError(ValueError):
     pass
 
 
-class DownloadBusy(LibraryError):
-    pass
-
-
 def _key(repo: str) -> str:
     return repo.strip().lower()
 
@@ -330,6 +326,43 @@ class _Job:
 
 
 _job: _Job | None = None
+_queue: deque[tuple[str, str]] = deque()
+
+
+def _is_queued(repo: str, quant: str) -> bool:
+    return any(_key(r) == _key(repo) and q == quant for r, q in _queue)
+
+
+def _unqueue(repo: str, quant: str) -> None:
+    for item in [i for i in _queue if _key(i[0]) == _key(repo) and i[1] == quant]:
+        _queue.remove(item)
+
+
+def _begin(repo: str, quant: str, manifest: dict[str, Any]) -> None:
+    global _job
+    _job = _Job(repo, quant, manifest["rev"], manifest["files"])
+    _job.task = asyncio.create_task(_run(_job))
+
+
+def _start_next() -> None:
+    while _queue:
+        repo, quant = _queue.popleft()
+        manifest = _pending(repo).get(quant)
+        if manifest:
+            _begin(repo, quant, manifest)
+            return
+
+
+def _reserved_bytes() -> int:
+    models_dir = dc.resolve_models_dir()
+    total = 0
+    if _job is not None and _job.running:
+        total += max(0, _job.total - _job.done)
+    for repo, quant in _queue:
+        files = (_pending(repo).get(quant) or {}).get("files") or []
+        blobs = dc._repo_cache_dir(models_dir, repo) / "blobs"
+        total += sum(int(f["size"]) for f in files) - _present_bytes(blobs, files)
+    return total
 
 
 def _link(repo_dir: Path, rev: str, path: str, oid: str) -> None:
@@ -396,18 +429,19 @@ async def _run(job: _Job) -> None:
         _set_pending(job.repo, job.quant, None)
     except (OSError, httpx.HTTPError, LibraryError) as exc:
         job.error = str(exc) or type(exc).__name__
+    finally:
+        if _job is job:
+            _start_next()
 
 
 async def start_download(repo: str, quant: str, extra_args: str | None = None) -> dict[str, Any]:
-    global _job
     repo = dc.validate_repo_name(repo)
     quant = dc.validate_quant_name(quant)
     if extra_args is not None:
         extra_args = dc.validate_extra_args(extra_args.strip())
-    if _job is not None and _job.running:
-        if _job.matches(repo, quant):
-            return {"ok": True}
-        raise DownloadBusy(f"Already downloading {_job.quant}. Pause it first")
+    busy = _job is not None and _job.running
+    if (busy and _job.matches(repo, quant)) or _is_queued(repo, quant):
+        return {"ok": True}
 
     manifest = _pending(repo).get(quant)
     if not manifest:
@@ -422,9 +456,9 @@ async def start_download(repo: str, quant: str, extra_args: str | None = None) -
     blobs = dc._repo_cache_dir(models_dir, repo) / "blobs"
     total = sum(int(f["size"]) for f in manifest["files"])
     needed = total - _present_bytes(blobs, manifest["files"])
-    free = _disk_free(models_dir)
+    free = _disk_free(models_dir) - _reserved_bytes()
     if needed + _DISK_MARGIN_BYTES > free:
-        raise LibraryError(f"Not enough disk: needs {dc._format_gb(needed)}, {dc._format_gb(free)} free")
+        raise LibraryError(f"Not enough disk: needs {dc._format_gb(needed)}, {dc._format_gb(max(0, free))} free")
 
     models_dir.mkdir(parents=True, exist_ok=True)
     fields: dict[str, Any] = {}
@@ -432,12 +466,15 @@ async def start_download(repo: str, quant: str, extra_args: str | None = None) -
         fields["extra_args"] = extra_args
     _update_profile(repo, **fields)
     _set_pending(repo, quant, manifest)
-    _job = _Job(repo, quant, manifest["rev"], manifest["files"])
-    _job.task = asyncio.create_task(_run(_job))
+    if _job is not None and _job.running:
+        _queue.append((repo, quant))
+    else:
+        _begin(repo, quant, manifest)
     return {"ok": True, "repo": repo, "quant": quant}
 
 
 async def pause_download(repo: str, quant: str) -> dict[str, Any]:
+    _unqueue(repo, quant)
     job = _job
     if job is None or not job.matches(repo, quant) or not job.running:
         return {"ok": True}
@@ -591,7 +628,10 @@ def library_rows(catalog: dict[str, Any]) -> list[dict[str, Any]]:
         if pending:
             files = pending.get("files") or []
             total = sum(int(f["size"]) for f in files)
-            if job is not None and job.running:
+            if _is_queued(repo, quant):
+                done = _present_bytes(dc._repo_cache_dir(models_dir, repo) / "blobs", files)
+                row["state"] = "queued"
+            elif job is not None and job.running:
                 done, row["state"] = job.done, "downloading"
                 row["speed_bps"] = round(job.speed(), 1)
                 if row["speed_bps"] > 0:
