@@ -238,8 +238,6 @@ class ContinuationFlowTests(unittest.TestCase):
         self.assertTrue(all(p["max_tokens"] == 0 for p in PRESETS.values()))
 
     def test_max_tool_steps_pauses_cleanly_without_dropping_tools_and_resumes(self):
-        from app.main import LAST_STEP_NOTE
-
         tc1 = {"id": "call_1", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(1)\"}"}}
         tc2 = {"id": "call_2", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(2)\"}"}}
         tc3 = {"id": "call_3", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(3)\"}"}}
@@ -285,7 +283,7 @@ class ContinuationFlowTests(unittest.TestCase):
 
         sent = fake2.calls[0]["messages"]
         self.assertEqual(sent[-4]["tool_calls"], [tc1])
-        self.assertEqual(sent[-3]["content"], "TOOL RESULT" + LAST_STEP_NOTE)
+        self.assertEqual(sent[-3], {"role": "tool", "tool_call_id": "call_1", "content": "TOOL RESULT"})
         self.assertEqual(sent[-2]["tool_calls"], [tc2])
         self.assertEqual(sent[-1], {"role": "tool", "tool_call_id": "call_2", "content": "TOOL RESULT"})
 
@@ -296,9 +294,7 @@ class ContinuationFlowTests(unittest.TestCase):
         self.assertFalse(final["truncated"])
         self.assertIsNone(final["stop_reason"])
 
-    def test_model_is_warned_one_step_before_tool_step_limit(self):
-        from app.main import LAST_STEP_NOTE
-
+    def test_model_is_not_told_about_the_tool_step_limit(self):
         tc1 = {"id": "call_1", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(1)\"}"}}
         tc2 = {"id": "call_2", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"print(2)\"}"}}
         fake = FakeLlama(
@@ -314,7 +310,9 @@ class ContinuationFlowTests(unittest.TestCase):
         )
         statuses = [d for name, d in events if name == "status" and "limit" in d]
         self.assertEqual({d["limit"] for d in statuses}, {2})
-        self.assertEqual(fake.calls[1]["messages"][-1]["content"], "TOOL RESULT" + LAST_STEP_NOTE)
+        sent = fake.calls[1]["messages"]
+        self.assertEqual(sent[-1]["content"], "TOOL RESULT")
+        self.assertFalse(any("tool step" in str(m.get("content") or "").lower() for m in sent))
         self.assertEqual(self._messages()[-1]["tool_events"][0]["result"], "TOOL RESULT")
 
     def test_text_before_a_tool_call_is_kept_as_a_tool_note_not_the_answer(self):

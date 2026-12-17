@@ -1153,12 +1153,6 @@ def _tool_context(
     }
 
 
-LAST_STEP_NOTE = (
-    "\n\n[Harness] 1 tool step left. If you call another tool, the run pauses after it "
-    "until the user presses Continue."
-)
-
-
 async def _run_agent_turn(
     *,
     conv_id: str,
@@ -1328,9 +1322,6 @@ async def _run_agent_turn(
                         "content": result_text,
                     }
                 )
-
-            if step + 2 == end_step:
-                turn_messages[-1]["content"] += LAST_STEP_NOTE
 
             if step + 1 >= end_step:
                 next_continuation = {
