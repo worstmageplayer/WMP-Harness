@@ -1,0 +1,510 @@
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import httpx
+
+HARNESS_DIR = Path(__file__).resolve().parents[1]
+if str(HARNESS_DIR) not in sys.path:
+    sys.path.insert(0, str(HARNESS_DIR))
+
+from fastapi.testclient import TestClient
+
+from app import config, database as db, docker_control, llm_client, main, sandbox, system_monitor, tools
+from app.main import app
+
+REPO_ROOT = HARNESS_DIR.parent
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+class DockerStatusShapeTests(unittest.TestCase):
+    def _status(self, rc: int, stdout: str, stderr: str) -> dict:
+        with mock.patch.object(docker_control, "_run_cmd", mock.AsyncMock(return_value=(rc, stdout, stderr))):
+            return _run(docker_control.get_container_status())
+
+    def test_docker_missing(self):
+        self.assertEqual(
+            self._status(127, "", "Command not found: docker"),
+            {
+                "state": "docker_unavailable",
+                "running": False,
+                "available": False,
+                "status_text": "Docker daemon unavailable",
+                "detail": "Command not found: docker",
+                "image": None,
+                "container_id": None,
+                "started_at": None,
+            },
+        )
+
+    def test_container_not_created(self):
+        self.assertEqual(
+            self._status(1, "", "Error: No such object: wmp-llama-server"),
+            {
+                "state": "not_created",
+                "running": False,
+                "available": True,
+                "status_text": "Stopped (not created)",
+                "detail": "llama-server container is not running.",
+                "image": None,
+                "container_id": None,
+                "started_at": None,
+            },
+        )
+
+    def test_other_inspect_failure(self):
+        self.assertEqual(
+            self._status(2, "", ""),
+            {
+                "state": "docker_unavailable",
+                "running": False,
+                "available": False,
+                "status_text": "Docker check failed",
+                "detail": "docker inspect exited with code 2",
+                "image": None,
+                "container_id": None,
+                "started_at": None,
+            },
+        )
+
+    def test_bad_json(self):
+        self.assertEqual(
+            self._status(0, "not json", ""),
+            {
+                "state": "docker_unavailable",
+                "running": False,
+                "available": False,
+                "status_text": "Invalid docker inspect output",
+                "detail": "not json",
+                "image": None,
+                "container_id": None,
+                "started_at": None,
+            },
+        )
+
+    def test_exited_container(self):
+        payload = {
+            "Id": "abcdef1234567890",
+            "State": {"Status": "exited", "Running": False, "ExitCode": 3, "StartedAt": "x"},
+            "Config": {"Image": "img"},
+        }
+        self.assertEqual(
+            self._status(0, json.dumps(payload), ""),
+            {
+                "state": "exited",
+                "running": False,
+                "available": True,
+                "status_text": "Exited (3)",
+                "detail": "Exited (3)",
+                "image": "img",
+                "container_id": "abcdef123456",
+                "started_at": "x",
+            },
+        )
+
+
+class ComposeActionTests(unittest.TestCase):
+    STATUS = {"state": "running", "running": True}
+
+    def _call(self, fn, results):
+        calls = []
+
+        async def fake_run(*args, timeout=30.0):
+            calls.append((args, timeout))
+            return results.pop(0)
+
+        with (
+            mock.patch.object(docker_control, "_run_cmd", fake_run),
+            mock.patch.object(docker_control, "get_container_status", mock.AsyncMock(return_value=self.STATUS)),
+            mock.patch.object(Path, "mkdir"),
+        ):
+            return _run(fn()), calls
+
+    def test_start(self):
+        out, calls = self._call(docker_control.start_llama, [(0, "up", "")])
+        self.assertEqual(calls, [(("docker", "compose", "up", "-d", "llama-server"), 120.0)])
+        self.assertEqual(
+            out,
+            {"ok": True, "action": "start", "exit_code": 0, "stdout": "up", "stderr": "", "status": self.STATUS},
+        )
+
+    def test_restart(self):
+        out, calls = self._call(docker_control.restart_llama, [(1, "", "boom")])
+        self.assertEqual(
+            calls, [(("docker", "compose", "up", "-d", "--force-recreate", "llama-server"), 120.0)]
+        )
+        self.assertEqual(
+            out,
+            {"ok": False, "action": "restart", "exit_code": 1, "stdout": "", "stderr": "boom", "status": self.STATUS},
+        )
+
+    def test_stop_falls_back_to_compose_stop(self):
+        out, calls = self._call(docker_control.stop_llama, [(1, "", "weird"), (0, "stopped", "")])
+        self.assertEqual(
+            calls,
+            [
+                (("docker", "compose", "rm", "-sf", "llama-server"), 45.0),
+                (("docker", "compose", "stop", "llama-server"), 30.0),
+            ],
+        )
+        self.assertEqual(out["action"], "stop")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["stdout"], "stopped")
+
+    def test_stop_without_docker_does_not_retry(self):
+        out, calls = self._call(docker_control.stop_llama, [(127, "", "Command not found: docker")])
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(out["ok"])
+
+
+class TokenizeFallbackTests(unittest.TestCase):
+    def _tokenize(self, handler, texts):
+        transport = httpx.MockTransport(handler)
+        real_client = httpx.AsyncClient
+
+        def factory(*args, **kwargs):
+            kwargs["transport"] = transport
+            return real_client(*args, **kwargs)
+
+        with mock.patch.object(llm_client.httpx, "AsyncClient", factory):
+            return _run(llm_client.tokenize_texts(texts))
+
+    def test_exact_counts(self):
+        def handler(request):
+            body = json.loads(request.content)
+            return httpx.Response(200, json={"tokens": list(range(len(body["content"])))})
+
+        self.assertEqual(self._tokenize(handler, ["abc", "", "de"]), ([3, 0, 2], True))
+
+    def test_server_error_falls_back_to_estimate(self):
+        texts = ["a" * 38, "", "b" * 76]
+        counts, exact = self._tokenize(lambda request: httpx.Response(500), texts)
+        self.assertEqual(counts, [10, 0, 20])
+        self.assertFalse(exact)
+
+    def test_bad_payload_falls_back_to_estimate(self):
+        counts, exact = self._tokenize(lambda request: httpx.Response(200, json={"nope": 1}), ["a" * 38])
+        self.assertEqual(counts, [10])
+        self.assertFalse(exact)
+
+    def test_all_empty(self):
+        self.assertEqual(_run(llm_client.tokenize_texts(["", ""])), ([0, 0], True))
+
+
+class HistoryMessageTests(unittest.TestCase):
+    CONV = {
+        "id": "c1",
+        "messages": [
+            {"id": "m1", "role": "user", "content": "old"},
+            {"id": "m2", "role": "assistant", "content": "old reply"},
+            {"id": "m3", "role": "user", "content": "look", "attachments": [{"name": "a.txt", "content": "AAA"}]},
+            {"id": "m4", "role": "tool", "content": "skip"},
+            {"id": "m5", "role": "assistant", "content": "seen"},
+            {"id": "m6", "role": "user", "content": "", "attachments": [{"name": "b.txt", "content": "BBB"}]},
+        ],
+        "active_compaction": {"covered_message_ids": ["m1", "m2"], "summary_markdown": "  summary  "},
+    }
+
+    def test_history_with_compaction_and_attachments(self):
+        att_a = main.format_attachment_block("a.txt", "AAA")
+        att_b = main.format_attachment_block("b.txt", "BBB")
+        self.assertEqual(
+            main._build_history_messages(self.CONV, " sys "),
+            [
+                {"role": "system", "content": "sys"},
+                {"role": "system", "content": "[Compacted Conversation Memory]\nsummary"},
+                {"role": "user", "content": f"{att_a}\n\nlook"},
+                {"role": "assistant", "content": "seen"},
+                {"role": "user", "content": att_b},
+            ],
+        )
+
+    def test_history_stops_at_message(self):
+        msgs = main._build_history_messages(self.CONV, "", stop_at_message_id="m5")
+        self.assertEqual([m["role"] for m in msgs], ["system", "user"])
+
+    def test_new_user_turn_with_attachments(self):
+        conv = {"id": "c2", "messages": []}
+        att = main.AttachmentItem(name="n.md", content="NNN")
+        att_text = main.format_attachment_block("n.md", "NNN")
+        self.assertEqual(
+            main._build_llm_messages(conv, "", "hi", [att]),
+            [{"role": "user", "content": f"{att_text}\n\nhi"}],
+        )
+        self.assertEqual(
+            main._build_llm_messages(conv, "", "", [att]),
+            [{"role": "user", "content": att_text}],
+        )
+
+
+class RouteGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        root = Path(self.tmpdir.name)
+        self.ws_dir = root / "workspace"
+        self.ws_dir.mkdir()
+        (root / "outside.txt").write_text("secret", encoding="utf-8")
+        self.patches = [
+            mock.patch.object(db, "DATA_DIR", root),
+            mock.patch.object(db, "DB_PATH", root / "harness.db"),
+            mock.patch.object(db, "WORKSPACE_DIR", self.ws_dir),
+            mock.patch.object(tools, "WORKSPACE_DIR", self.ws_dir),
+        ]
+        for p in self.patches:
+            p.start()
+        _run(db.init_db())
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.client.close()
+        for p in self.patches:
+            p.stop()
+        self.tmpdir.cleanup()
+
+    def test_missing_conversation_is_404_everywhere(self):
+        cid = "doesnotexist"
+        calls = [
+            ("get", f"/api/conversations/{cid}", None),
+            ("patch", f"/api/conversations/{cid}", {"title": "x"}),
+            ("delete", f"/api/conversations/{cid}", None),
+            ("get", f"/api/conversations/{cid}/export", None),
+            ("post", f"/api/conversations/{cid}/auto-title", None),
+            ("post", f"/api/conversations/{cid}/context", {}),
+            ("post", f"/api/conversations/{cid}/compact/analyze", {}),
+            ("post", f"/api/conversations/{cid}/compact/preview", {}),
+            ("post", f"/api/conversations/{cid}/compact/apply", {}),
+            ("post", f"/api/conversations/{cid}/compact/undo", {}),
+            ("post", f"/api/conversations/{cid}/chat", {"message": "hi"}),
+            ("post", f"/api/conversations/{cid}/messages/m1/continue", {}),
+        ]
+        for method, url, body in calls:
+            with self.subTest(url=url, method=method):
+                kwargs = {"json": body} if body is not None else {}
+                res = getattr(self.client, method)(url, **kwargs)
+                self.assertEqual(res.status_code, 404)
+                self.assertEqual(res.json(), {"detail": "Conversation not found"})
+
+    def test_workspace_paths_stay_inside_workspace(self):
+        (self.ws_dir / "ok.txt").write_text("hello", encoding="utf-8")
+        self.assertEqual(self.client.get("/api/workspace/files/ok.txt").text, "hello")
+        for method in ("get", "delete"):
+            with self.subTest(method=method):
+                res = getattr(self.client, method)("/api/workspace/files/..%2Foutside.txt")
+                self.assertEqual(res.status_code, 400)
+                res = getattr(self.client, method)("/api/workspace/files/missing.txt")
+                self.assertEqual(res.status_code, 404)
+                self.assertEqual(res.json(), {"detail": "File not found"})
+        self.assertEqual(self.client.delete("/api/workspace/files/ok.txt").json(), {"deleted": True})
+        self.assertTrue((Path(self.tmpdir.name) / "outside.txt").exists())
+
+    def test_upload_size_limit(self):
+        with mock.patch.object(main, "MAX_UPLOAD_BYTES", 8):
+            for url in ("/api/attachments/extract", "/api/workspace/upload"):
+                with self.subTest(url=url):
+                    res = self.client.post(url, files={"file": ("big.txt", b"x" * 9, "text/plain")})
+                    self.assertEqual(res.status_code, 413)
+                    self.assertEqual(res.json(), {"detail": "File exceeds 0 MB upload limit"})
+            res = self.client.post("/api/workspace/upload", files={"file": ("small.txt", b"x" * 8, "text/plain")})
+            self.assertEqual(res.json(), {"path": "small.txt", "size": 8})
+
+    def test_sandbox_error_mapping(self):
+        cases = [
+            (FileNotFoundError("gone"), 404),
+            (sandbox.SandboxPolicyError("nope"), 403),
+            (ValueError("bad"), 400),
+        ]
+        for exc, code in cases:
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(sandbox, "get_handoff_diff", side_effect=exc):
+                    res = self.client.get("/api/sandbox/handoff/r1/diff")
+                self.assertEqual((res.status_code, res.json()), (code, {"detail": str(exc)}))
+                with mock.patch.object(sandbox, "merge_handoff", side_effect=exc):
+                    res = self.client.post("/api/sandbox/handoff/r1/merge", json={"confirm": True})
+                self.assertEqual((res.status_code, res.json()), (code, {"detail": str(exc)}))
+        for exc, code in [(sandbox.SandboxPolicyError("nope"), 400), (FileNotFoundError("gone"), 404)]:
+            with self.subTest(prune=type(exc).__name__):
+                with mock.patch.object(sandbox, "prune_workbenches", side_effect=exc):
+                    res = self.client.post("/api/sandbox/workbench/prune", json={"all": True})
+                self.assertEqual((res.status_code, res.json()), (code, {"detail": str(exc)}))
+
+    def test_bad_model_switch_is_400_without_side_effects(self):
+        with (
+            mock.patch.object(docker_control, "write_env_settings") as write,
+            mock.patch.object(docker_control, "restart_llama") as restart,
+        ):
+            for body in ({"quant": "../x"}, {"quant": "Q4", "model_repo": "no-slash"}):
+                with self.subTest(body=body):
+                    res = self.client.post("/api/models/switch", json=body)
+                    self.assertEqual(res.status_code, 400)
+            write.assert_not_called()
+            restart.assert_not_called()
+
+    def test_log_stream_headers(self):
+        async def fake_logs(tail=200):
+            yield "line one"
+
+        with mock.patch.object(main, "stream_llama_logs", fake_logs):
+            res = self.client.get("/api/docker/logs?tail=5")
+        self.assertEqual(res.headers["cache-control"], "no-cache")
+        self.assertEqual(res.headers["x-accel-buffering"], "no")
+        self.assertIn('event: log\ndata: {"line": "line one"}', res.text)
+        self.assertIn("event: done", res.text)
+
+    def test_empty_kill_request_is_400(self):
+        res = self.client.post("/api/system/kill", json={"pids": []})
+        self.assertEqual(res.status_code, 400)
+
+    def test_killing_the_harness_itself_is_refused(self):
+        res = self.client.post("/api/system/kill", json={"pids": [os.getpid()]})
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(res.json()["detail"]["refused"][0]["pid"], os.getpid())
+
+
+class ProcessGuardTests(unittest.TestCase):
+    def _classify(self, **overrides):
+        args = {
+            "pid": 4242,
+            "ppid": 100,
+            "name": "someapp",
+            "exe": "/usr/bin/someapp",
+            "cmdline": ["someapp"],
+            "uid": 1000,
+            "current_uid": 1000,
+            "self_and_ancestors": {10, 11},
+        }
+        args.update(overrides)
+        return system_monitor._classify_protection(**args)
+
+    def test_protection_rules(self):
+        self.assertEqual(self._classify(), (False, None))
+        self.assertTrue(self._classify(pid=1)[0])
+        self.assertTrue(self._classify(pid=11)[0])
+        self.assertTrue(self._classify(ppid=2)[0])
+        self.assertTrue(self._classify(uid=0)[0])
+        self.assertTrue(self._classify(uid=None)[0])
+        self.assertTrue(self._classify(name="pipewire", exe="")[0])
+        self.assertTrue(self._classify(name="systemd-logind", exe="")[0])
+        self.assertTrue(
+            self._classify(name="python3", cmdline=["python3", "-m", "uvicorn", "app.main:app"])[0]
+        )
+
+    def test_terminate_refuses_before_signalling_anything(self):
+        with mock.patch("psutil.Process.send_signal") as send:
+            with self.assertRaises(system_monitor.ProtectedProcessError) as ctx:
+                _run(system_monitor.terminate_pids([1, os.getpid()]))
+        send.assert_not_called()
+        self.assertEqual({r["pid"] for r in ctx.exception.refused}, {1, os.getpid()})
+
+
+class FetchUrlGuardTests(unittest.TestCase):
+    def test_blocks_local_and_non_http(self):
+        for url in ("http://127.0.0.1:8080/v1", "http://localhost/x", "http://[::1]/", "http://llama-server:8080/"):
+            with self.subTest(url=url):
+                self.assertEqual(
+                    _run(tools.execute_tool("fetch_url", {"url": url})),
+                    "Error: Fetching local/internal network addresses is blocked.",
+                )
+        self.assertEqual(
+            _run(tools.execute_tool("fetch_url", {"url": "file:///etc/passwd"})),
+            "Error: URL must start with http:// or https://",
+        )
+
+
+class LocalhostBindingTests(unittest.TestCase):
+    def test_launch_binds_loopback(self):
+        text = (REPO_ROOT / "launch.sh").read_text(encoding="utf-8")
+        self.assertIn("--host 127.0.0.1", text)
+        self.assertNotIn("0.0.0.0", text)
+
+    def test_compose_ports_bind_loopback(self):
+        lines = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8").splitlines()
+        ports = [ln.strip() for ln in lines if ln.strip().startswith('- "') and ":" in ln and "${" in ln]
+        self.assertTrue(ports)
+        for port in ports:
+            self.assertTrue(port.startswith('- "127.0.0.1:'), port)
+
+
+class SandboxRunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        root = Path(self.tmpdir.name)
+        self.ws_dir = root / "workspace"
+        self.wb_dir = root / "workbench"
+        (self.wb_dir / "r1").mkdir(parents=True)
+        self.patches = [
+            mock.patch.object(config, "WORKSPACE_DIR", self.ws_dir),
+            mock.patch.object(config, "WORKBENCH_DIR", self.wb_dir),
+            mock.patch.object(config, "SANDBOX_POLICY_PATH", root / "policy.json"),
+            mock.patch("shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmpdir.cleanup()
+
+    def _proc(self, results, returncode=0):
+        proc = mock.AsyncMock()
+        proc.returncode = returncode
+        proc.kill = mock.Mock()
+        proc.communicate = mock.AsyncMock(side_effect=results)
+        return proc
+
+    def test_python_output_is_truncated(self):
+        proc = self._proc([(b"o" * 10001, b"e" * 4001)])
+        with mock.patch("asyncio.create_subprocess_exec", return_value=proc) as exec_mock:
+            out = _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir, timeout=30))
+        self.assertEqual(exec_mock.call_args.kwargs["env"], {})
+        self.assertEqual(out["exit_code"], 0)
+        self.assertEqual(out["stdout"], "o" * 10000 + "\n[...truncated...]")
+        self.assertEqual(out["stderr"], "e" * 4000 + "\n[...truncated...]")
+        self.assertEqual(list(self.ws_dir.glob("*.py")), [])
+
+    def test_python_bwrap_failure_is_fail_closed(self):
+        proc = self._proc([(b"", b"bwrap: setting up uid map: Permission denied\n")], returncode=1)
+        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
+            with self.assertRaises(sandbox.SandboxUnavailableError):
+                _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir))
+
+    def test_python_timeout(self):
+        proc = self._proc([asyncio.TimeoutError(), (b"", b"")])
+        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
+            with self.assertRaises(TimeoutError) as ctx:
+                _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir, timeout=7))
+        self.assertEqual(str(ctx.exception), "Python execution timed out after 7 seconds.")
+        proc.kill.assert_called_once()
+
+    def test_shell_output_and_timeout(self):
+        proc = self._proc([(b"s" * 16001, b"")])
+        with mock.patch("asyncio.create_subprocess_exec", return_value=proc) as exec_mock:
+            out = _run(sandbox.sandbox_shell("r1", "ls", timeout=500))
+        self.assertEqual(exec_mock.call_args.kwargs["env"], {})
+        self.assertEqual(out["repo_name"], "r1")
+        self.assertEqual(out["stdout"], "s" * 16000 + "\n[...truncated...]")
+        self.assertEqual(out["stderr"], "")
+
+        proc = self._proc([asyncio.TimeoutError(), (b"", b"")])
+        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
+            with self.assertRaises(TimeoutError) as ctx:
+                _run(sandbox.sandbox_shell("r1", "ls", timeout=500))
+        self.assertEqual(str(ctx.exception), "Sandbox shell command timed out after 90s.")
+
+    def test_shell_bwrap_failure_is_fail_closed(self):
+        proc = self._proc([(b"", b"bwrap: Can't mount proc\n")], returncode=1)
+        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
+            with self.assertRaises(sandbox.SandboxUnavailableError):
+                _run(sandbox.sandbox_shell("r1", "ls"))
+
+
+if __name__ == "__main__":
+    unittest.main()
