@@ -315,35 +315,23 @@ async def tokenize_texts(texts: list[str]) -> tuple[list[int], bool]:
         if not text:
             counts[idx] = 0
             return True
-        if server_failed:
-            counts[idx] = estimate_token_count(text)
-            return False
-
-        async with sem:
-            if server_failed:
-                counts[idx] = estimate_token_count(text)
-                return False
-            try:
-                resp = await client.post(
-                    f"{llama_base_url}/tokenize",
-                    json={"content": text, "add_special": False},
-                )
-                if resp.status_code != 200:
+        if not server_failed:
+            async with sem:
+                if not server_failed:
+                    try:
+                        resp = await client.post(
+                            f"{llama_base_url}/tokenize",
+                            json={"content": text, "add_special": False},
+                        )
+                        tokens = resp.json().get("tokens") if resp.status_code == 200 else None
+                        if isinstance(tokens, list):
+                            counts[idx] = len(tokens)
+                            return True
+                    except Exception:
+                        pass
                     server_failed = True
-                    counts[idx] = estimate_token_count(text)
-                    return False
-                data = resp.json()
-                tokens = data.get("tokens")
-                if not isinstance(tokens, list):
-                    server_failed = True
-                    counts[idx] = estimate_token_count(text)
-                    return False
-                counts[idx] = len(tokens)
-                return True
-            except Exception:
-                server_failed = True
-                counts[idx] = estimate_token_count(text)
-                return False
+        counts[idx] = estimate_token_count(text)
+        return False
 
     try:
         async with httpx.AsyncClient(timeout=2.5) as client:

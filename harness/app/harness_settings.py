@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import hashlib
 import json
 import re
@@ -6,7 +7,7 @@ from typing import Any
 
 from . import database as db
 from . import sandbox
-from .config import PRESETS
+from .config import PRESETS, TOOL_GROUPS
 from .docker_control import read_env_settings, write_env_settings
 
 PARAM_KEYS = (
@@ -53,7 +54,7 @@ def preset_label(preset: dict[str, Any]) -> str:
 def find_preset(presets: dict[str, dict[str, Any]], value: Any) -> dict[str, Any] | None:
     wanted = str(value).strip().lower()
     return next(
-        (p for p in presets.values() if wanted in (p["id"], p["name"].lower(), preset_label(p).lower())),
+        (p for p in presets.values() if wanted in (p["id"], p["name"].lower())),
         None,
     )
 
@@ -168,15 +169,12 @@ def _number(name: str, value: Any) -> Any:
     return num
 
 
-def _tool_groups() -> dict[str, str]:
-    from .tools import TOOL_GROUPS
-
-    return {g["id"]: g["name"] for g in TOOL_GROUPS}
+TOOL_GROUP_NAMES = {g["id"]: g["name"] for g in TOOL_GROUPS}
 
 
 def setting_names(presets: dict[str, dict[str, Any]]) -> dict[str, str]:
     preset_ids = ", ".join(presets)
-    groups = ", ".join(f"tools.{g}" for g in _tool_groups())
+    groups = ", ".join(f"tools.{g}" for g in TOOL_GROUP_NAMES)
     return {
         "preset": f"this chat's preset, one of: {preset_ids}. Replaces all chat values below.",
         "thinking": "on or off",
@@ -201,11 +199,10 @@ async def plan_changes(
     source: str = "user",
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[str]]:
     presets = await all_presets()
-    groups = _tool_groups()
     chat_before = await chat_snapshot(conv) if conv else None
     harness_before = await harness_snapshot()
-    chat_after = json.loads(json.dumps(chat_before)) if chat_before else None
-    harness_after = json.loads(json.dumps(harness_before))
+    chat_after = copy.deepcopy(chat_before) if chat_before else None
+    harness_after = copy.deepcopy(harness_before)
     items: list[dict[str, Any]] = []
     errors: list[str] = []
 
@@ -237,7 +234,7 @@ async def plan_changes(
                         raise SettingError(f"Unknown preset {value!r}")
                     old_prompt = chat_after["system_prompt"]
                     old_preset = presets.get(chat_after["preset"], {})
-                    snapshot_before = json.loads(json.dumps(chat_after))
+                    snapshot_before = copy.deepcopy(chat_after)
                     chat_after.update(preset_params(match))
                     if old_prompt.strip() == str(old_preset.get("system_prompt", "")).strip():
                         chat_after["system_prompt"] = match["system_prompt"]
@@ -262,7 +259,7 @@ async def plan_changes(
                     chat_after[key] = new
                 else:
                     gid = name.split(".", 1)[1]
-                    if gid not in groups:
+                    if gid not in TOOL_GROUP_NAMES:
                         raise SettingError(f"Unknown tool group {gid!r}")
                     on = _bool(value)
                     tools = list(chat_after["enabled_tools"])
@@ -271,7 +268,7 @@ async def plan_changes(
                         tools.append(gid)
                     if not on and was:
                         tools.remove(gid)
-                    item("chat", name, groups[gid], was, on, on)
+                    item("chat", name, TOOL_GROUP_NAMES[gid], was, on, on)
                     chat_after["enabled_tools"] = tools
             elif name == "default_preset":
                 match = find_preset(presets, value)
@@ -352,7 +349,7 @@ def _overlay(
     end: dict[str, Any],
     touched: dict[str, list[str]],
 ) -> dict[str, Any]:
-    out = json.loads(json.dumps(current))
+    out = copy.deepcopy(current)
     for scope, keys in touched.items():
         out.setdefault(scope, {})
         for k in keys:
@@ -504,7 +501,7 @@ async def save_preset(
     name = " ".join(str(name).split())[:PRESET_NAME_MAX]
     if not name:
         raise SettingError("Preset name is required")
-    taken = {n.lower() for p in PRESETS.values() for n in (p["name"], preset_label(p), p["id"])}
+    taken = {n.lower() for p in PRESETS.values() for n in (p["name"], p["id"])}
     if name.lower() in taken:
         raise SettingError("That name is taken by a built-in preset")
     if snapshot is not None:

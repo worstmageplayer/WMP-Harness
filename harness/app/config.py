@@ -128,6 +128,51 @@ DB_PATH = DATA_DIR / "harness.db"
 
 MAX_TOOL_STEPS = _safe_int(get_env("MAX_TOOL_STEPS", "6"), 6)
 
+TOOL_GROUPS: list[dict[str, str]] = [
+    {
+        "id": "web_search",
+        "name": "Web search",
+        "description": "Search the live web via DuckDuckGo (no API key required).",
+    },
+    {
+        "id": "fetch_url",
+        "name": "Fetch webpage",
+        "description": "Download and read text from a specific URL.",
+    },
+    {
+        "id": "run_python",
+        "name": "Python sandbox",
+        "description": "Run Python scripts inside ./data/workspace in a network-isolated bwrap sandbox (30s timeout).",
+    },
+    {
+        "id": "workspace_files",
+        "name": "Workspace files",
+        "description": "List, read, and write files inside ./data/workspace.",
+    },
+    {
+        "id": "repo_sandbox",
+        "name": "Repo sandbox",
+        "description": "Read whitelisted git repos and propose, edit, test, and hand off changes in an isolated NVMe workbench.",
+    },
+    {
+        "id": "get_datetime",
+        "name": "Date and time",
+        "description": "Let the model check the current local/UTC date and time.",
+    },
+    {
+        "id": "harness_help",
+        "name": "Harness help",
+        "description": "Let the model read the WMP Harness guide and its live settings to answer questions about the harness.",
+    },
+    {
+        "id": "harness_settings",
+        "name": "Change settings",
+        "description": "Let the model change this chat's settings when you ask. Harness-wide changes wait for you to press Apply.",
+    },
+]
+
+_HELP_HINT = "For questions about WMP Harness or its current settings/status, call harness_help or harness_status."
+
 PRESETS: dict[str, dict[str, Any]] = {
     "thinking": {
         "id": "thinking",
@@ -147,7 +192,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "Be clear, accurate, and practical. When tools are enabled and genuinely helpful "
             "(such as verifying current facts, running calculations/Python, or reading/writing workspace files), "
             "use them cleanly and summarize the results. "
-            "For questions about WMP Harness or its current settings/status, call harness_help or harness_status."
+            + _HELP_HINT
         ),
     },
     "fast": {
@@ -166,7 +211,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "system_prompt": (
             "You are a concise, helpful local AI assistant. "
             "Give direct, well-structured answers without unnecessary filler. "
-            "For questions about WMP Harness or its current settings/status, call harness_help or harness_status."
+            + _HELP_HINT
         ),
     },
     "coding": {
@@ -187,7 +232,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "execution sandbox and a persistent workspace directory (./data/workspace). "
             "Write clean, production-quality code. When helpful, test your code with run_python "
             "or save scripts/files into the workspace so the user can inspect and download them. "
-            "For questions about WMP Harness or its current settings/status, call harness_help or harness_status."
+            + _HELP_HINT
         ),
     },
     "sandbox": {
@@ -223,7 +268,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "   - If merge conflicts occur (during stale-clone sync or after a human merge abort), resolve conflicts inside the workbench, re-run tests, and commit the merge resolution.\n"
             "6. Multi-Repo Sessions: Each repository has its own independent workbench folder; always pass explicit repo_name and generate separate handoffs per repo.\n"
             "7. Handoff: Verify the workbench working tree is clean with at least 1 commit ahead of the target branch, then call sandbox_handoff(repo_name, summary, tests_ran, test_notes).\n\n"
-            "For questions about WMP Harness or its current settings/status, call harness_help or harness_status."
+            + _HELP_HINT
         ),
     },
 }

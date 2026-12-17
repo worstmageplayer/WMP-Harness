@@ -10,51 +10,8 @@ import httpx
 from bs4 import BeautifulSoup
 
 from . import harness_help, harness_settings, sandbox
-from .config import WORKSPACE_DIR
+from .config import TOOL_GROUPS, WORKSPACE_DIR
 from .file_extract import extract_text_from_bytes
-
-TOOL_GROUPS: list[dict[str, str]] = [
-    {
-        "id": "web_search",
-        "name": "Web search",
-        "description": "Search the live web via DuckDuckGo (no API key required).",
-    },
-    {
-        "id": "fetch_url",
-        "name": "Fetch webpage",
-        "description": "Download and read text from a specific URL.",
-    },
-    {
-        "id": "run_python",
-        "name": "Python sandbox",
-        "description": "Run Python scripts inside ./data/workspace in a network-isolated bwrap sandbox (30s timeout).",
-    },
-    {
-        "id": "workspace_files",
-        "name": "Workspace files",
-        "description": "List, read, and write files inside ./data/workspace.",
-    },
-    {
-        "id": "repo_sandbox",
-        "name": "Repo sandbox",
-        "description": "Read whitelisted git repos and propose, edit, test, and hand off changes in an isolated NVMe workbench.",
-    },
-    {
-        "id": "get_datetime",
-        "name": "Date and time",
-        "description": "Let the model check the current local/UTC date and time.",
-    },
-    {
-        "id": "harness_help",
-        "name": "Harness help",
-        "description": "Let the model read the WMP Harness guide and its live settings to answer questions about the harness.",
-    },
-    {
-        "id": "harness_settings",
-        "name": "Change settings",
-        "description": "Let the model change this chat's settings when you ask. Harness-wide changes wait for you to press Apply.",
-    },
-]
 
 _HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
 

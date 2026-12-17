@@ -406,9 +406,6 @@ async def _sandbox(include_paths: bool = False) -> dict[str, Any]:
 
 
 async def _presets() -> dict[str, Any]:
-    from .tools import TOOL_GROUPS
-
-    group_names = {g["id"]: g["name"] for g in TOOL_GROUPS}
     try:
         presets = await harness_settings.all_presets()
         default_id = await db.get_app_setting("default_preset", "thinking")
@@ -428,7 +425,7 @@ async def _presets() -> dict[str, Any]:
                 "presence_penalty": p.get("presence_penalty"),
                 "max_output_tokens": p.get("max_tokens") or "no limit",
                 "tool_steps": p.get("max_tool_steps"),
-                "tools": [group_names.get(t, t) for t in p.get("default_tools") or []],
+                "tools": [harness_settings.TOOL_GROUP_NAMES.get(t, t) for t in p.get("default_tools") or []],
             }
         )
     default = presets.get(default_id) or {}

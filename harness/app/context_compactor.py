@@ -336,14 +336,10 @@ def _format_bounded_transcript(
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Robustly extract a JSON object from LLM output, handling think tags and code fences."""
+    """Robustly extract a JSON object from LLM output, handling code fences."""
     if not raw_text:
         return None
     text = raw_text.strip()
-    if "<think>" in text and "</think>" in text:
-        stripped = re.sub(r"<think>[\s\S]*?</think>", "", text).strip()
-        if stripped:
-            text = stripped
 
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
     if fence_match:
