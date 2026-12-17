@@ -46,7 +46,7 @@ Tools are toggled per chat in Parameters > Tools. The model only sees tools that
 - Date and time (`get_datetime`): current local and UTC time.
 - Web search (`web_search`): DuckDuckGo search, no API key needed.
 - Fetch webpage (`fetch_url`): downloads a URL and returns its readable text.
-- Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit.
+- Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit. Very long output comes back as its start and end with a note in the middle; the code itself always runs in full.
 - Workspace files (`workspace_list`, `workspace_read`, `workspace_write`): files in `./data/workspace`.
 - Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones (see the sandbox topic).
 - Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state. `harness_status` parts: `overview` (server, model, this chat's settings), `presets` (every preset's values and tools), `system` (CPU, RAM, GPU, disk), `models` (downloaded models, quants, sizes, max context estimate), `sandbox` (folders, repos, workbench branches, pending changes, limits) and `all`.

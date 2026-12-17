@@ -3708,7 +3708,7 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
           `<span class="live-prog">${live.progress.processed.toLocaleString()} / ${live.progress.total.toLocaleString()}</span>`,
       );
     }
-    if (live.phase === "Thinking" || live.phase === "Writing") {
+    if (live.phase === "Thinking" || live.phase.startsWith("Writing")) {
       const window = Math.min(2, sec);
       const rate = window >= 0.5 ? live.stamps.length / window : 0;
       parts.push(
@@ -3826,6 +3826,9 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
           countToken();
           accContent += payload.text || "";
           scheduleMarkdownRender();
+        } else if (evName === "tool_call_delta") {
+          setPhase(`Writing ${payload.name || "tool call"}`);
+          countToken();
         } else if (evName === "tool_call") {
           setPhase(`Running ${payload.name || "tool"}`);
           const narration = accContent.slice(stepStart).trim();

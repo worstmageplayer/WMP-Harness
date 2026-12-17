@@ -1153,6 +1153,14 @@ def _tool_context(
     }
 
 
+TOOL_CALL_CUT_OFF = (
+    "Error: this tool call was cut off before its arguments were complete, because the reply ran out of room "
+    "(the context window filled up, or the Max output limit was reached). Nothing was run and nothing was written. "
+    "Split the work into smaller calls, for example several smaller files."
+)
+TOOL_ARGS_INVALID = "Error: the arguments for this call were not valid JSON, so nothing was run."
+
+
 def _step_record(thinking: str, thinking_sec: float, note: str = "") -> dict[str, Any]:
     return {"thinking": thinking.strip(), "thinking_sec": round(thinking_sec, 1), "note": note, "tools": []}
 
@@ -1234,6 +1242,8 @@ async def _run_agent_turn(
                     yield _sse("thinking_delta", {"text": ev["text"]})
                 elif etype == "content_delta":
                     yield _sse("content_delta", {"text": ev["text"]})
+                elif etype == "tool_call_delta":
+                    yield _sse("tool_call_delta", {"name": ev["name"]})
                 elif etype == "prompt_progress":
                     yield _sse("prompt_progress", {k: ev[k] for k in ("processed", "total", "cache")})
                 elif etype == "completion_end":
@@ -1254,7 +1264,8 @@ async def _run_agent_turn(
                 raw_thinking = (prefill.get("thinking") or "") + raw_thinking
                 raw_content = (prefill.get("content") or "") + raw_content
 
-            if finish_reason == "length":
+            cut_off = finish_reason == "length" and bool(step_tool_calls)
+            if finish_reason == "length" and not cut_off:
                 next_continuation = {
                     "reason": "length",
                     "turn_messages": turn_messages,
@@ -1284,6 +1295,11 @@ async def _run_agent_turn(
 
             step_note = raw_content.strip()
             step_record = _step_record(raw_thinking, step_think_sec, step_note)
+            if cut_off:
+                step_tool_calls = [
+                    {**tc, "function": {"name": (tc.get("function") or {}).get("name", ""), "arguments": "{}"}}
+                    for tc in step_tool_calls
+                ]
 
             turn_messages.append(
                 {
@@ -1297,12 +1313,14 @@ async def _run_agent_turn(
                 fn = tc.get("function") or {}
                 tool_name = fn.get("name", "")
                 raw_args = fn.get("arguments", "{}")
+                args_invalid = False
                 try:
                     parsed_args = json.loads(raw_args) if raw_args else {}
                     if not isinstance(parsed_args, dict):
                         parsed_args = {"raw": parsed_args}
                 except json.JSONDecodeError:
                     parsed_args = {"raw": raw_args}
+                    args_invalid = True
 
                 yield _sse(
                     "status",
@@ -1319,9 +1337,14 @@ async def _run_agent_turn(
                     },
                 )
 
-                result_text = await execute_tool(tool_name, parsed_args, tool_context)
-                if harness_settings.taints(tool_name):
-                    tool_context["untrusted_input"] = True
+                if cut_off:
+                    result_text = TOOL_CALL_CUT_OFF
+                elif args_invalid:
+                    result_text = TOOL_ARGS_INVALID
+                else:
+                    result_text = await execute_tool(tool_name, parsed_args, tool_context)
+                    if harness_settings.taints(tool_name):
+                        tool_context["untrusted_input"] = True
                 for ev_name, ev_data in tool_context.pop("events", []):
                     yield _sse(ev_name, ev_data)
 
@@ -1346,6 +1369,20 @@ async def _run_agent_turn(
                 )
 
             steps.append(step_record)
+
+            if cut_off:
+                next_continuation = {
+                    "reason": "length",
+                    "turn_messages": turn_messages,
+                    "thinking_parts": thinking_parts,
+                    "content_parts": content_parts,
+                    "tool_events": recorded_tool_events,
+                    "partial": None,
+                    "step": step + 1,
+                    "thinking_sec": thinking_sec,
+                    "untrusted_input": bool(tool_context.get("untrusted_input")),
+                }
+                break
 
             if step + 1 >= end_step:
                 next_continuation = {

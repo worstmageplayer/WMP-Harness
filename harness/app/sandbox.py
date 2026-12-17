@@ -1068,7 +1068,16 @@ def _is_bwrap_startup_failure(returncode: int, stderr: str) -> bool:
 
 
 def _clip(text: str, limit: int) -> str:
-    return text[:limit] + ("\n[...truncated...]" if len(text) > limit else "")
+    if len(text) <= limit:
+        return text
+    head = limit // 2
+    tail = limit - head
+    omitted = len(text) - limit
+    return (
+        text[:head]
+        + f"\n[... {omitted:,} characters of output omitted here to fit the display limit. The program ran in full. ...]\n"
+        + text[-tail:]
+    )
 
 
 async def _run_sandboxed(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str) -> tuple[int, str, str]:
@@ -1750,7 +1759,7 @@ def sandbox_read_file(path: str, start_line: int = 1, end_line: int = 300) -> di
     sliced = lines[s_line - 1 : e_line]
     body = "\n".join(sliced)
     if len(body) > 24000:
-        body = body[:24000] + "\n[...truncated to 24,000 characters...]"
+        body = body[:24000] + "\n[...only the first 24,000 characters of these lines are shown. The file on disk is complete; read a smaller line range to see the rest...]"
 
     return {
         "path": str(target),

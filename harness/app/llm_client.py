@@ -129,6 +129,7 @@ async def stream_chat_completion(
     Streams normalized events from llama-server /v1/chat/completions:
       - {"type": "thinking_delta", "text": "..."}
       - {"type": "content_delta", "text": "..."}
+      - {"type": "tool_call_delta", "name": "..."}  (one per streamed piece of tool-call arguments)
       - {"type": "prompt_progress", "processed": n, "total": n, "cache": n}
       - {"type": "completion_end", "content": "...", "thinking": "...", "raw_content": "...",
          "raw_thinking": "...", "finish_reason": "...", "tool_calls": [...], "metrics": {...}}
@@ -249,7 +250,10 @@ async def stream_chat_completion(
                     if fn.get("name"):
                         entry["function"]["name"] += fn["name"]
                     if fn.get("arguments"):
+                        if t_first_token is None:
+                            t_first_token = time.perf_counter()
                         entry["function"]["arguments"] += fn["arguments"]
+                        yield {"type": "tool_call_delta", "name": entry["function"]["name"]}
 
     for kind, piece in splitter.flush():
         if kind == "thinking":

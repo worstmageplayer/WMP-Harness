@@ -600,7 +600,11 @@ async def _tool_workspace_read(path: str) -> str:
         return extracted["content"]
     text = target.read_text(encoding="utf-8", errors="replace")
     if len(text) > 32000:
-        text = text[:32000] + "\n\n[...truncated to 32,000 characters...]"
+        text = (
+            text[:32000]
+            + f"\n\n[...only the first 32,000 of {len(text):,} characters are shown. "
+            "The file on disk is complete; use run_python to read the rest...]"
+        )
     return text
 
 

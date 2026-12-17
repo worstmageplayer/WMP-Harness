@@ -126,6 +126,17 @@ class StreamPayloadTests(unittest.TestCase):
         self.assertEqual(progress[0]["total"], 100)
         self.assertIn("model", events[-1]["metrics"])
 
+    def test_tool_call_arguments_stream_as_deltas(self):
+        _, events = self._run_stream(
+            [
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "workspace_write", "arguments": "{\"path\": "}}]}}]},
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "\"a.py\"}"}}]}, "finish_reason": "tool_calls"}]},
+            ]
+        )
+        deltas = [e for e in events if e["type"] == "tool_call_delta"]
+        self.assertEqual([e["name"] for e in deltas], ["workspace_write", "workspace_write"])
+        self.assertEqual(events[-1]["tool_calls"][0]["function"]["arguments"], "{\"path\": \"a.py\"}")
+
 
 class ContinuationFlowTests(unittest.TestCase):
     def setUp(self):
@@ -222,6 +233,56 @@ class ContinuationFlowTests(unittest.TestCase):
         self.assertEqual(final["thinking"], "need to run code\n\n---\n\ngot 1")
         self.assertEqual(len(final["tool_events"]), 1)
         self.assertFalse(final["truncated"])
+
+    def test_tool_call_cut_off_by_length_is_not_run_and_model_is_told(self):
+        cut = {
+            "id": "call_big",
+            "type": "function",
+            "function": {"name": "workspace_write", "arguments": "{\"path\": \"gen.py\", \"content\": \"import os\\nfor"},
+        }
+        fake = FakeLlama(
+            [{"thinking_deltas": ["write it"], "content_deltas": ["Writing gen.py:"], "tool_calls": [cut], "finish_reason": "length"}]
+        )
+        with mock.patch.object(main, "stream_chat_completion", fake), mock.patch.object(
+            main, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
+        ) as tool:
+            res = self.client.post(f"/api/conversations/{self.conv['id']}/chat", json={"message": "go"})
+        events = _parse_sse(res.text)
+        tool.assert_not_called()
+        done = dict(events)["done"]
+        self.assertTrue(done["truncated"])
+        self.assertEqual(done["stop_reason"], "length")
+        self.assertEqual(dict(events)["tool_result"]["result"], main.TOOL_CALL_CUT_OFF)
+
+        msg = self._messages()[-1]
+        self.assertEqual(msg["tool_events"][0]["arguments"], {})
+        self.assertEqual(msg["tool_events"][0]["note"], "Writing gen.py:")
+        self.assertEqual(msg["content"], "")
+
+        fake2 = FakeLlama([{"content_deltas": ["Splitting it up."]}])
+        self._continue(done["message_id"], fake2)
+        sent = fake2.calls[0]["messages"]
+        self.assertFalse(fake2.calls[0]["continue_final_message"])
+        self.assertEqual(sent[-2]["tool_calls"][0]["function"], {"name": "workspace_write", "arguments": "{}"})
+        self.assertEqual(sent[-1], {"role": "tool", "tool_call_id": "call_big", "content": main.TOOL_CALL_CUT_OFF})
+        final = self._messages()[-1]
+        self.assertEqual(final["content"], "Splitting it up.")
+        self.assertFalse(final["truncated"])
+
+    def test_invalid_tool_arguments_are_not_run(self):
+        bad = {"id": "call_bad", "type": "function", "function": {"name": "run_python", "arguments": "{\"code\": \"pri"}}
+        fake = FakeLlama(
+            [
+                {"tool_calls": [bad], "finish_reason": "tool_calls"},
+                {"content_deltas": ["ok"]},
+            ]
+        )
+        with mock.patch.object(main, "stream_chat_completion", fake), mock.patch.object(
+            main, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
+        ) as tool:
+            res = self.client.post(f"/api/conversations/{self.conv['id']}/chat", json={"message": "go"})
+        tool.assert_not_called()
+        self.assertEqual(dict(_parse_sse(res.text))["tool_result"]["result"], main.TOOL_ARGS_INVALID)
 
     def test_continue_can_be_truncated_again(self):
         fake = FakeLlama([{"thinking_deltas": ["a "], "finish_reason": "length"}])
