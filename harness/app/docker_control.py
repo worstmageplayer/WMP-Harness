@@ -82,7 +82,6 @@ REPO_CURATED_QUANTS: dict[str, tuple[dict[str, Any], ...]] = {
         },
     ),
 }
-CURATED_QUANT_PRESETS: tuple[dict[str, Any], ...] = REPO_CURATED_QUANTS["unsloth/qwen4-35b-a3b-gguf"]
 
 
 def get_curated_quants_for_repo(model_repo: str) -> tuple[dict[str, Any], ...]:
@@ -1024,11 +1023,6 @@ async def switch_model(
     }
 
 
-async def switch_model_quant(quant: str) -> dict[str, Any]:
-    """Backwards-compatible wrapper to switch MODEL_QUANT within the active repo."""
-    return await switch_model(quant=quant)
-
-
 MODEL_MAX_CTX = 262144
 MIN_CTX = 4096
 _CTX_PRESETS: tuple[int, ...] = (16384, 32768, 65536, 131072)
@@ -1037,7 +1031,7 @@ _CTX_PRESETS: tuple[int, ...] = (16384, 32768, 65536, 131072)
 def _resolve_quant_footprint_gb(
     quant: str,
     quants_list: list[dict[str, Any]],
-    model_repo: str | None = None,
+    model_repo: str,
 ) -> float:
     for item in quants_list:
         if item.get("id") == quant:
@@ -1045,11 +1039,10 @@ def _resolve_quant_footprint_gb(
                 return float(item["size_gb"])
             if item.get("est_gb") is not None and float(item["est_gb"]) > 0:
                 return float(item["est_gb"])
-    curated = get_curated_quants_for_repo(model_repo) if model_repo is not None else CURATED_QUANT_PRESETS
-    for preset in curated:
+    for preset in get_curated_quants_for_repo(model_repo):
         if preset["id"] == quant:
             return float(preset["est_gb"])
-    if model_repo is None or model_repo.strip().lower() == "unsloth/qwen4-35b-a3b-gguf":
+    if model_repo.strip().lower() == "unsloth/qwen4-35b-a3b-gguf":
         return 29.0
     return 16.0
 

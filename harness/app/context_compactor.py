@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .config import get_runtime_config
+from .file_extract import format_attachment_block
 from .llm_client import chat_completion_once, get_llama_status, tokenize_texts
 
 FIDELITY_LEVELS: tuple[str, ...] = ("preserve_intent", "standard", "vague", "discard")
@@ -54,13 +55,6 @@ def _make_preview(text: str, limit: int = 180) -> str:
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
 
 
-from .file_extract import format_attachment_block
-
-
-def _format_attachment_block(name: str, content: str) -> str:
-    return format_attachment_block(name, content)
-
-
 def format_compacted_memory_system_text(summary_markdown: str) -> str:
     cleaned = (summary_markdown or "").strip()
     if not cleaned:
@@ -99,7 +93,6 @@ async def compute_context_usage(
     tool_schemas: list[dict[str, Any]] | None = None,
     draft_text: str = "",
     draft_attachments: list[dict[str, Any]] | None = None,
-    llama_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Compute live context window token usage & per-turn breakdown for a conversation.
@@ -145,21 +138,18 @@ async def compute_context_usage(
         if m.get("role") == "user":
             for a in m.get("attachments") or []:
                 att_refs.append((len(texts), a))
-                texts.append(_format_attachment_block(a.get("name", "file"), a.get("content", "")))
+                texts.append(format_attachment_block(a.get("name", "file"), a.get("content", "")))
         msg_att_indices.append(att_refs)
 
     draft_att_indices: list[int] = []
     for a in draft_att_list:
         draft_att_indices.append(len(texts))
-        texts.append(_format_attachment_block(a.get("name", "file"), a.get("content", "")))
+        texts.append(format_attachment_block(a.get("name", "file"), a.get("content", "")))
 
-    if llama_status is None:
-        llama_status, (tok_counts, exact) = await asyncio.gather(
-            get_llama_status(),
-            tokenize_texts(texts),
-        )
-    else:
-        tok_counts, exact = await tokenize_texts(texts)
+    llama_status, (tok_counts, exact) = await asyncio.gather(
+        get_llama_status(),
+        tokenize_texts(texts),
+    )
 
     live_n_ctx = llama_status.get("n_ctx") if isinstance(llama_status, dict) else None
     if llama_status and llama_status.get("state") == "ready" and isinstance(live_n_ctx, int) and live_n_ctx > 0:

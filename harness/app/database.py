@@ -422,12 +422,6 @@ async def _fetch_active_compaction(db: aiosqlite.Connection, conv_id: str) -> di
     return _row_to_compaction(row)
 
 
-async def get_active_compaction(conv_id: str) -> dict[str, Any] | None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        return await _fetch_active_compaction(db, conv_id)
-
-
 async def save_compaction(
     conv_id: str,
     *,

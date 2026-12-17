@@ -3,7 +3,6 @@ const state = {
   sidebarCollapsed: false,
   convSearch: "",
   drawerVisible: true,
-  drawerTab: "controls",
   conversations: [],
   activeConvId: null,
   presets: {},
@@ -95,37 +94,6 @@ function deriveModelAliasFromRepo(repo) {
   if (!tail) return "";
   return tail.replace(/[-_]gguf$/i, "").replace(/^[-_]+|[-_]+$/g, "") || tail;
 }
-
-const STARTERS = [
-  {
-    icon: "git-branch",
-    preset: "sandbox",
-    title: "Inspect & edit a repo in Sandbox",
-    desc: "Explore a whitelisted repo in an air-gapped NVMe workbench clone.",
-    prompt: "List my whitelisted git repositories using sandbox_list_repos and summarize what repositories are ready for a sandboxed task.",
-  },
-  {
-    icon: "terminal",
-    preset: "coding",
-    title: "Run a Python benchmark",
-    desc: "Use the kernel-isolated Python sandbox to compute and verify a result.",
-    prompt: "Use your Python sandbox tool to write a quick script that finds the first 25 prime numbers and computes their sum, then show me the output.",
-  },
-  {
-    icon: "search",
-    preset: "thinking",
-    title: "Search the live web",
-    desc: "Test DuckDuckGo search + reasoning synthesis.",
-    prompt: "Search the web for the latest news on llama.cpp and open-weight LLMs, and give me a concise 4-bullet summary with sources.",
-  },
-  {
-    icon: "folder",
-    preset: "coding",
-    title: "Create a file in my workspace",
-    desc: "Save a useful script directly into ./data/workspace.",
-    prompt: "Write a clean Python utility script called sys_check.py into my workspace that prints CPU count, memory stats, and disk usage, then test it with run_python.",
-  },
-];
 
 // ---------------------------------------------------------------------------
 // Inline Lucide-Style SVG Icons (16px uniform stroke icons)
@@ -307,7 +275,6 @@ const DRAWER_TAB_SELECTORS = {
 };
 
 function setDrawerTab(tabName) {
-  state.drawerTab = tabName;
   Object.entries(DRAWER_TAB_SELECTORS).forEach(([t, sel]) => {
     const btn = $(sel.btn);
     const panel = $(sel.panel);

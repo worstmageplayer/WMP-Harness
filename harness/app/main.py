@@ -587,10 +587,6 @@ async def api_save_chat_params(conv_id: str, req: ChatParamsReq):
     return {"ok": True}
 
 
-def _change_error(exc: Exception) -> HTTPException:
-    return HTTPException(status_code=409, detail=str(exc))
-
-
 @app.get("/api/settings/changes")
 async def api_list_setting_changes(conversation_id: str | None = None, limit: int = Query(default=30, ge=1, le=200)):
     changes = await db.list_setting_changes(conversation_id, limit)
@@ -624,7 +620,7 @@ async def api_setting_change_action(change_id: str, action: str):
     try:
         change = await handlers[action](change_id)
     except harness_settings.SettingError as exc:
-        raise _change_error(exc)
+        raise HTTPException(status_code=409, detail=str(exc))
     return await _change_response(change)
 
 
@@ -1375,7 +1371,7 @@ async def api_chat(conv_id: str, req: ChatRequest):
     await harness_settings.save_chat_snapshot(
         conv_id,
         {
-            **{k: gen[k] for k in gen},
+            **gen,
             "max_tool_steps": step_limit,
             "preset": preset["id"],
             "enabled_tools": list(req.enabled_tools),
