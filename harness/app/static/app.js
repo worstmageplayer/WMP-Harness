@@ -10,6 +10,7 @@ const state = {
   activePreset: "thinking",
   harnessSettings: { default_preset: "thinking", auto_titles: true },
   paramsSave: null,
+  presetsSig: "",
   settingChanges: {},
   enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"]),
   attachments: [],
@@ -21,6 +22,7 @@ const state = {
   shuttingDown: false,
   // Model & quantization switcher state
   modelsCatalog: null,
+  downloadProgress: null,
   activeRepo: "",
   activeAlias: "",
   activeQuant: "",
@@ -403,8 +405,17 @@ function formatQuantOptionLabel(q, includeNote = false) {
   return includeNote && q.note ? `${q.label} · ${status} · ${q.note}` : `${q.label} · ${status}`;
 }
 
-function getRepoEntry(repoId) {
-  const repos = (state.modelsCatalog && state.modelsCatalog.repos) || [];
+function postJson(url, body, options = {}) {
+  return fetch(url, {
+    method: "POST",
+    ...options,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function getRepoEntry(repoId, catalog = state.modelsCatalog) {
+  const repos = (catalog && catalog.repos) || [];
   const needle = String(repoId || "").trim().toLowerCase();
   return repos.find((r) => String(r.repo || "").toLowerCase() === needle) || null;
 }
@@ -487,18 +498,7 @@ function renderQuantSwitcher(modelsData) {
     state.activeAlias = modelsData.model_alias;
   }
 
-  const repos = Array.isArray(modelsData.repos) && modelsData.repos.length > 0
-    ? modelsData.repos
-    : [
-        {
-          repo: nextActiveRepo,
-          alias: modelsData.model_alias || deriveModelAliasFromRepo(nextActiveRepo) || "Model",
-          active: true,
-          cached_count: modelsData.quants.filter((q) => q.downloaded).length,
-          total_size_gb: 0,
-          quants: modelsData.quants,
-        },
-      ];
+  const repos = modelsData.repos;
 
   const repoSig = JSON.stringify(
     repos.map((r) => [r.repo, r.alias, r.active, r.cached_count, r.total_size_gb])
@@ -561,9 +561,7 @@ function syncSettingsQuantOptions(modelsData, currentQuant, targetRepo = null) {
   const quantCustom = $("#set-quant-custom");
   let quants = [];
   if (targetRepo && modelsData && Array.isArray(modelsData.repos)) {
-    const entry = modelsData.repos.find(
-      (r) => String(r.repo || "").toLowerCase() === String(targetRepo).trim().toLowerCase()
-    );
+    const entry = getRepoEntry(targetRepo, modelsData);
     if (entry && Array.isArray(entry.quants)) {
       quants = entry.quants;
     }
@@ -653,11 +651,7 @@ async function switchModelQuant() {
   showToast(`Switching to ${label}... downloading/loading in llama-server`, "info", 5000);
 
   try {
-    const res = await fetch("/api/models/switch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model_repo: targetRepo, quant: targetQuant }),
-    });
+    const res = await postJson("/api/models/switch", { model_repo: targetRepo, quant: targetQuant });
     const data = await res.json();
     if (!res.ok) {
       const msg = extractErrorDetail(data, `HTTP ${res.status}`);
@@ -719,25 +713,23 @@ async function fetchStatus() {
     const res = await fetch("/api/status");
     const data = await res.json();
 
-    if (Object.keys(state.presets).length > 0 && data.presets) {
+    if (data.presets) {
+      const firstLoad = Object.keys(state.presets).length === 0;
       const sig = JSON.stringify(data.presets);
-      if (sig !== state.presetsSig) {
+      if (firstLoad || sig !== state.presetsSig) {
         state.presetsSig = sig;
         setPresets(data.presets);
-        updatePresetState();
+        if (!firstLoad) updatePresetState();
       }
       if (data.harness_settings) state.harnessSettings = data.harness_settings;
-    }
-    if (Object.keys(state.presets).length === 0 && data.presets) {
-      state.presetsSig = JSON.stringify(data.presets);
-      setPresets(data.presets);
-      state.toolGroups = data.tool_groups || [];
-      if (data.harness_settings) state.harnessSettings = data.harness_settings;
-      if (!state.activeConvId && state.presets[state.harnessSettings.default_preset]) {
-        state.activePreset = state.harnessSettings.default_preset;
+      if (firstLoad) {
+        state.toolGroups = data.tool_groups || [];
+        if (!state.activeConvId && state.presets[state.harnessSettings.default_preset]) {
+          state.activePreset = state.harnessSettings.default_preset;
+        }
+        renderToolToggles();
+        applyPreset(state.activePreset, false, !$("#system-prompt-input").value.trim());
       }
-      renderToolToggles();
-      applyPreset(state.activePreset, false, !$("#system-prompt-input").value.trim());
     }
 
     const llama = data.llama || {};
@@ -906,17 +898,7 @@ async function runDockerAction(endpoint, label) {
 async function fetchSandboxStatus({ silent = false } = {}) {
   try {
     const res = await fetch("/api/sandbox/status");
-    if (!res.ok) {
-      if (res.status === 404 || res.status === 501) {
-        state.sandboxAvailable = false;
-        state.sandboxStatus = null;
-        renderSandboxView();
-        renderDrawerWorkbench();
-        updateSecurityIndicators();
-        return null;
-      }
-      throw new Error(`HTTP ${res.status}`);
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state.sandboxAvailable = true;
     state.sandboxStatus = data;
@@ -1209,16 +1191,7 @@ async function handleWhitelistAdd() {
   btn.disabled = true;
 
   try {
-    const checkRes = await fetch("/api/sandbox/whitelist/check", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: rawPath }),
-    });
-
-    if (checkRes.status === 404 || checkRes.status === 501) {
-      showWhitelistBlocked(["Sandbox API is not mounted on this backend yet."]);
-      return;
-    }
+    const checkRes = await postJson("/api/sandbox/whitelist/check", { path: rawPath });
 
     const checkData = await checkRes.json().catch(() => ({}));
     if (!checkRes.ok) {
@@ -1232,11 +1205,7 @@ async function handleWhitelistAdd() {
     }
 
     const resolvedPath = checkData.path || rawPath;
-    const addRes = await fetch("/api/sandbox/whitelist", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: resolvedPath, confirm_risky: false }),
-    });
+    const addRes = await postJson("/api/sandbox/whitelist", { path: resolvedPath, confirm_risky: false });
     const addData = await addRes.json().catch(() => ({}));
 
     if (addRes.status === 403) {
@@ -1277,11 +1246,7 @@ async function confirmRiskyWhitelist() {
   btn.disabled = true;
 
   try {
-    const res = await fetch("/api/sandbox/whitelist", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, confirm_risky: true }),
-    });
+    const res = await postJson("/api/sandbox/whitelist", { path, confirm_risky: true });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const obj = extractPayloadObj(data);
@@ -1324,11 +1289,7 @@ async function removeWhitelistDir(dirPath) {
 
 async function pruneWorkbenches({ all = false, repoName = null }) {
   try {
-    const res = await fetch("/api/sandbox/workbench/prune", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ all, repo_name: repoName }),
-    });
+    const res = await postJson("/api/sandbox/workbench/prune", { all, repo_name: repoName });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       showToast(`Prune failed: ${extractErrorDetail(data, `HTTP ${res.status}`)}`, "err");
@@ -1771,10 +1732,9 @@ async function applyHandoffMerge() {
   $("#hm-conflict-box").classList.add("hidden");
 
   try {
-    const res = await fetch(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/merge`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm: true, allow_dirty: allowDirty }),
+    const res = await postJson(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/merge`, {
+      confirm: true,
+      allow_dirty: allowDirty,
     });
     const data = await res.json().catch(() => ({}));
     const obj = extractPayloadObj(data);
@@ -2201,11 +2161,7 @@ async function saveHarnessSettingsFields() {
   if (preset && preset !== state.harnessSettings.default_preset) changes.default_preset = preset;
   if (autoTitles !== Boolean(state.harnessSettings.auto_titles)) changes.auto_titles = autoTitles;
   if (!Object.keys(changes).length) return;
-  const res = await fetch("/api/settings/harness", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ changes }),
-  });
+  const res = await postJson("/api/settings/harness", { changes });
   const data = await res.json();
   if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
   if (data.harness_settings) state.harnessSettings = data.harness_settings;
@@ -2239,11 +2195,7 @@ async function saveSettings(applyRestart) {
 
   try {
     await saveHarnessSettingsFields();
-    const res = await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const res = await postJson("/api/settings", payload);
     const data = await res.json();
     if (!res.ok) {
       throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
@@ -2566,11 +2518,7 @@ async function handleProcessActionClick(ev) {
     btn.disabled = true;
     btn.textContent = "...";
     try {
-      const res = await fetch("/api/system/kill", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pids: proc.pids || [proc.pid], force }),
-      });
+      const res = await postJson("/api/system/kill", { pids: proc.pids || [proc.pid], force });
       const data = await res.json();
       if (!res.ok) {
         const msg = extractErrorDetail(data, `Refused (HTTP ${res.status})`);
@@ -2637,14 +2585,10 @@ async function createNewConversation(presetOverride = null) {
   const chosenKey = presetOverride && state.presets[presetOverride] ? presetOverride : state.activePreset;
   const preset = state.presets[chosenKey] || { id: chosenKey || "thinking", system_prompt: "" };
   const draftParams = presetOverride ? null : generationParams();
-  const res = await fetch("/api/conversations", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: ($("#chat-title-input").value || "").trim() || "New chat",
-      preset: preset.id,
-      system_prompt: draftParams ? draftParams.system_prompt : preset.system_prompt,
-    }),
+  const res = await postJson("/api/conversations", {
+    title: ($("#chat-title-input").value || "").trim() || "New chat",
+    preset: preset.id,
+    system_prompt: draftParams ? draftParams.system_prompt : preset.system_prompt,
   });
   const conv = await res.json();
   if (draftParams) {
@@ -2867,11 +2811,9 @@ function flushParamsSave() {
   if (!pending) return Promise.resolve();
   clearTimeout(pending.timer);
   state.paramsSave = null;
-  return fetch(`/api/conversations/${pending.convId}/params`, {
+  return postJson(`/api/conversations/${pending.convId}/params`, pending.body, {
     method: "PUT",
     keepalive: true,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(pending.body),
   }).catch(() => {});
 }
 
@@ -2960,11 +2902,7 @@ async function savePresetFromForm(ev) {
   const controls = ["#preset-save-name", "#btn-preset-save-confirm", "#btn-preset-save-cancel"].map((sel) => $(sel));
   controls.forEach((el) => (el.disabled = true));
   try {
-    const res = await fetch("/api/presets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, params: generationParams() }),
-    });
+    const res = await postJson("/api/presets", { name, params: generationParams() });
     const data = await res.json();
     if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     setPresets(data.presets);
@@ -3121,15 +3059,11 @@ async function refreshContextUsage() {
   if (!state.activeConvId || state.shuttingDown) return null;
   const reqSeq = ++state.contextReqSeq;
   try {
-    const res = await fetch(`/api/conversations/${state.activeConvId}/context`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_prompt: $("#system-prompt-input")?.value ?? "",
-        enabled_tools: [...state.enabledTools],
-        draft_text: $("#prompt-input")?.value ?? "",
-        draft_attachments: state.attachments || [],
-      }),
+    const res = await postJson(`/api/conversations/${state.activeConvId}/context`, {
+      system_prompt: $("#system-prompt-input")?.value ?? "",
+      enabled_tools: [...state.enabledTools],
+      draft_text: $("#prompt-input")?.value ?? "",
+      draft_attachments: state.attachments || [],
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -3233,15 +3167,11 @@ async function undoActiveCompaction() {
     btn.textContent = "Restoring...";
   }
   try {
-    const res = await fetch(`/api/conversations/${state.activeConvId}/compact/undo`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_prompt: $("#system-prompt-input")?.value ?? "",
-        enabled_tools: [...state.enabledTools],
-        draft_text: $("#prompt-input")?.value ?? "",
-        draft_attachments: state.attachments || [],
-      }),
+    const res = await postJson(`/api/conversations/${state.activeConvId}/compact/undo`, {
+      system_prompt: $("#system-prompt-input")?.value ?? "",
+      enabled_tools: [...state.enabledTools],
+      draft_text: $("#prompt-input")?.value ?? "",
+      draft_attachments: state.attachments || [],
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -3669,12 +3599,7 @@ async function streamTurn(url, body, assistantEl, seed = { thinking: "", content
   };
 
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: state.abortController.signal,
-      body: JSON.stringify(body),
-    });
+    const res = await postJson(url, body, { signal: state.abortController.signal });
 
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
@@ -4280,16 +4205,12 @@ async function runPass1Analyze() {
   $("#btn-compact-preview").disabled = true;
 
   try {
-    const res = await fetch(`/api/conversations/${state.activeConvId}/compact/analyze`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_prompt: $("#system-prompt-input")?.value ?? "",
-        enabled_tools: [...state.enabledTools],
-        draft_text: $("#prompt-input")?.value ?? "",
-        draft_attachments: state.attachments || [],
-        custom_instructions: $("#compact-custom-instructions")?.value ?? cm.customInstructions ?? "",
-      }),
+    const res = await postJson(`/api/conversations/${state.activeConvId}/compact/analyze`, {
+      system_prompt: $("#system-prompt-input")?.value ?? "",
+      enabled_tools: [...state.enabledTools],
+      draft_text: $("#prompt-input")?.value ?? "",
+      draft_attachments: state.attachments || [],
+      custom_instructions: $("#compact-custom-instructions")?.value ?? cm.customInstructions ?? "",
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -4411,24 +4332,20 @@ async function runPass2Preview() {
   $("#btn-compact-apply").disabled = true;
 
   try {
-    const res = await fetch(`/api/conversations/${state.activeConvId}/compact/preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        threads: cm.threads.map((th) => ({
-          id: th.id,
-          title: th.title,
-          gist: th.gist || "",
-          turn_indices: th.turn_indices || [],
-          level: th.level || "standard",
-          source_tokens: th.source_tokens ?? null,
-        })),
-        answers: cm.answers || {},
-        questions: cm.questions || [],
-        custom_instructions: cm.customInstructions || "",
-        system_prompt: $("#system-prompt-input")?.value ?? "",
-        enabled_tools: [...state.enabledTools],
-      }),
+    const res = await postJson(`/api/conversations/${state.activeConvId}/compact/preview`, {
+      threads: cm.threads.map((th) => ({
+        id: th.id,
+        title: th.title,
+        gist: th.gist || "",
+        turn_indices: th.turn_indices || [],
+        level: th.level || "standard",
+        source_tokens: th.source_tokens ?? null,
+      })),
+      answers: cm.answers || {},
+      questions: cm.questions || [],
+      custom_instructions: cm.customInstructions || "",
+      system_prompt: $("#system-prompt-input")?.value ?? "",
+      enabled_tools: [...state.enabledTools],
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -4462,22 +4379,18 @@ async function applyCompactionFromModal() {
   applyBtn.textContent = "Applying...";
 
   try {
-    const res = await fetch(`/api/conversations/${state.activeConvId}/compact/apply`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sections: cm.editedSections.map((s) => ({
-          id: s.id || "",
-          title: s.title || "Topic",
-          level: s.level || "standard",
-          content: s.content || "",
-        })),
-        discarded: cm.preview.discarded || [],
-        covered_message_ids: cm.preview.covered_message_ids,
-        tokens_before: cm.preview.tokens_before,
-        system_prompt: $("#system-prompt-input")?.value ?? "",
-        enabled_tools: [...state.enabledTools],
-      }),
+    const res = await postJson(`/api/conversations/${state.activeConvId}/compact/apply`, {
+      sections: cm.editedSections.map((s) => ({
+        id: s.id || "",
+        title: s.title || "Topic",
+        level: s.level || "standard",
+        content: s.content || "",
+      })),
+      discarded: cm.preview.discarded || [],
+      covered_message_ids: cm.preview.covered_message_ids,
+      tokens_before: cm.preview.tokens_before,
+      system_prompt: $("#system-prompt-input")?.value ?? "",
+      enabled_tools: [...state.enabledTools],
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -4808,11 +4721,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   $("#chat-title-input").onchange = async (ev) => {
     if (!state.activeConvId) return;
-    await fetch(`/api/conversations/${state.activeConvId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: ev.target.value }),
-    });
+    await postJson(`/api/conversations/${state.activeConvId}`, { title: ev.target.value }, { method: "PATCH" });
     loadConversations();
   };
 
