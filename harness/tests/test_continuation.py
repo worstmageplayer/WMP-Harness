@@ -137,6 +137,19 @@ class StreamPayloadTests(unittest.TestCase):
         self.assertEqual([e["name"] for e in deltas], ["workspace_write", "workspace_write"])
         self.assertEqual(events[-1]["tool_calls"][0]["function"]["arguments"], "{\"path\": \"a.py\"}")
 
+    def test_error_chunk_in_stream_raises_with_server_message(self):
+        with self.assertRaisesRegex(RuntimeError, "does not match the expected format"):
+            self._run_stream(
+                [
+                    {"choices": [{"delta": {"content": "partial"}, "finish_reason": None}]},
+                    {"error": {"code": 500, "message": "The model produced output that does not match the expected format", "type": "server_error"}},
+                ]
+            )
+
+    def test_plain_string_error_chunk_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "llama-server error: boom"):
+            self._run_stream([{"error": "boom"}])
+
 
 class ContinuationFlowTests(unittest.TestCase):
     def setUp(self):

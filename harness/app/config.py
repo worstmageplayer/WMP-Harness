@@ -81,6 +81,7 @@ DEFAULTS: dict[str, str] = {
     "IDLE_STOP_MINUTES": "0",
     "LLAMA_EXTRA_ARGS": "",
     "MODEL_FILE": "",
+    "MMPROJ_FILE": "",
 }
 
 
@@ -126,6 +127,8 @@ WORKBENCH_DIR = Path(get_env("WORKBENCH_DIR", str(DATA_DIR / "workbench")))
 SANDBOX_POLICY_PATH = Path(get_env("SANDBOX_POLICY_PATH", str(DATA_DIR / "sandbox_policy.json")))
 DB_PATH = DATA_DIR / "harness.db"
 
+THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+
 MAX_TOOL_STEPS = _safe_int(get_env("MAX_TOOL_STEPS", "16"), 16)
 
 TOOL_GROUPS: list[dict[str, str]] = [
@@ -147,7 +150,7 @@ TOOL_GROUPS: list[dict[str, str]] = [
     {
         "id": "workspace_files",
         "name": "Workspace files",
-        "description": "List, read, and write files inside ./data/workspace.",
+        "description": "List, read, write, and edit files inside ./data/workspace.",
     },
     {
         "id": "repo_sandbox",
@@ -185,6 +188,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "presence_penalty": 0.0,
         "max_tokens": 0,
         "enable_thinking": True,
+        "reasoning_effort": "high",
         "max_tool_steps": MAX_TOOL_STEPS,
         "default_tools": ["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"],
         "system_prompt": (
@@ -206,6 +210,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "presence_penalty": 1.2,
         "max_tokens": 0,
         "enable_thinking": False,
+        "reasoning_effort": "high",
         "max_tool_steps": MAX_TOOL_STEPS,
         "default_tools": ["get_datetime", "harness_help", "harness_settings"],
         "system_prompt": (
@@ -225,6 +230,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "presence_penalty": 0.0,
         "max_tokens": 0,
         "enable_thinking": True,
+        "reasoning_effort": "high",
         "max_tool_steps": MAX_TOOL_STEPS,
         "default_tools": ["run_python", "workspace_files", "web_search", "fetch_url", "get_datetime", "harness_help", "harness_settings"],
         "system_prompt": (
@@ -232,6 +238,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "execution sandbox and a persistent workspace directory (./data/workspace). "
             "Write clean, production-quality code. When helpful, test your code with run_python "
             "or save scripts/files into the workspace so the user can inspect and download them. "
+            "Change existing files with workspace_edit instead of rewriting them. "
             + _HELP_HINT
         ),
     },
@@ -246,6 +253,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "presence_penalty": 0.0,
         "max_tokens": 0,
         "enable_thinking": True,
+        "reasoning_effort": "high",
         "max_tool_steps": 25,
         "default_tools": ["repo_sandbox", "run_python", "get_datetime", "harness_help", "harness_settings"],
         "system_prompt": (
@@ -260,7 +268,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "   - If sandbox_setup returns status 'dirty_workbench', STOP and ask the user before discarding or modifying uncommitted workbench changes.\n"
             "   - If sandbox_setup reports detached HEAD or no commits, stop and explain clearly.\n"
             "   - If a workbench clone is missing or was pruned after a restart, report that honestly and offer to re-run sandbox_setup.\n"
-            "3. Inspect & Edit: Use sandbox_list_files and sandbox_read_file to inspect code. Use sandbox_write_file and sandbox_shell ONLY inside the target workbench.\n"
+            "3. Inspect & Edit: Use sandbox_list_files and sandbox_read_file to inspect code. Change existing files with sandbox_edit_file and create new ones with sandbox_write_file. Edits and sandbox_shell work ONLY inside the target workbench.\n"
             "4. Test Before Commit: Always run relevant tests/linters/checks inside sandbox_shell BEFORE committing. Only report tests as passing if you ran them and saw them pass.\n"
             "5. Git Discipline:\n"
             "   - Stay on branch wmp/<slug> and make clean Conventional Commits (feat:, fix:, refactor:, test:, docs:).\n"

@@ -29,9 +29,11 @@ def _oid(data: bytes) -> str:
 SHARD1 = b"GGUF" + b"\x01" * 3000
 SHARD2 = b"GGUF" + b"\x02" * 1000
 SMALL = b"GGUF" + b"\x03" * 500
+MMPROJ = b"GGUF" + b"\x04" * 95
 TREE = [
     {"type": "file", "path": "README.md", "size": 10},
-    {"type": "file", "path": "mmproj-F16.gguf", "size": 99, "lfs": {"oid": "f" * 64, "size": 99}},
+    {"type": "file", "path": "mmproj-F16.gguf", "size": 99, "lfs": {"oid": _oid(MMPROJ), "size": 99}},
+    {"type": "file", "path": "mmproj-F32.gguf", "size": 199, "lfs": {"oid": "f" * 64, "size": 199}},
     {
         "type": "file",
         "path": "IQ3_S/Qwen4-35B-A3B-Uncensored-IQ3_S-00001-of-00002.gguf",
@@ -52,6 +54,7 @@ TREE = [
     },
 ]
 BLOBS = {
+    "mmproj-F16.gguf": MMPROJ,
     "IQ3_S/Qwen4-35B-A3B-Uncensored-IQ3_S-00001-of-00002.gguf": SHARD1,
     "IQ3_S/Qwen4-35B-A3B-Uncensored-IQ3_S-00002-of-00002.gguf": SHARD2,
     "Qwen4-35B-A3B-Uncensored-Q2_K.gguf": SMALL,
@@ -256,6 +259,35 @@ class ModelLibraryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "active model"):
             asyncio.run(model_library.delete_quant("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q3_K_XL"))
+
+    def test_images_switch_downloads_the_vision_file_and_sets_it_for_the_active_model(self) -> None:
+        self._download("Q2_K")
+        self.assertEqual(self._row("Q2_K")["vision"], {"enabled": False, "auto": False, "state": None, "percent": None, "error": None})
+
+        async def turn_on():
+            await model_library.set_vision(REPO, True)
+            await model_library._job.task
+
+        asyncio.run(turn_on())
+        rows = model_library.library_rows(docker_control.get_models_catalog())
+        self.assertNotIn("mmproj", {r["quant"] for r in rows})
+        self.assertEqual(self._row("Q2_K")["vision"], {"enabled": True, "auto": False, "state": "ready", "percent": None, "error": None})
+        self.assertEqual(docker_control.read_env_settings()["MMPROJ_FILE"], "")
+
+        settings = asyncio.run(model_library.switch(REPO, "Q2_K"))["settings"]
+        self.assertTrue(settings["MMPROJ_FILE"].endswith(f"snapshots/{REV}/mmproj-F16.gguf"))
+        self.assertTrue((self.models / settings["MMPROJ_FILE"]).is_file())
+
+        asyncio.run(model_library.set_vision(REPO, False))
+        self.assertEqual(docker_control.read_env_settings()["MMPROJ_FILE"], "")
+        asyncio.run(model_library.set_vision(REPO, True))
+        self.assertEqual(docker_control.read_env_settings()["MMPROJ_FILE"], settings["MMPROJ_FILE"])
+
+        back = asyncio.run(model_library.switch("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q3_K_XL"))
+        self.assertEqual(back["settings"]["MMPROJ_FILE"], "")
+        asyncio.run(model_library.delete_quant(REPO, "Q2_K"))
+        self.assertFalse(docker_control._repo_cache_dir(self.models, REPO).exists())
+        self.assertFalse(model_library.get_profile(REPO).get("vision"))
 
     def test_flags_endpoint_updates_env_only_for_active_model(self) -> None:
         client = TestClient(app)

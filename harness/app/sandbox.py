@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as _cfg
+from .text_edit import replace_in_file
 
 SECRET_FILE_PATTERNS: tuple[str, ...] = (
     ".env",
@@ -1094,6 +1095,10 @@ async def _run_sandboxed(cmd: list[str], cwd: Path, timeout: float, timeout_msg:
         proc.kill()
         await proc.communicate()
         raise TimeoutError(timeout_msg)
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
+        raise
 
     returncode = int(proc.returncode or 0)
     stdout = stdout_b.decode("utf-8", errors="replace")
@@ -1785,6 +1790,16 @@ def sandbox_write_file(path: str, content: str) -> dict[str, Any]:
         "bytes": len(content.encode("utf-8")),
         "lines": len(content.splitlines()),
     }
+
+
+def sandbox_edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False) -> dict[str, Any]:
+    target = validate_write_path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"File does not exist: {path}")
+    replaced = replace_in_file(target, old_text, new_text, replace_all)
+    repo_name = target.relative_to(_workbench_dir().resolve(strict=False)).parts[0]
+    _touch_workbench_meta(repo_name)
+    return {"path": str(target), "repo_name": repo_name, "replaced": replaced}
 
 
 def prune_workbenches(all_clones: bool = False, repo_name: str | None = None) -> list[str]:

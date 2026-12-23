@@ -6,7 +6,7 @@ from typing import Any, AsyncGenerator
 
 import httpx
 
-from .config import get_runtime_config
+from .config import THINKING_LEVELS, get_runtime_config
 
 
 class ThinkTagSplitter:
@@ -59,6 +59,22 @@ class ThinkTagSplitter:
         return [("thinking" if self.in_think else "content", rem)]
 
 
+def template_thinking_levels(template: str) -> list[str]:
+    if "reasoning_effort" not in template:
+        return []
+    checks = re.findall(r"reasoning_effort\s+not\s+in\s*[(\[]([^)\]]*)[)\]]", template)
+    checks += re.findall(r"reasoning_effort\s*==\s*(['\"][a-z]+['\"])", template)
+    named = set(re.findall(r"['\"]([a-z]+)['\"]", " ".join(checks)))
+    return [level for level in THINKING_LEVELS if level in named]
+
+
+def nearest_effort(wanted: str | None, levels: list[str]) -> str | None:
+    if not wanted or not levels:
+        return None
+    rank = THINKING_LEVELS.index
+    return min(levels, key=lambda level: (abs(rank(level) - rank(wanted)), -rank(level)))
+
+
 async def get_llama_status() -> dict[str, Any]:
     cfg = get_runtime_config()
     llama_base_url = cfg["llama_base_url"]
@@ -68,6 +84,8 @@ async def get_llama_status() -> dict[str, Any]:
         "detail": "Cannot reach llama-server yet.",
         "model": model_alias,
         "n_ctx": None,
+        "vision": False,
+        "thinking_levels": [],
         "slots_idle": None,
         "slots_processing": None,
     }
@@ -99,6 +117,8 @@ async def get_llama_status() -> dict[str, Any]:
                         props = props_resp.json()
                         gen = props.get("default_generation_settings", {})
                         info["n_ctx"] = gen.get("n_ctx")
+                        info["vision"] = bool((props.get("modalities") or {}).get("vision"))
+                        info["thinking_levels"] = template_thinking_levels(str(props.get("chat_template") or ""))
                         if props.get("model_alias"):
                             info["model"] = props["model_alias"]
                 except Exception:
@@ -123,6 +143,7 @@ async def stream_chat_completion(
     presence_penalty: float = 0.0,
     max_tokens: int | None = None,
     enable_thinking: bool = True,
+    reasoning_effort: str | None = None,
     continue_final_message: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """
@@ -150,6 +171,8 @@ async def stream_chat_completion(
         "chat_template_kwargs": {"enable_thinking": enable_thinking},
         "return_progress": True,
     }
+    if enable_thinking and reasoning_effort:
+        payload["chat_template_kwargs"]["reasoning_effort"] = reasoning_effort
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = max_tokens
     if continue_final_message:
@@ -191,6 +214,11 @@ async def stream_chat_completion(
                     chunk = json.loads(data_str)
                 except json.JSONDecodeError:
                     continue
+
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    detail = err.get("message") if isinstance(err, dict) else str(err)
+                    raise RuntimeError(f"llama-server error: {detail or 'unknown error'}")
 
                 if chunk.get("usage"):
                     usage = chunk["usage"]

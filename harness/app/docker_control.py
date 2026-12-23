@@ -36,6 +36,7 @@ SAFE_SETTINGS_KEYS: tuple[str, ...] = (
     "IDLE_STOP_MINUTES",
     "LLAMA_EXTRA_ARGS",
     "MODEL_FILE",
+    "MMPROJ_FILE",
 )
 
 _INT_SETTING_BOUNDS: dict[str, tuple[int, int]] = {
@@ -359,7 +360,7 @@ def read_env_settings() -> dict[str, Any]:
     raw_env = parse_env_file(ENV_FILE) if ENV_FILE.is_file() else parse_env_file(ENV_EXAMPLE_FILE)
     settings: dict[str, Any] = {}
     for key in SAFE_SETTINGS_KEYS:
-        if key in ("LLAMA_EXTRA_ARGS", "MODEL_FILE"):
+        if key in ("LLAMA_EXTRA_ARGS", "MODEL_FILE", "MMPROJ_FILE"):
             val = raw_env[key] if key in raw_env else DEFAULTS[key]
             settings[key] = val
             continue
@@ -412,16 +413,16 @@ def validate_extra_args(args: Any) -> str:
     return " ".join(args.split())
 
 
-def validate_model_file(path: Any) -> str:
+def validate_model_file(path: Any, key: str = "MODEL_FILE") -> str:
     if not isinstance(path, str):
-        raise ValueError("MODEL_FILE must be a string")
+        raise ValueError(f"{key} must be a string")
     if not path:
         return ""
     if len(path) > 400 or not _MODEL_FILE_RE.fullmatch(path):
-        raise ValueError("MODEL_FILE contains disallowed characters")
+        raise ValueError(f"{key} contains disallowed characters")
     parts = path.split("/")
     if path.startswith("/") or any(p in ("", ".", "..") for p in parts) or not path.lower().endswith(".gguf"):
-        raise ValueError("MODEL_FILE must be a relative .gguf path inside ./models")
+        raise ValueError(f"{key} must be a relative .gguf path inside ./models")
     return path
 
 
@@ -470,8 +471,8 @@ def _validate_updates(updates: dict[str, Any]) -> dict[str, str]:
             cleaned[key] = validate_repo_name(str(raw_val))
         elif key == "LLAMA_EXTRA_ARGS":
             cleaned[key] = validate_extra_args(str(raw_val))
-        elif key == "MODEL_FILE":
-            cleaned[key] = validate_model_file(str(raw_val))
+        elif key in ("MODEL_FILE", "MMPROJ_FILE"):
+            cleaned[key] = validate_model_file(str(raw_val), key)
         else:
             val_str = str(raw_val).strip()
             if not val_str:
@@ -924,6 +925,7 @@ async def switch_model(
     model_alias: str | None = None,
     extra_args: str | None = None,
     model_file: str = "",
+    mmproj_file: str = "",
 ) -> dict[str, Any]:
     """Persist MODEL_REPO/ALIAS/QUANT/FILE and the model's own LLAMA_EXTRA_ARGS to .env, then recreate llama-server."""
     cleaned_quant = validate_quant_name(quant)
@@ -936,7 +938,11 @@ async def switch_model(
         target_repo = current_repo
 
     repo_changed = target_repo.lower() != current_repo.lower()
-    updates: dict[str, Any] = {"MODEL_QUANT": cleaned_quant, "MODEL_FILE": validate_model_file(model_file)}
+    updates: dict[str, Any] = {
+        "MODEL_QUANT": cleaned_quant,
+        "MODEL_FILE": validate_model_file(model_file),
+        "MMPROJ_FILE": validate_model_file(mmproj_file, "MMPROJ_FILE"),
+    }
 
     if repo_changed:
         updates["MODEL_REPO"] = target_repo

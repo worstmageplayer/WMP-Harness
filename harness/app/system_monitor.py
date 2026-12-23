@@ -539,6 +539,14 @@ def _get_telemetry_sync() -> dict[str, Any]:
     }
 
 
+def get_model_ram_gb() -> float | None:
+    total = 0
+    for proc in psutil.process_iter(attrs=["name", "memory_info"]):
+        if _is_model_process(str(proc.info.get("name") or "")) and proc.info.get("memory_info"):
+            total += proc.info["memory_info"].rss
+    return round(total / 1024**3, 1) if total else None
+
+
 async def get_telemetry() -> dict[str, Any]:
     return await asyncio.to_thread(_get_telemetry_sync)
 

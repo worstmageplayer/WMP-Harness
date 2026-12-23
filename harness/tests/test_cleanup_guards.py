@@ -15,7 +15,7 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import config, database as db, docker_control, llm_client, main, sandbox, system_monitor, tools
+from app import config, database as db, docker_control, history, llm_client, main, sandbox, system_monitor, tools
 from app.main import app
 
 REPO_ROOT = HARNESS_DIR.parent
@@ -214,10 +214,10 @@ class HistoryMessageTests(unittest.TestCase):
     }
 
     def test_history_with_compaction_and_attachments(self):
-        att_a = main.format_attachment_block("a.txt", "AAA")
-        att_b = main.format_attachment_block("b.txt", "BBB")
+        att_a = history.format_attachment_block("a.txt", "AAA")
+        att_b = history.format_attachment_block("b.txt", "BBB")
         self.assertEqual(
-            main._build_history_messages(self.CONV, " sys "),
+            history.build_history(self.CONV, " sys "),
             [
                 {"role": "system", "content": "sys"},
                 {"role": "system", "content": "[Compacted Conversation Memory]\nsummary"},
@@ -228,21 +228,14 @@ class HistoryMessageTests(unittest.TestCase):
         )
 
     def test_history_stops_at_message(self):
-        msgs = main._build_history_messages(self.CONV, "", stop_at_message_id="m5")
+        msgs = history.build_history(self.CONV, "", stop_at_message_id="m5")
         self.assertEqual([m["role"] for m in msgs], ["system", "user"])
 
     def test_new_user_turn_with_attachments(self):
-        conv = {"id": "c2", "messages": []}
-        att = main.AttachmentItem(name="n.md", content="NNN")
-        att_text = main.format_attachment_block("n.md", "NNN")
-        self.assertEqual(
-            main._build_llm_messages(conv, "", "hi", [att]),
-            [{"role": "user", "content": f"{att_text}\n\nhi"}],
-        )
-        self.assertEqual(
-            main._build_llm_messages(conv, "", "", [att]),
-            [{"role": "user", "content": att_text}],
-        )
+        att = [{"name": "n.md", "content": "NNN"}]
+        att_text = history.format_attachment_block("n.md", "NNN")
+        self.assertEqual(history.user_content("hi", att), f"{att_text}\n\nhi")
+        self.assertEqual(history.user_content("", att), att_text)
 
 
 class RouteGuardTests(unittest.TestCase):

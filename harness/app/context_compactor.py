@@ -5,6 +5,15 @@ from typing import Any
 
 from .config import get_runtime_config
 from .file_extract import format_attachment_block
+from .history import (
+    apply_trim,
+    format_compacted_memory_system_text,
+    image_tokens,
+    is_image,
+    message_text,
+    replay_assistant,
+    trimmed_keys,
+)
 from .llm_client import chat_completion_once, get_llama_status, tokenize_texts
 
 FIDELITY_LEVELS: tuple[str, ...] = ("preserve_intent", "standard", "vague", "discard")
@@ -55,13 +64,6 @@ def _make_preview(text: str, limit: int = 180) -> str:
     return collapsed[: max(1, limit - 1)].rstrip() + "…"
 
 
-def format_compacted_memory_system_text(summary_markdown: str) -> str:
-    cleaned = (summary_markdown or "").strip()
-    if not cleaned:
-        return ""
-    return f"[Compacted Conversation Memory]\n{cleaned}"
-
-
 def assemble_summary_markdown(sections: list[dict[str, Any]]) -> str:
     """Assemble edited/generated sections into clean Markdown grouped by fidelity tier."""
     grouped: dict[str, list[dict[str, str]]] = {lvl: [] for lvl in KEPT_LEVEL_ORDER}
@@ -84,6 +86,16 @@ def assemble_summary_markdown(sections: list[dict[str, Any]]) -> str:
         for item in items:
             blocks.append(f"#### {item['title']}\n{item['content']}")
     return "\n\n".join(blocks).strip()
+
+
+def _sent_text(m: dict[str, Any], trimmed: set[str]) -> str:
+    if m.get("role") != "assistant":
+        return m.get("content") or ""
+    return "\n".join(message_text(x) for x in apply_trim(replay_assistant(m), trimmed))
+
+
+def _attachment_text(att: dict[str, Any]) -> str:
+    return "" if is_image(att) else format_attachment_block(att.get("name", "file"), att.get("content", ""))
 
 
 async def compute_context_usage(
@@ -128,27 +140,34 @@ async def compute_context_usage(
         memory_system_text,
         draft_text or "",
     ]
+    image_counts: dict[int, int] = {}
+    trimmed = trimmed_keys(str(conv.get("id") or ""))
     msg_text_indices: list[int] = []
     msg_att_indices: list[list[tuple[int, dict[str, Any]]]] = []
     for m in active_messages:
         msg_text_indices.append(len(texts))
-        texts.append(m.get("content") or "")
+        texts.append(_sent_text(m, trimmed))
         att_refs: list[tuple[int, dict[str, Any]]] = []
         if m.get("role") == "user":
             for a in m.get("attachments") or []:
                 att_refs.append((len(texts), a))
-                texts.append(format_attachment_block(a.get("name", "file"), a.get("content", "")))
+                if is_image(a):
+                    image_counts[len(texts)] = image_tokens(a)
+                texts.append(_attachment_text(a))
         msg_att_indices.append(att_refs)
 
     draft_att_indices: list[int] = []
     for a in draft_att_list:
         draft_att_indices.append(len(texts))
-        texts.append(format_attachment_block(a.get("name", "file"), a.get("content", "")))
+        if is_image(a):
+            image_counts[len(texts)] = image_tokens(a)
+        texts.append(_attachment_text(a))
 
     llama_status, (tok_counts, exact) = await asyncio.gather(
         get_llama_status(),
         tokenize_texts(texts),
     )
+    tok_counts = [image_counts.get(i, n) for i, n in enumerate(tok_counts)]
 
     live_n_ctx = llama_status.get("n_ctx") if isinstance(llama_status, dict) else None
     if llama_status and llama_status.get("state") == "ready" and isinstance(live_n_ctx, int) and live_n_ctx > 0:
@@ -267,7 +286,7 @@ def _format_turn_raw(
         if raw_atts and idx < len(raw_atts):
             att_body = (raw_atts[idx].get("content") or "")[:12000]
         if not att_body:
-            att_body = att.get("content") or att.get("preview", "")
+            att_body = att.get("content") or att.get("preview", "") or "(image)"
         parts.append(
             f"[Attachment: {att.get('name', 'file')} ({att.get('tokens', 0)} tok)]\n{att_body}"
         )

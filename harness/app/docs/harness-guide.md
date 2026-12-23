@@ -10,18 +10,20 @@ Everything is local. Nothing is sent to a cloud service unless a web tool is use
 Data lives in the repo folder: chats in `./data/harness.db`, workspace files in `./data/workspace`, sandbox clones in `./data/workbench`, downloaded models in `./models`, settings in `.env`.
 
 ## Layout
-- Left sidebar: New chat, Search chats, the chat list (trash icon deletes a chat), view switcher (Chat, Sandbox, System) and Quit harness at the bottom.
+- Left sidebar: New chat, Search chats, the chat list (trash icon deletes a chat, Replying marks chats with a running reply), view switcher (Chat, Sandbox, System, Compare) and Quit harness at the bottom.
 - Chat header: toggle sidebar, the chat title (click to rename), the model status button (dot plus model name plus a word such as Ready, Loading or Offline; click it to open the Model tab), Export, and Panel (shows or hides the side panel).
 - Side panel tabs: Model, Parameters, Workbench, Files.
 - Composer at the bottom: attach files, message box, Send (Stop while generating). Under it: the context meter, Compact, the active tools summary, and a Sandbox link.
 - Below 1200px wide the side panel overlays the chat, and below 768px the sidebar does too. Esc or a click outside closes them.
 
 ## Chat
-- Enter sends, Shift+Enter adds a new line. Stop ends a reply early.
+- Enter sends, Shift+Enter adds a new line. Stop ends a reply early and keeps what was written.
+- Replies run in the harness, not in the browser page. They keep going when the page is closed or reloaded or another chat is opened, and opening the chat again shows the live reply. Progress is saved after every tool step. Each chat runs one reply at a time.
 - Attach files with the paperclip: PDF, DOCX, ODT, RTF, Markdown, plain text, code, JSON, YAML, CSV and similar. Text is extracted and added to the message. Very large files are refused and very long text is cut short.
+- Images can be attached, pasted or dropped too. They are scaled down before sending. The model needs a vision file for this: turn on Images in the Model tab (see the model topic).
 - Each reply shows the model that wrote it. Above the answer, one collapsed Work row sums up what it did (time, tool calls, thinking time). Open it to see each step in order: its thinking, anything it said, and the tool calls with their arguments and results.
 - While a reply runs, a three-line window shows the latest thinking or the running tool, and the row under the reply shows the phase (Reading prompt with progress, Thinking, Running a tool, Writing), live tok/s and tokens, seconds, and the tool step.
-- Under a finished reply: Copy, and the speed, tokens and time for the whole reply. Click the numbers for prompt speed, input tokens and time to first token. A Continue button appears under a reply that was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place. Errors show in their own row under the reply.
+- Under a finished reply: Copy, and the speed, tokens and time for the whole reply. Click the numbers for prompt speed, input tokens and time to first token. A Continue button appears under a reply that was stopped, failed, was interrupted by a restart, was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place with its tool work intact. Errors show in the same row.
 - New chats are titled automatically from the first exchange. Click the title to rename it.
 - Export saves the chat as Markdown. Search chats filters the list by title.
 - Chats are stored in `./data/harness.db` and survive restarts.
@@ -36,6 +38,7 @@ The exact values and tools of every preset, including your own, come from `harne
 Any change shows "Modified" next to the preset with Reset (restore the preset) and Save (save the current values as your own preset, up to 16 characters, shown after the built-in ones; a custom preset has Delete preset). Each chat remembers its own settings.
 Parameters:
 - Thinking: lets the model reason before answering. Slower, better for hard problems.
+- Thinking level: how long the model thinks before it answers. Shown only when the loaded model's chat template supports levels. Higher levels are slower and better for hard problems. If a chat asks for a level the model doesn't have, the nearest one is used.
 - Temperature: randomness. Lower is more focused and repeatable.
 - Advanced: Top-p, Top-k, Min-p, Presence penalty (discourages repetition), Max output (tokens per reply, empty means no limit) and Tool steps (how many rounds of tool calls one reply may make).
 - System prompt: instructions sent at the start of every request. It is saved with the chat.
@@ -47,16 +50,17 @@ Tools are toggled per chat in Parameters > Tools. The model only sees tools that
 - Web search (`web_search`): DuckDuckGo search, no API key needed.
 - Fetch webpage (`fetch_url`): downloads a URL and returns its readable text.
 - Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit. Very long output comes back as its start and end with a note in the middle; the code itself always runs in full.
-- Workspace files (`workspace_list`, `workspace_read`, `workspace_write`): files in `./data/workspace`.
-- Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones (see the sandbox topic).
+- Workspace files (`workspace_list`, `workspace_read`, `workspace_write`, `workspace_edit`): files in `./data/workspace`. `workspace_edit` replaces an exact piece of text in a file, so a small change doesn't rewrite the whole file.
+- Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones; `sandbox_edit_file` changes part of a file (see the sandbox topic).
 - Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state. `harness_status` parts: `overview` (server, model, this chat's settings), `presets` (every preset's values and tools), `system` (CPU, RAM, GPU, disk), `models` (downloaded models, quants, sizes, max context estimate), `sandbox` (folders, repos, workbench branches, pending changes, limits) and `all`.
-- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Sampling values, thinking and turning a tool off change at once and show a card with the old and new values and Undo. Turning a tool on, switching preset, the system prompt, harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders) and saving a preset wait for Apply on the card. So does every change once the chat has attachments or a tool other than help or settings ran in the same reply. Sandbox folders need Repo sandbox on, and risky folders must be added on the Sandbox page. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
-Tool results are used only within the reply that called them. They are not sent again on later turns, so they don't fill up the context.
+- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Sampling values, thinking, the thinking level and turning a tool off change at once and show a card with the old and new values and Undo. Turning a tool on, switching preset, the system prompt, harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders) and saving a preset wait for Apply on the card. So does every change once the chat has attachments or a tool other than help or settings ran in the same reply. Sandbox folders need Repo sandbox on, and risky folders must be added on the Sandbox page. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
+The model sees its earlier tool calls, results and thinking on later turns, so it doesn't have to read the same file again. When the context gets full, the oldest tool results are left out first (see the context topic).
 If web tools are on while host folders are readable in the sandbox, a warning appears above the composer with a "Turn off web tools" button, because a web page could trick the model into leaking file contents.
 
 ## Context
 The context window is how many tokens the model can see at once: the system prompt, tool descriptions, the conversation and attachments. It is set by Context size in Settings; `harness_status` shows the current size.
 - The context meter under the composer shows used / total. Click it, or Compact, to see the breakdown.
+- Tool results and thinking from earlier replies count too. When a request would nearly fill the context, the harness shortens what it sends: old tool results first, then old thinking, then long arguments of old tool calls. The chat itself keeps everything, and the model is told what was left out so it can call the tool again.
 - When a chat gets long, Compact replaces older turns with a summary so there is room again.
 Compact has two steps:
 1. Analyse: the model groups the conversation into topics and suggests a level for each: Preserve intent (keep the details), Standard (summary), Vague (brief mention) or Discard. Change any level, or use Suggested, Keep all or Summarise all. Extra instructions guide the summary.
@@ -72,6 +76,7 @@ The Model tab controls `llama-server` and shows its state.
 - Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads. Downloads run one at a time and later ones wait as Queued. A download refuses to start if the disk is too full, counting the ones already queued. Gated repos need `HF_TOKEN` in `.env`.
 - Pause stops a download or takes it out of the queue, and Resume carries on from where it stopped, also after a restart of the harness. Delete turns into Confirm delete for 5 seconds; press it again to remove the selected quant's files, or press Esc or click elsewhere to cancel. It also stops a download in progress. It can't delete the server's model.
 - Extra llama-server flags belong to the selected model, so each model keeps its own. Changes save when you leave the field. For the active model they apply on the next restart.
+- Images lets the selected model see attached images. Turning it on downloads the repo's vision file (mmproj) if it has one, with progress next to the switch. It applies on the next restart or Switch and uses some extra memory. It is on and can't be changed for the active model when llama-server fetched the model itself, because it then loads the vision file on its own.
 - Switch loads the selected model: it writes the model, quant and that model's flags to `.env` and restarts the server. If the server then fails to start, for example because the model rejects a flag, the status line shows the error from its log. Clear the flag and Switch again.
 - A quant is a compression level for model weights. Lower (Q2, IQ2) uses less memory but is less accurate; higher (Q4, Q5, Q8) is more accurate and uses more memory.
 - Other apps (IDEs, CLIs) can use the model through the API address shown in the Model tab, like any OpenAI-compatible API.
@@ -107,6 +112,14 @@ The System view is a live hardware and process monitor.
 - End task sends SIGTERM and Kill sends SIGKILL. Each turns into a Confirm button for 5 seconds; let it run out, press Esc or click elsewhere to cancel. Only your own user's processes can be stopped; system and desktop processes are protected.
 - Auto-refresh keeps the view updating every few seconds; Refresh updates it once.
 
+## Compare
+The Compare view runs the same set of short tasks on each model, quant or set of flags and shows which one does best on this machine.
+- Each row is a downloaded model with its own flags. Use Add row to compare more, including the same quant with different flags. Flags typed here don't change the model's saved flags.
+- Runs per task repeats every task, which evens out luck. Run starts the comparison and Stop ends it.
+- The tasks cover fixing and writing code, renaming across files, searching a log, a CSV, arithmetic, a puzzle, exact JSON, remembering a file and finding facts in long text. Each is checked automatically and has a time limit; running out of time counts as failed. Model code runs in the Python sandbox, so bubblewrap must be installed.
+- Results shows the share of tasks passed, writing and prompt speed, VRAM, RAM and load time. Tasks shows a tick or cross and the average time for each task.
+- llama-server restarts for every row, and chats, Switch and server buttons wait until it is done. Afterwards your own model and flags are loaded again, also if the harness was closed in the middle.
+
 ## Running
 - Start: `./launch.sh` or the desktop shortcut (installed by `./install-desktop.sh`), or `./start.sh`. The UI opens in your browser.
 - Stop everything: `./stop.sh`, or Quit harness in the sidebar, which stops llama-server and the UI and frees VRAM.
@@ -118,8 +131,9 @@ The System view is a live hardware and process monitor.
 - Status says Offline: llama-server isn't running. Press Start in the Model tab.
 - Stuck on Loading: the model is downloading or loading; open Logs.
 - Out of memory or the server keeps restarting: lower Context size, pick a smaller quant, or raise VRAM headroom.
-- Replies stop mid-sentence or mid-task: Max output or Tool steps was reached; press Continue (or send "continue"), clear Max output, or raise Tool steps.
+- Replies stop mid-sentence or mid-task: Max output or Tool steps was reached, or something failed; the row under the reply says which. Press Continue (or send "continue"), clear Max output, or raise Tool steps.
 - The model forgets earlier messages: the chat is near the context limit; use Compact or raise Context size.
+- "This model can't see images": turn on Images in the Model tab and restart. If the repo has no vision file, the model can't use images.
 - A switched model fails to load: clear Extra llama-server args.
 - Docker reports an NVIDIA runtime error: run `sudo nvidia-ctk runtime configure --runtime=docker` then `sudo systemctl restart docker`.
 - The UI looks outdated after an update: hard-reload with Ctrl+Shift+R.
@@ -134,7 +148,7 @@ How llama.cpp picks each token, and what the Parameters tab controls. The harnes
 - Repeat and frequency penalties, DRY and XTC exist in llama.cpp but the harness doesn't set them, so llama-server's defaults apply (all off).
 - Order: llama.cpp applies penalties, then top-k, top-p and min-p, then temperature last.
 - Max output caps tokens per reply, thinking included. Empty means no limit (until the context is full).
-Server flags the harness always passes (in `docker-compose.yml`): `--fit on` with `--fit-target` (fits layers and context to VRAM, keeping the headroom free), `-fa on` (flash attention), `-ctk q8_0 -ctv q8_0` (8-bit KV cache, about half the memory of f16 with little quality loss), `-c` (context size), `-t` (CPU threads), `-np 1` (one chat slot, so all context goes to one chat), `--jinja` (the model's own chat template, needed for tools and thinking) and `--metrics`.
+Server flags the harness always passes (in `docker-compose.yml`): `--fit on` with `--fit-target` (fits layers and context to VRAM, keeping the headroom free), `-fa on` (flash attention), `--mmproj` (the vision file, only when Images is on), `-ctk q8_0 -ctv q8_0` (8-bit KV cache, about half the memory of f16 with little quality loss), `-c` (context size), `-t` (CPU threads), `-np 1` (one chat slot, so all context goes to one chat), `--jinja` (the model's own chat template, needed for tools and thinking) and `--metrics`.
 Model-specific flags go in Extra llama-server flags in the Model tab, saved per model. The Qwen setup in `.env.example` uses `--load-mode mmap --lazy-mode on` (memory-map the weights and read large embedding tensors from disk on demand, saving RAM) and `--spec-type draft-mtp --spec-draft-n-max 2` (speculative decoding with the model's built-in multi-token prediction head, drafting 2 tokens ahead for faster generation).
 
 ## Qwen
@@ -145,6 +159,6 @@ Reference for the default model, Qwen4-35B-A3B (from the Qwen and Unsloth model 
 - Official sampling, thinking off: temperature 0.7, top-p 0.8, top-k 20, min-p 0, presence penalty 1.5.
 - To compare with the harness presets, get their values from `harness_status` part `presets`. Coding and Repo use lower temperatures than Qwen's for steadier code.
 - If replies loop or repeat, raise Presence penalty toward 1.5 to 2.
-- Thinking: the Thinking switch sends `enable_thinking` to the chat template. Off makes the model answer directly. Even with thinking on, it may skip thinking for easy questions.
+- Thinking: the Thinking switch sends `enable_thinking` to the chat template. Off makes the model answer directly. Thinking level sends `reasoning_effort`; this model supports Low, High and Extra high. Even with thinking on, it may skip thinking for easy questions.
 - Qwen recommends allowing long outputs for hard reasoning; leaving Max output empty does that.
 - Quants of the Unsloth GGUF (approximate sizes): UD-IQ2_XXS about 22 GB, UD-Q3_K_XL about 31 GB, UD-IQ4_XS about 33 GB, UD-Q4_K_M about 35 GB, UD-Q4_K_XL about 36 GB, Q5_K_M about 42 GB, Q8_0 about 60 GB. Weights that don't fit in VRAM are kept in RAM; because only 3B parameters are active, this model still runs at usable speed when partly in RAM.

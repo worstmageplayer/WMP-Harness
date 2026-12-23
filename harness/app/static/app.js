@@ -14,8 +14,15 @@ const state = {
   settingChanges: {},
   enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"]),
   attachments: [],
-  abortController: null,
+  turn: null,
+  turnEndedAt: 0,
+  runningChats: new Set(),
   streaming: false,
+  thinkingLevel: "high",
+  thinkingLevels: [],
+  vision: false,
+  comparing: false,
+  compare: { data: null, entries: [], repeats: 1, timer: null, busy: false, error: "" },
   dockerRunning: false,
   dockerAvailable: true,
   dockerActionBusy: false,
@@ -205,13 +212,33 @@ function detectCodeLanguage(codeEl) {
   return match ? match[1] : "code";
 }
 
+let markedConfigured = false;
+function configureMarked() {
+  if (markedConfigured) return;
+  window.marked.use({
+    breaks: true,
+    gfm: true,
+    renderer: {
+      html(token) {
+        const text = escapeHtml(token.text);
+        return token.block ? `<p>${text.trim().replaceAll("\n", "<br>")}</p>\n` : text;
+      },
+    },
+  });
+  markedConfigured = true;
+}
+
 function renderMarkdown(md) {
   if (!md) return document.createDocumentFragment();
   if (window.marked) {
-    window.marked.setOptions({ breaks: true, gfm: true });
+    configureMarked();
     const rawHtml = window.marked.parse(md);
     const wrap = document.createElement("div");
     wrap.innerHTML = rawHtml;
+    wrap.querySelectorAll("a[href], img[src]").forEach((el) => {
+      const attr = el.tagName === "A" ? "href" : "src";
+      if (!["http:", "https:", "mailto:"].includes(new URL(el.getAttribute(attr), location.href).protocol)) el.removeAttribute(attr);
+    });
     wrap.querySelectorAll("pre").forEach((pre) => {
       const code = pre.querySelector("code");
       if (code && window.hljs) {
@@ -288,14 +315,17 @@ function setView(viewName) {
   const isChat = viewName === "chat";
   const isSandbox = viewName === "sandbox";
   const isTm = viewName === "task-manager";
+  const isCompare = viewName === "compare";
 
   $("#nav-chat").classList.toggle("active", isChat);
   $("#nav-sandbox").classList.toggle("active", isSandbox);
   $("#nav-tm").classList.toggle("active", isTm);
+  $("#nav-compare").classList.toggle("active", isCompare);
 
   $("#chat-view").classList.toggle("hidden", !isChat);
   $("#sandbox-view").classList.toggle("hidden", !isSandbox);
   $("#task-manager-view").classList.toggle("hidden", !isTm);
+  $("#compare-view").classList.toggle("hidden", !isCompare);
 
   const drawer = $("#harness-drawer");
   if (isChat) {
@@ -308,7 +338,8 @@ function setView(viewName) {
       startTaskManagerPolling();
     } else {
       stopTaskManagerPolling();
-      fetchSandboxStatus({ silent: true });
+      if (isCompare) refreshCompare();
+      else fetchSandboxStatus({ silent: true });
     }
   }
 }
@@ -461,9 +492,10 @@ function renderModelLibrary(models) {
     }
   }
   updateModelControls();
+  renderCompare();
 
   clearTimeout(state.libPollTimer);
-  state.libPollTimer = rows.some((r) => r.state === "downloading") ? setTimeout(refreshModelLibrary, 1500) : null;
+  state.libPollTimer = rows.some((r) => r.state === "downloading" || (r.vision && r.vision.state === "downloading")) ? setTimeout(refreshModelLibrary, 1500) : null;
 }
 
 async function refreshModelLibrary() {
@@ -483,6 +515,15 @@ function updateModelControls() {
   if (flags && document.activeElement !== flags) flags.value = r ? r.extra_args : "";
   if (flags) flags.disabled = !r || busy;
 
+  const vision = (r && r.vision) || {};
+  const builtIn = Boolean(r && r.active && state.vision && vision.auto && !vision.enabled);
+  const visionSwitch = $("#chk-model-vision");
+  visionSwitch.checked = Boolean(vision.enabled || builtIn);
+  visionSwitch.disabled = !r || busy || builtIn;
+  const visionPct = `${Math.floor(Number(vision.percent || 0))}%`;
+  $("#model-vision-state").textContent =
+    { queued: "Queued", downloading: visionPct, partial: vision.error ? "Failed" : `Paused ${visionPct}` }[vision.state] || "";
+
   const delBtn = $("#btn-model-delete");
   delBtn.disabled = !r || r.active || r.state === "missing" || busy;
   renderModelDeleteConfirm();
@@ -496,7 +537,7 @@ function updateModelControls() {
   $("#btn-quant-switch").disabled = !r || r.active || r.state !== "ready" || busy;
 
   const status = $("#quant-switch-status");
-  const text = state.switchingModel ? `Switching to ${state.switchingModel}…` : state.libStatus || (r && r.error) || "";
+  const text = state.switchingModel ? `Switching to ${state.switchingModel}…` : state.libStatus || (r && r.error) || vision.error || "";
   status.textContent = text;
   status.title = text;
 }
@@ -586,6 +627,16 @@ async function saveModelFlags() {
   const data = await libraryAction("/api/models/flags", { repo: r.repo, extra_args: value });
   if (data) {
     state.libStatus = data.active ? "Saved. Restart to apply" : "Saved";
+    updateModelControls();
+  }
+}
+
+async function saveModelVision() {
+  const r = selectedLibRow();
+  if (!r) return;
+  const data = await libraryAction("/api/models/vision", { repo: r.repo, enabled: $("#chk-model-vision").checked });
+  if (data && data.active) {
+    state.libStatus = "Restart to apply";
     updateModelControls();
   }
 }
@@ -750,8 +801,27 @@ function updateDockerPowerButtons(docker, llama) {
   toggleBtn.querySelector(".i-stop").classList.toggle("hidden", !running);
 }
 
+async function syncRunningChats(ids, askedAt) {
+  const before = state.runningChats;
+  state.runningChats = new Set(ids || []);
+  const ended = [...before].filter((id) => !state.runningChats.has(id));
+  if (ended.length) {
+    await refreshConversationList();
+    state.conversations
+      .filter((c) => ended.includes(c.id) && c.title_state === "pending")
+      .forEach((c) => requestAutoTitle(c.id));
+  } else if (state.runningChats.size !== before.size) {
+    renderConversationList();
+  }
+  const active = state.activeConvId;
+  if (active && state.runningChats.has(active) && !state.turn && askedAt > state.turnEndedAt && state.view === "chat") {
+    await selectConversation(active);
+  }
+}
+
 async function fetchStatus() {
   if (state.shuttingDown) return;
+  const askedAt = Date.now();
   try {
     const res = await fetch("/api/status");
     const data = await res.json();
@@ -805,6 +875,13 @@ async function fetchStatus() {
     state.activeQuant = cfg.model_quant || state.activeQuant;
 
     state.llamaState = llama.state || "offline";
+    state.comparing = Boolean(data.comparing);
+    if (llama.state === "ready") {
+      state.vision = Boolean(llama.vision);
+      state.thinkingLevels = llama.thinking_levels || [];
+      renderThinkingLevels();
+    }
+    syncRunningChats(data.running_chats, askedAt).catch(() => {});
     const labelMap = { ready: "Ready", loading: "Loading", offline: "Stopped" };
     $("#status-model").textContent = llama.model || cfg.model_alias || "Model";
     $("#status-label").textContent = labelMap[llama.state] || "Unknown";
@@ -890,6 +967,10 @@ async function fetchStatus() {
         const pct = Math.min(100, Math.max(0, Number(download.percent || 0)));
         bannerBar.style.width = `${pct}%`;
       }
+    } else if (state.comparing) {
+      banner.classList.remove("hidden");
+      if (bannerMeter) bannerMeter.classList.add("hidden");
+      $("#server-banner-text").textContent = "Compare is running";
     } else if (state.switchingModel) {
       banner.classList.remove("hidden");
       if (bannerMeter) bannerMeter.classList.add("hidden");
@@ -2210,7 +2291,7 @@ async function saveSettings(applyRestart) {
 
 function openQuitModal() {
   if (state.shuttingDown) return;
-  $("#quit-modal-warn").classList.toggle("hidden", !state.streaming);
+  $("#quit-modal-warn").classList.toggle("hidden", !state.runningChats.size && !state.comparing);
   $("#quit-modal-status").textContent = "";
   $("#btn-quit-cancel").disabled = false;
   $("#btn-quit-confirm").disabled = false;
@@ -2535,11 +2616,238 @@ async function handleProcessActionClick(ev) {
   }
 }
 
-async function loadConversations() {
+async function refreshConversationList() {
   const res = await fetch("/api/conversations");
   const data = await res.json();
   state.conversations = data.conversations || [];
   renderConversationList();
+}
+
+function detachTurn() {
+  const turn = state.turn;
+  if (!turn) return;
+  turn.detached = true;
+  turn.controller.abort();
+  state.turn = null;
+  setStreaming(false);
+}
+
+function compareModels() {
+  return state.library.filter((r) => r.state === "ready");
+}
+
+function compareName(r) {
+  return [r.quant, r.extra_args].filter(Boolean).join(" · ");
+}
+
+function addCompareEntry() {
+  const models = compareModels();
+  const used = new Set(state.compare.entries.map((e) => e.key));
+  const next = models.find((r) => !used.has(libKey(r))) || models.find((r) => r.active) || models[0];
+  if (next) state.compare.entries.push({ key: libKey(next), flags: next.extra_args || "" });
+}
+
+async function refreshCompare() {
+  clearTimeout(state.compare.timer);
+  try {
+    const res = await fetch("/api/compare");
+    if (res.ok) state.compare.data = await res.json();
+  } catch {}
+  renderCompare();
+  scheduleCompareRefresh();
+}
+
+function scheduleCompareRefresh() {
+  clearTimeout(state.compare.timer);
+  const data = state.compare.data;
+  if (state.view === "compare" && data && data.running) state.compare.timer = setTimeout(refreshCompare, 2000);
+}
+
+async function compareAction(url, options) {
+  const cmp = state.compare;
+  cmp.busy = true;
+  cmp.error = "";
+  renderCompare();
+  try {
+    const res = await fetch(url, options);
+    const data = await res.json();
+    if (res.ok) cmp.data = data;
+    else cmp.error = extractErrorDetail(data, `HTTP ${res.status}`);
+  } catch (err) {
+    cmp.error = err.message;
+  } finally {
+    cmp.busy = false;
+    renderCompare();
+    scheduleCompareRefresh();
+  }
+}
+
+function toggleCompareRun() {
+  const cmp = state.compare;
+  if (cmp.data && cmp.data.running) {
+    compareAction("/api/compare/stop", { method: "POST" });
+    return;
+  }
+  const entries = cmp.entries.map((e) => {
+    const r = state.library.find((row) => libKey(row) === e.key);
+    return { repo: r.repo, quant: r.quant, extra_args: e.flags };
+  });
+  compareAction("/api/compare/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entries, repeats: cmp.repeats }),
+  });
+}
+
+function compareProgressText(p) {
+  if (p.phase === "stopping") return "Stopping";
+  if (p.phase === "restoring") return "Loading your model again";
+  const where = p.entries > 1 ? ` · ${p.entry} of ${p.entries}` : "";
+  return p.phase === "loading" ? `Loading ${p.model}${where}` : `${p.model}${where} · ${p.task} · ${p.task_index} of ${p.tasks}`;
+}
+
+function renderCompareEntries(running) {
+  const cmp = state.compare;
+  const models = compareModels();
+  const known = new Set(models.map(libKey));
+  cmp.entries = cmp.entries.filter((e) => known.has(e.key));
+  if (!cmp.entries.length) addCompareEntry();
+  const sig = JSON.stringify([models.map((r) => [libKey(r), r.alias]), cmp.entries.map((e) => e.key), running]);
+  const list = $("#compare-entries");
+  if (list.dataset.sig === sig) return;
+  list.dataset.sig = sig;
+  const off = running ? "disabled" : "";
+  list.innerHTML = cmp.entries.length
+    ? cmp.entries
+        .map((e, i) => {
+          const options = models
+            .map((r) => {
+              const key = libKey(r);
+              return `<option value="${escapeHtml(key)}" ${key === e.key ? "selected" : ""}>${escapeHtml(`${r.alias} · ${r.quant}`)}</option>`;
+            })
+            .join("");
+          return `<div class="compare-entry" data-index="${i}">
+            <select class="input" aria-label="Model ${i + 1}" ${off}>${options}</select>
+            <input type="text" class="input mono" aria-label="Flags for model ${i + 1}" placeholder="No flags" value="${escapeHtml(e.flags)}" spellcheck="false" autocomplete="off" ${off} />
+            <button type="button" class="btn-icon" aria-label="Remove model ${i + 1}" ${running || cmp.entries.length < 2 ? "disabled" : ""}>${iconSvg("x")}</button>
+          </div>`;
+        })
+        .join("")
+    : `<p class="muted">No downloaded models</p>`;
+}
+
+function compareScore(score) {
+  if (!score || !score.runs) return `<span class="muted">—</span>`;
+  const passed = score.passed === score.runs;
+  const word = score.runs > 1 ? `${score.passed}/${score.runs}` : "";
+  const label = passed ? "Passed" : score.passed ? "Partly passed" : "Failed";
+  return `<span class="cmp-score ${passed ? "pass" : "fail"}">${iconSvg(passed ? "check" : "x")}<span class="sr-only">${label}</span>${word}</span><span class="cmp-sec">${formatSeconds(score.sec / score.runs)}</span>`;
+}
+
+function compareResultState(r) {
+  if (r.state === "done") return "";
+  return r.state === "error" ? r.error : { running: "Running", stopped: "Stopped" }[r.state] || "";
+}
+
+function renderCompareResults() {
+  const { results = [], tasks = [] } = state.compare.data || {};
+  const rows = [...results].reverse();
+  $("#compare-results").classList.toggle("hidden", !rows.length);
+  if (!rows.length) return;
+  const num = (v, unit = "") => (v == null ? "—" : `${Number(v).toLocaleString()}${unit}`);
+  $("#compare-results-body").innerHTML = rows
+    .map((r) => {
+      const scores = Object.values(r.tasks || {});
+      const runs = scores.reduce((n, t) => n + t.runs, 0);
+      const passed = scores.reduce((n, t) => n + t.passed, 0);
+      const note = compareResultState(r);
+      return `<tr>
+        <td><span class="cmp-name">${escapeHtml(r.alias)}</span><span class="cmp-sub">${escapeHtml(compareName(r))}</span>${note ? `<span class="cmp-sub ${r.state === "error" ? "danger" : ""}">${escapeHtml(note)}</span>` : ""}</td>
+        <td class="num"><strong>${runs ? `${Math.round((passed / runs) * 100)}%` : "—"}</strong><span class="cmp-sub">${runs ? `${passed} of ${runs}` : ""}</span></td>
+        <td class="num">${num(r.gen_tps)}</td>
+        <td class="num">${num(r.prompt_tps)}</td>
+        <td class="num">${r.vram_mib == null ? "—" : `${(r.vram_mib / 1024).toFixed(1)} GB`}</td>
+        <td class="num">${num(r.ram_gb, " GB")}</td>
+        <td class="num">${r.load_sec == null ? "—" : formatSeconds(r.load_sec)}</td>
+        <td><button type="button" class="btn-icon" data-result="${escapeHtml(r.id)}" aria-label="Delete result for ${escapeHtml(compareName(r))}" ${r.state === "running" ? "disabled" : ""}>${iconSvg("trash-2")}</button></td>
+      </tr>`;
+    })
+    .join("");
+  const table = $("#compare-matrix");
+  table.style.minWidth = `${180 + rows.length * 160}px`;
+  table.innerHTML = `<colgroup><col class="cmp-col-task" />${rows.map(() => "<col />").join("")}</colgroup>
+    <thead><tr><th>Task</th>${rows.map((r) => `<th><span class="cmp-name">${escapeHtml(r.quant)}</span><span class="cmp-sub">${escapeHtml(r.extra_args || r.alias)}</span></th>`).join("")}</tr></thead>
+    <tbody>${tasks.map((t) => `<tr><td>${escapeHtml(t.name)}</td>${rows.map((r) => `<td>${compareScore((r.tasks || {})[t.id])}</td>`).join("")}</tr>`).join("")}</tbody>`;
+}
+
+function renderCompare() {
+  if (state.view !== "compare") return;
+  const cmp = state.compare;
+  const running = Boolean(cmp.data && cmp.data.running);
+  const progress = running ? cmp.data.progress || {} : null;
+  renderCompareEntries(running);
+  $("#btn-compare-add").disabled = running || !compareModels().length || cmp.entries.length >= 12;
+  $("#compare-repeats").querySelectorAll("button").forEach((b) => {
+    const active = Number(b.dataset.repeats) === cmp.repeats;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-checked", String(active));
+    b.disabled = running;
+  });
+  const run = $("#btn-compare-run");
+  run.textContent = running ? "Stop" : "Run";
+  run.classList.toggle("btn-primary", !running);
+  run.disabled = cmp.busy || !cmp.entries.length || (running && ["stopping", "restoring"].includes(progress.phase));
+  const status = $("#compare-status");
+  status.textContent = running ? compareProgressText(progress) : cmp.error;
+  status.classList.toggle("danger", !running && Boolean(cmp.error));
+  const done = running ? ((progress.entry - 1) * progress.tasks + Math.max(0, progress.task_index - 1)) / (progress.entries * progress.tasks) : 0;
+  $("#compare-bar").style.width = `${Math.round(done * 100)}%`;
+  $("#compare-meter").classList.toggle("invisible", !running);
+  renderCompareResults();
+}
+
+function initCompare() {
+  const list = $("#compare-entries");
+  const entryOf = (ev) => state.compare.entries[ev.target.closest(".compare-entry").dataset.index];
+  list.addEventListener("change", (ev) => {
+    const entry = entryOf(ev);
+    if (ev.target.tagName === "SELECT") {
+      const r = state.library.find((row) => libKey(row) === ev.target.value);
+      entry.key = ev.target.value;
+      entry.flags = (r && r.extra_args) || "";
+      list.dataset.sig = "";
+      renderCompare();
+    }
+  });
+  list.addEventListener("input", (ev) => {
+    if (ev.target.tagName === "INPUT") entryOf(ev).flags = ev.target.value;
+  });
+  list.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    state.compare.entries.splice(Number(btn.closest(".compare-entry").dataset.index), 1);
+    list.dataset.sig = "";
+    renderCompare();
+  });
+  $("#btn-compare-add").onclick = () => {
+    addCompareEntry();
+    renderCompare();
+  };
+  $("#compare-repeats").onclick = (ev) => {
+    const value = Number(ev.target.dataset.repeats);
+    if (!value) return;
+    state.compare.repeats = value;
+    renderCompare();
+  };
+  $("#btn-compare-run").onclick = toggleCompareRun;
+  $("#compare-results-body").onclick = (ev) => {
+    const btn = ev.target.closest("[data-result]");
+    if (btn) compareAction(`/api/compare/results/${btn.dataset.result}`, { method: "DELETE" });
+  };
+}
+
+async function loadConversations() {
+  await refreshConversationList();
 
   if (!state.activeConvId) {
     if (state.conversations.length > 0) {
@@ -2551,7 +2859,7 @@ async function loadConversations() {
 }
 
 function startDraftChat() {
-  if (state.streaming) return;
+  detachTurn();
   flushParamsSave();
   if (state.presets[state.harnessSettings.default_preset]) {
     applyPreset(state.harnessSettings.default_preset, true, true);
@@ -2591,6 +2899,7 @@ async function createNewConversation(presetOverride = null) {
 }
 
 async function selectConversation(convId) {
+  detachTurn();
   await flushParamsSave();
   if (state.view !== "chat") setView("chat");
   if (state.compactModal.open) closeCompactModal();
@@ -2599,6 +2908,7 @@ async function selectConversation(convId) {
   const res = await fetch(`/api/conversations/${convId}`);
   if (!res.ok) return;
   const conv = await res.json();
+  if (state.activeConvId !== convId || state.turn) return;
   state.activeCompaction = conv.active_compaction || null;
   $("#chat-title-input").value = conv.title || "New Chat";
   applyPreset(state.presets[conv.preset] ? conv.preset : "thinking", false);
@@ -2611,6 +2921,14 @@ async function selectConversation(convId) {
   state.settingChanges = conv.setting_changes || {};
   renderMessages(conv.messages || [], state.activeCompaction);
   refreshContextUsage();
+  if (conv.running) followReply(convId);
+}
+
+function followReply(convId) {
+  const nodes = $("#messages").querySelectorAll(":scope > .msg.assistant");
+  const el = nodes[nodes.length - 1];
+  if (!el) return;
+  streamTurn((signal) => fetch(`/api/conversations/${convId}/stream`, { signal }), el, el.messageContent || "");
 }
 
 async function deleteConversation(convId, ev) {
@@ -2709,6 +3027,7 @@ function renderConversationList() {
       item.className = `conv-item ${c.id === state.activeConvId ? "active" : ""}`;
       item.innerHTML = `
         <span class="conv-item-title">${escapeHtml(c.title)}</span>
+        ${state.runningChats.has(c.id) ? `<span class="conv-item-state">Replying</span>` : ""}
         <button type="button" class="conv-del-btn" title="Delete chat" aria-label="Delete chat">${iconSvg("trash-2")}</button>
       `;
       item.onclick = () => selectConversation(c.id);
@@ -2740,6 +3059,34 @@ function renderPresetPills() {
   });
 }
 
+const THINKING_LEVEL_LABELS = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high" };
+
+function nearestThinkingLevel() {
+  const order = Object.keys(THINKING_LEVEL_LABELS);
+  const wanted = order.indexOf(state.thinkingLevel);
+  const away = (l) => Math.abs(order.indexOf(l) - wanted);
+  return [...state.thinkingLevels].reverse().reduce((best, l) => (best && away(best) <= away(l) ? best : l), null);
+}
+
+function renderThinkingLevels() {
+  const wrap = $("#thinking-levels");
+  const levels = state.thinkingLevels;
+  $("#thinking-level-field").classList.toggle("hidden", levels.length < 2);
+  if (levels.length !== wrap.children.length || levels.some((l, i) => wrap.children[i].dataset.level !== l)) {
+    wrap.innerHTML = levels
+      .map((l) => `<button type="button" class="preset-pill" role="radio" data-level="${l}">${THINKING_LEVEL_LABELS[l]}</button>`)
+      .join("");
+    wrap.style.gridTemplateColumns = `repeat(${levels.length}, minmax(0, 1fr))`;
+  }
+  const current = nearestThinkingLevel();
+  [...wrap.children].forEach((b) => {
+    const active = b.dataset.level === current;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-checked", String(active));
+    b.disabled = !$("#chk-thinking").checked;
+  });
+}
+
 function setPresets(list) {
   state.presets = {};
   (list || []).forEach((p) => (state.presets[p.id] = p));
@@ -2750,6 +3097,8 @@ function setPresets(list) {
 function applyChatParams(p) {
   state.activePreset = p.preset && state.presets[p.preset] ? p.preset : "thinking";
   $("#chk-thinking").checked = Boolean(p.enable_thinking);
+  state.thinkingLevel = p.reasoning_effort || "high";
+  renderThinkingLevels();
   $("#rng-temp").value = p.temperature;
   $("#val-temp").textContent = Number(p.temperature).toFixed(2);
   $("#num-top-p").value = p.top_p;
@@ -2831,6 +3180,7 @@ function generationParams() {
     max_tokens: readMaxTokens(),
     max_tool_steps: Math.round(readNumber("#num-tool-steps", p.max_tool_steps)),
     enable_thinking: $("#chk-thinking").checked,
+    reasoning_effort: state.thinkingLevel,
   };
 }
 
@@ -2845,6 +3195,7 @@ function presetModified() {
   const tools = new Set(p.default_tools || []);
   return (
     g.enable_thinking !== Boolean(p.enable_thinking) ||
+    g.reasoning_effort !== (p.reasoning_effort || "high") ||
     !sameNum(g.temperature, p.temperature) ||
     !sameNum(g.top_p, p.top_p) ||
     !sameNum(g.top_k, p.top_k) ||
@@ -2938,6 +3289,8 @@ function applyPreset(presetId, updatePrompt = true, forcePrompt = false) {
   const promptEdited = prev && promptEl.value.trim() !== String(prev.system_prompt || "").trim();
   state.activePreset = presetId;
   $("#chk-thinking").checked = Boolean(p.enable_thinking);
+  state.thinkingLevel = p.reasoning_effort || "high";
+  renderThinkingLevels();
   $("#rng-temp").value = p.temperature;
   $("#val-temp").textContent = Number(p.temperature).toFixed(2);
   $("#num-top-p").value = p.top_p;
@@ -3049,7 +3402,7 @@ async function refreshContextUsage() {
       system_prompt: $("#system-prompt-input")?.value ?? "",
       enabled_tools: [...state.enabledTools],
       draft_text: $("#prompt-input")?.value ?? "",
-      draft_attachments: state.attachments || [],
+      draft_attachments: state.attachments.map(({ data, ...rest }) => rest),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -3242,6 +3595,10 @@ function buildMessageNode(msg) {
       const chips = document.createElement("div");
       chips.className = "msg-att-chips";
       msg.attachments.forEach((a) => {
+        if (IMAGE_DATA.test(a.data || "")) {
+          chips.appendChild(createImagePreview(a));
+          return;
+        }
         const c = document.createElement("span");
         c.className = "chip";
         const meta = formatAttachmentMeta(a);
@@ -3274,12 +3631,34 @@ function buildMessageNode(msg) {
     handoffWrap.className = "handoff-cards";
     (msg.tool_events || []).forEach((ev) => appendToolExtras(handoffWrap, ev));
     bubble.appendChild(handoffWrap);
-    bubble.appendChild(buildResumeRow(el, msg.truncated ? msg.id : null, msg.truncated ? msg.stop_reason : null));
+    bubble.appendChild(
+      buildResumeRow(
+        el,
+        msg.truncated ? msg.id : null,
+        msg.truncated ? msg.stop_reason : null,
+        (msg.metrics && msg.metrics.error) || "",
+      ),
+    );
   }
 
   el.appendChild(bubble);
   el.appendChild(msg.role === "user" ? buildUserActions(el, msg) : buildReplyFoot(el, msg));
   return el;
+}
+
+const IMAGE_DATA = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
+
+function createImagePreview(a) {
+  const width = Number(a.width) || 320;
+  const height = Number(a.height) || 240;
+  const scale = Math.min(1, 320 / width, 240 / height);
+  const img = document.createElement("img");
+  img.className = "msg-image";
+  img.width = Math.max(1, Math.round(width * scale));
+  img.height = Math.max(1, Math.round(height * scale));
+  img.alt = a.name;
+  img.src = a.data;
+  return img;
 }
 
 function appendMessageNode(msg) {
@@ -3390,6 +3769,7 @@ const STOP_TEXT = {
   length: "Stopped at the output limit",
   max_tool_steps: "Paused at the tool step limit",
   stopped: "Stopped",
+  interrupted: "Interrupted",
   error: "Generation failed",
 };
 
@@ -3632,11 +4012,20 @@ async function sendMessage() {
   const assistantEl = appendMessageNode({ role: "assistant", content: "", thinking: "", tool_events: [] });
   scrollToBottom();
 
-  await streamTurn(
-    `/api/conversations/${state.activeConvId}/chat`,
-    { ...generationParams(), message: text, attachments },
+  const convId = state.activeConvId;
+  const body = { ...generationParams(), message: text, attachments };
+  const result = await streamTurn(
+    (signal) => postJson(`/api/conversations/${convId}/chat`, body, { signal }),
     assistantEl,
   );
+  if (!result.rejected) return;
+  if (!input.value && !state.attachments.length) {
+    input.value = text;
+    state.attachments = attachments;
+    renderAttachmentsBar();
+  }
+  showToast(result.error, "err", 6000);
+  if (state.activeConvId === convId) await selectConversation(convId);
 }
 
 const CONTINUE_WORDS = /^(continue|go on|keep going|carry on)[.!]?$/i;
@@ -3651,19 +4040,34 @@ async function continueMessage(assistantEl, messageId) {
   if (state.streaming || !messageId || !state.activeConvId) return;
   state.stickToBottom = true;
   delete assistantEl.dataset.truncated;
+  const convId = state.activeConvId;
+  const body = generationParams();
   const result = await streamTurn(
-    `/api/conversations/${state.activeConvId}/messages/${encodeURIComponent(messageId)}/continue`,
-    generationParams(),
+    (signal) => postJson(`/api/conversations/${convId}/messages/${encodeURIComponent(messageId)}/continue`, body, { signal }),
     assistantEl,
-    { content: assistantEl.messageContent || "" },
+    assistantEl.messageContent || "",
   );
-  if (!result.finished) {
-    await selectConversation(state.activeConvId);
-    showToast(`Continue did not finish: ${result.error || "unknown error"}`, "error");
+  if (!result.rejected) return;
+  showToast(result.error, "err", 6000);
+  if (state.activeConvId === convId) await selectConversation(convId);
+}
+
+async function stopReply() {
+  const turn = state.turn;
+  if (!turn) return;
+  $("#btn-stop").disabled = true;
+  try {
+    await fetch(`/api/conversations/${turn.convId}/stop`, { method: "POST" });
+  } catch {
+    $("#btn-stop").disabled = false;
   }
 }
 
-async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
+async function streamTurn(open, assistantEl, seedContent = "") {
+  const turn = { convId: state.activeConvId, controller: new AbortController(), detached: false };
+  state.turn = turn;
+  state.runningChats.add(turn.convId);
+  renderConversationList();
   const roleLabel = assistantEl.querySelector(".msg-role");
   if (roleLabel && !roleLabel.textContent) roleLabel.textContent = getActiveModelLabel();
   const work = assistantEl.querySelector(".work");
@@ -3677,12 +4081,13 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
   assistantEl.querySelector(".reply-foot").replaceWith(liveRow);
   setWorkSummary(work, {}, true);
 
-  let accContent = seed.content || "";
+  let accContent = seedContent;
   let stepStart = accContent.length;
   let truncated = false;
   let stopReason = null;
   let finished = false;
   let error = "";
+  let rejected = false;
   let finalMetrics = null;
   let renderScheduled = false;
   let thought = null;
@@ -3736,15 +4141,14 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
     live.stamps = [];
     paintLive();
   };
-  const countToken = () => {
-    live.tokens += 1;
-    live.stamps.push(Date.now());
+  const countToken = (count) => {
+    live.tokens += count || 1;
+    if (!count) live.stamps.push(Date.now());
   };
   paintLive();
   const liveTimer = setInterval(paintLive, 250);
 
   setStreaming(true);
-  state.abortController = new AbortController();
 
   const scheduleMarkdownRender = () => {
     if (renderScheduled) return;
@@ -3759,10 +4163,11 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
   };
 
   try {
-    const res = await postJson(url, body, { signal: state.abortController.signal });
+    const res = await open(turn.controller.signal);
 
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+      rejected = true;
+      throw new Error(extractErrorDetail(await res.json().catch(() => null), `HTTP ${res.status}`));
     }
 
     const reader = res.body.getReader();
@@ -3809,7 +4214,7 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
           live.progress = payload;
         } else if (evName === "thinking_delta") {
           setPhase("Thinking");
-          countToken();
+          countToken(payload.count);
           if (!thought) {
             thought = createThoughtRow("", 0);
             tl.appendChild(thought);
@@ -3823,12 +4228,12 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
           scrollToBottom();
         } else if (evName === "content_delta") {
           if ((payload.text || "").trim()) setPhase("Writing");
-          countToken();
+          countToken(payload.count);
           accContent += payload.text || "";
           scheduleMarkdownRender();
         } else if (evName === "tool_call_delta") {
           setPhase(`Writing ${payload.name || "tool call"}`);
-          countToken();
+          countToken(payload.count);
         } else if (evName === "tool_call") {
           setPhase(`Running ${payload.name || "tool"}`);
           const narration = accContent.slice(stepStart).trim();
@@ -3878,51 +4283,59 @@ async function streamTurn(url, body, assistantEl, seed = { content: "" }) {
       }
     }
   } catch (err) {
-    if (err.name === "AbortError") {
-      error = "Generation stopped";
-      stopReason = "stopped";
-    } else {
-      error = err.message;
-      stopReason = "error";
-    }
+    error = err.message;
+    stopReason = "error";
   } finally {
     clearInterval(liveTimer);
-    endThought();
-    setStreaming(false);
-    assistantEl.messageContent = accContent;
     work.removeEventListener("toggle", syncPeek);
-    peek.classList.add("hidden");
-    setWorkSummary(work, finalMetrics || {});
-    if (finalMetrics && finalMetrics.model && roleLabel) roleLabel.textContent = finalMetrics.model;
-    const messageId = assistantEl.dataset.messageId;
-    if (finished) {
-      if (truncated) assistantEl.dataset.truncated = "true";
-      else delete assistantEl.dataset.truncated;
-    }
-    assistantEl
-      .querySelector(".msg-resume")
-      .replaceWith(
-        buildResumeRow(
-          assistantEl,
-          finished && truncated ? messageId : null,
-          stopReason,
-          stopReason === "error" ? error : "",
-        ),
-      );
-    liveRow.replaceWith(
-      buildReplyFoot(assistantEl, { role: "assistant", id: messageId, metrics: finalMetrics || {}, content: accContent }),
-    );
-    try {
-      const listRes = await fetch("/api/conversations");
-      const listData = await listRes.json();
-      state.conversations = listData.conversations || [];
-      renderConversationList();
-      const cur = state.conversations.find((c) => c.id === state.activeConvId);
-      if (cur) $("#chat-title-input").value = cur.title;
-      if (cur && finished && !error && cur.title_state === "pending") requestAutoTitle(cur.id);
-    } catch {}
-    refreshContextUsage();
   }
+  if (turn.detached) return { detached: true };
+  state.turn = null;
+  state.turnEndedAt = Date.now();
+  state.runningChats.delete(turn.convId);
+  setStreaming(false);
+  if (rejected) return { rejected, error };
+  if (!finished) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (state.turn || state.activeConvId !== turn.convId) return { detached: true };
+    try {
+      await selectConversation(turn.convId);
+      return { detached: true };
+    } catch {
+      error = "Connection to the harness was lost";
+      stopReason = "error";
+    }
+  }
+  endThought();
+  assistantEl.messageContent = accContent;
+  peek.classList.add("hidden");
+  setWorkSummary(work, finalMetrics || {});
+  if (finalMetrics && finalMetrics.model && roleLabel) roleLabel.textContent = finalMetrics.model;
+  const messageId = assistantEl.dataset.messageId;
+  if (finished) {
+    if (truncated) assistantEl.dataset.truncated = "true";
+    else delete assistantEl.dataset.truncated;
+  }
+  assistantEl
+    .querySelector(".msg-resume")
+    .replaceWith(
+      buildResumeRow(
+        assistantEl,
+        finished && truncated ? messageId : null,
+        stopReason,
+        stopReason === "error" ? error : "",
+      ),
+    );
+  liveRow.replaceWith(
+    buildReplyFoot(assistantEl, { role: "assistant", id: messageId, metrics: finalMetrics || {}, content: accContent }),
+  );
+  try {
+    await refreshConversationList();
+    const cur = state.conversations.find((c) => c.id === state.activeConvId);
+    if (cur) $("#chat-title-input").value = cur.title;
+    if (cur && finished && cur.title_state === "pending") requestAutoTitle(cur.id);
+  } catch {}
+  refreshContextUsage();
   return { finished, truncated, error };
 }
 
@@ -3951,6 +4364,7 @@ function setStreaming(active) {
   state.streaming = active;
   $("#btn-send").classList.toggle("hidden", active);
   $("#btn-stop").classList.toggle("hidden", !active);
+  $("#btn-stop").disabled = false;
 }
 
 function formatAttachmentMeta(a) {
@@ -3981,6 +4395,38 @@ function showAttachmentNotice(message, { error = false, dismissible = true } = {
   if (btn) btn.classList.toggle("hidden", !dismissible);
 }
 
+const IMAGE_MAX_SIDE = 1568;
+
+async function readImageAttachment(file) {
+  if (state.llamaState === "ready" && !state.vision) {
+    throw new Error("this model can't see images. Turn on Images in the Model tab");
+  }
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("the image couldn't be read");
+  }
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return {
+    name: file.name || "image",
+    content: "",
+    kind: "image",
+    data: canvas.toDataURL("image/jpeg", 0.9),
+    width: canvas.width,
+    height: canvas.height,
+    size: file.size,
+  };
+}
+
 async function attachFiles(fileList) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
@@ -3995,6 +4441,10 @@ async function attachFiles(fileList) {
     for (const file of files) {
       showAttachmentNotice(`Reading ${file.name}…`, { error: false, dismissible: false });
       try {
+        if (file.type.startsWith("image/")) {
+          state.attachments.push(await readImageAttachment(file));
+          continue;
+        }
         const fd = new FormData();
         fd.append("file", file);
         const res = await fetch("/api/attachments/extract", { method: "POST", body: fd });
@@ -4046,7 +4496,7 @@ function renderAttachmentsBar() {
     const chip = document.createElement("span");
     chip.className = "chip";
     const meta = formatAttachmentMeta(a);
-    chip.innerHTML = `${iconSvg("paperclip")}<span>${escapeHtml(a.name)}</span>${meta ? `<span class="chip-meta">${escapeHtml(meta)}</span>` : ""}<button type="button" aria-label="Remove attachment">${iconSvg("x")}</button>`;
+    chip.innerHTML = `${IMAGE_DATA.test(a.data || "") ? `<img class="chip-thumb" src="${a.data}" alt="" />` : iconSvg("paperclip")}<span>${escapeHtml(a.name)}</span>${meta ? `<span class="chip-meta">${escapeHtml(meta)}</span>` : ""}<button type="button" aria-label="Remove attachment">${iconSvg("x")}</button>`;
     chip.querySelector("button").onclick = () => {
       state.attachments.splice(idx, 1);
       renderAttachmentsBar();
@@ -4620,6 +5070,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#nav-chat").onclick = () => setView("chat");
   $("#nav-sandbox").onclick = () => setView("sandbox");
   $("#nav-tm").onclick = () => setView("task-manager");
+  $("#nav-compare").onclick = () => setView("compare");
+  initCompare();
 
   initScrollFollow();
   initResponsive();
@@ -4630,6 +5082,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-toggle-sidebar").onclick = toggleSidebar;
   $("#btn-sandbox-sidebar").onclick = toggleSidebar;
   $("#btn-tm-sidebar").onclick = toggleSidebar;
+  $("#btn-compare-sidebar").onclick = toggleSidebar;
 
   $("#sandbox-trust-pill").onclick = () => setView("sandbox");
   $("#btn-exfil-open-sandbox").onclick = () => setView("sandbox");
@@ -4722,6 +5175,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     renderModelLibrary(state.modelsCatalog);
   });
   $("#model-flags").addEventListener("change", saveModelFlags);
+  $("#chk-model-vision").onchange = saveModelVision;
   $("#model-flags").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") ev.target.blur();
   });
@@ -4897,6 +5351,15 @@ window.addEventListener("DOMContentLoaded", async () => {
     loadConversations();
   };
 
+  $("#chk-thinking").addEventListener("change", renderThinkingLevels);
+  $("#thinking-levels").onclick = (ev) => {
+    const level = ev.target.closest("[data-level]")?.dataset.level;
+    if (!level) return;
+    state.thinkingLevel = level;
+    renderThinkingLevels();
+    updatePresetState();
+    scheduleParamsSave();
+  };
   $("#rng-temp").oninput = (ev) => ($("#val-temp").textContent = Number(ev.target.value).toFixed(2));
   $("#tab-panel-controls").addEventListener("input", (ev) => {
     updatePresetState();
@@ -4929,9 +5392,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     sendMessage();
   };
 
-  $("#btn-stop").onclick = () => {
-    if (state.abortController) state.abortController.abort();
-  };
+  $("#btn-stop").onclick = stopReply;
 
   const promptInput = $("#prompt-input");
   promptInput.addEventListener("keydown", (ev) => {

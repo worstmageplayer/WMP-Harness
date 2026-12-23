@@ -7,11 +7,12 @@ from typing import Any
 
 from . import database as db
 from . import sandbox
-from .config import PRESETS, TOOL_GROUPS
+from .config import PRESETS, THINKING_LEVELS, TOOL_GROUPS
 from .docker_control import read_env_settings, write_env_settings
 
 PARAM_KEYS = (
     "enable_thinking",
+    "reasoning_effort",
     "temperature",
     "top_p",
     "top_k",
@@ -78,7 +79,7 @@ async def get_preset(preset_id: str | None) -> dict[str, Any]:
 
 
 def preset_params(preset: dict[str, Any]) -> dict[str, Any]:
-    out = {k: preset[k] for k in PARAM_KEYS}
+    out = {k: preset.get(k, PRESETS["thinking"][k]) for k in PARAM_KEYS}
     out["preset"] = preset["id"]
     out["enabled_tools"] = list(preset.get("default_tools") or [])
     return out
@@ -107,7 +108,7 @@ async def harness_snapshot() -> dict[str, Any]:
 
 
 async def save_chat_snapshot(conv_id: str, snap: dict[str, Any]) -> None:
-    params = {k: snap[k] for k in (*PARAM_KEYS, "preset", "enabled_tools")}
+    params = {k: snap.get(k, PRESETS["thinking"].get(k)) for k in (*PARAM_KEYS, "preset", "enabled_tools")}
     await db.update_conversation(
         conv_id,
         preset=snap["preset"],
@@ -178,6 +179,7 @@ def setting_names(presets: dict[str, dict[str, Any]]) -> dict[str, str]:
     return {
         "preset": f"this chat's preset, one of: {preset_ids}. Replaces all chat values below.",
         "thinking": "on or off",
+        "thinking_level": f"how long to think, one of: {', '.join(THINKING_LEVELS)}. The nearest level the model supports is used",
         **{n: f"{v[1]}, {_fmt(v[2])} to {_fmt(v[3])}" for n, v in NUMBERS.items()},
         "system_prompt": "full new system prompt text for this chat",
         "tools.<group>": f"on or off, groups: {groups}",
@@ -225,7 +227,7 @@ async def plan_changes(
     for raw_name, value in ordered:
         name = _norm(raw_name)
         try:
-            if name in ("preset", "thinking", "system_prompt") or name in NUMBERS or name.startswith("tools."):
+            if name in ("preset", "thinking", "thinking_level", "system_prompt") or name in NUMBERS or name.startswith("tools."):
                 if chat_after is None:
                     raise SettingError("Chat settings need an open chat")
                 if name == "preset":
@@ -246,6 +248,12 @@ async def plan_changes(
                     new = _bool(value)
                     item("chat", name, "Thinking", chat_after["enable_thinking"], new, False)
                     chat_after["enable_thinking"] = new
+                elif name == "thinking_level":
+                    new = str(value).strip().lower()
+                    if new not in THINKING_LEVELS:
+                        raise SettingError(f"Thinking level must be one of: {', '.join(THINKING_LEVELS)}")
+                    item("chat", name, "Thinking level", chat_after["reasoning_effort"], new, False)
+                    chat_after["reasoning_effort"] = new
                 elif name == "system_prompt":
                     new = str(value).strip()
                     if not new:
@@ -518,7 +526,7 @@ async def save_preset(
         "name": name,
         "description": "",
         "custom": True,
-        **{k: snap[k] for k in PARAM_KEYS},
+        **{k: snap.get(k, PRESETS["thinking"][k]) for k in PARAM_KEYS},
         "default_tools": list(snap["enabled_tools"]),
         "system_prompt": snap["system_prompt"],
     }
@@ -576,6 +584,7 @@ async def describe(conv_id: str | None) -> str:
         chat = {
             "preset": chat["preset"],
             "thinking": chat["enable_thinking"],
+            "thinking_level": chat["reasoning_effort"],
             **{n: chat[v[0]] for n, v in NUMBERS.items()},
             "tools": chat["enabled_tools"],
             "system_prompt": _fmt(chat["system_prompt"]),

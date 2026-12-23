@@ -25,6 +25,9 @@ _CHUNK = 1 << 20
 _HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+VISION = "mmproj"
+_VISION_ORDER = ("f16", "bf16")
+
 _info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _INFO_TTL_S = 600.0
 
@@ -101,6 +104,10 @@ def set_extra_args(repo: str, extra_args: str) -> dict[str, Any]:
     return {"repo": prof["repo"], "extra_args": cleaned, "active": active}
 
 
+def _is_active(repo: str) -> bool:
+    return _key(str(dc.read_env_settings().get("MODEL_REPO") or "")) == _key(repo)
+
+
 def _pending(repo: str) -> dict[str, Any]:
     prof = load_profiles().get(_key(repo)) or {}
     pending = prof.get("pending")
@@ -114,6 +121,10 @@ def _set_pending(repo: str, quant: str, manifest: dict[str, Any] | None) -> None
     else:
         pending[quant] = manifest
     _update_profile(repo, pending=pending or None)
+
+
+def is_pending(repo: str, quant: str) -> bool:
+    return quant in _pending(repo)
 
 
 def parse_repo_ref(text: Any) -> str:
@@ -168,6 +179,12 @@ async def _hf_json(client: httpx.AsyncClient, url: str, params: dict[str, str] |
         raise LibraryError("Hugging Face sent an unreadable answer") from exc
 
 
+def _vision_rank(f: dict[str, Any]) -> tuple[int, int]:
+    words = re.split(r"[^a-z0-9]+", f["path"].rsplit("/", 1)[-1].lower())
+    rank = next((i for i, name in enumerate(_VISION_ORDER) if name in words), len(_VISION_ORDER))
+    return rank, f["size"]
+
+
 async def fetch_repo_info(repo: str) -> dict[str, Any]:
     now = time.monotonic()
     cached = _info_cache.get(_key(repo))
@@ -186,23 +203,27 @@ async def fetch_repo_info(repo: str) -> dict[str, Any]:
 
     gguf_meta = meta.get("gguf") if isinstance(meta.get("gguf"), dict) else {}
     quants: dict[str, dict[str, Any]] = {}
+    vision_files: list[dict[str, Any]] = []
     for item in tree if isinstance(tree, list) else []:
         if not isinstance(item, dict) or item.get("type") != "file":
             continue
         path = str(item.get("path") or "")
         fname = path.rsplit("/", 1)[-1]
-        if not fname.lower().endswith(".gguf") or dc._is_mmproj_filename(fname):
-            continue
-        qid = dc._tree_entry_quant_id(path, repo_id)
-        try:
-            dc.validate_quant_name(qid)
-        except ValueError:
+        if not fname.lower().endswith(".gguf"):
             continue
         lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
         oid = str(lfs.get("oid") or item.get("oid") or "").strip()
         if not re.fullmatch(r"[0-9a-f]{40,64}", oid):
             continue
         size = int(lfs.get("size") or item.get("size") or 0)
+        if dc._is_mmproj_filename(fname):
+            vision_files.append({"path": path, "oid": oid, "size": size})
+            continue
+        qid = dc._tree_entry_quant_id(path, repo_id)
+        try:
+            dc.validate_quant_name(qid)
+        except ValueError:
+            continue
         entry = quants.setdefault(qid, {"id": qid, "files": [], "size_bytes": 0})
         entry["files"].append({"path": path, "oid": oid, "size": size})
         entry["size_bytes"] += size
@@ -215,6 +236,7 @@ async def fetch_repo_info(repo: str) -> dict[str, Any]:
         "rev": rev,
         "arch": str(gguf_meta.get("architecture") or "") or None,
         "quants": sorted(quants.values(), key=lambda q: q["size_bytes"]),
+        "vision": min(vision_files, key=_vision_rank) if vision_files else None,
     }
     _info_cache[_key(repo)] = (now, info)
     return info
@@ -427,6 +449,8 @@ async def _run(job: _Job) -> None:
         refs.mkdir(parents=True, exist_ok=True)
         (refs / "main").write_text(job.rev, encoding="utf-8")
         _set_pending(job.repo, job.quant, None)
+        if job.quant == VISION:
+            _apply_vision(job.repo)
     except (OSError, httpx.HTTPError, LibraryError) as exc:
         job.error = str(exc) or type(exc).__name__
     finally:
@@ -446,11 +470,14 @@ async def start_download(repo: str, quant: str, extra_args: str | None = None) -
     manifest = _pending(repo).get(quant)
     if not manifest:
         info = await fetch_repo_info(repo)
-        entry = next((q for q in info["quants"] if q["id"] == quant), None)
-        if entry is None:
-            raise LibraryError(f"{quant} isn't in {repo}")
+        if quant == VISION:
+            files = [info["vision"]] if info["vision"] else []
+        else:
+            files = next((q["files"] for q in info["quants"] if q["id"] == quant), [])
+        if not files:
+            raise LibraryError("This model's repo has no vision file" if quant == VISION else f"{quant} isn't in {repo}")
         repo = info["repo"]
-        manifest = {"rev": info["rev"], "files": entry["files"]}
+        manifest = {"rev": info["rev"], "files": files}
 
     models_dir = dc.resolve_models_dir()
     blobs = dc._repo_cache_dir(models_dir, repo) / "blobs"
@@ -514,7 +541,9 @@ def _remaining_blob_refs(repo_dir: Path) -> set[str]:
 
 def _has_gguf(repo_dir: Path) -> bool:
     snaps = repo_dir / "snapshots"
-    return snaps.is_dir() and any(p.name.lower().endswith(".gguf") for p in snaps.rglob("*"))
+    return snaps.is_dir() and any(
+        p.name.lower().endswith(".gguf") and not dc._is_mmproj_filename(p.name) for p in snaps.rglob("*")
+    )
 
 
 async def delete_quant(repo: str, quant: str) -> dict[str, Any]:
@@ -551,11 +580,84 @@ async def delete_quant(repo: str, quant: str) -> dict[str, Any]:
                 if cand.is_file():
                     cand.unlink()
         _set_pending(repo, quant, None)
+
+    def _delete_leftovers() -> None:
         if repo_dir.is_dir() and not _has_gguf(repo_dir):
             shutil.rmtree(repo_dir)
 
     await asyncio.to_thread(_delete)
+    if not _has_gguf(repo_dir) and not set(_pending(repo)) - {VISION}:
+        await pause_download(repo, VISION)
+        _set_pending(repo, VISION, None)
+        _update_profile(repo, vision=None)
+        await asyncio.to_thread(_delete_leftovers)
     return {"ok": True}
+
+
+def vision_file_for(repo: str) -> str:
+    models_dir = dc.resolve_models_dir()
+    snaps = dc._repo_cache_dir(models_dir, repo) / "snapshots"
+    if not snaps.is_dir():
+        return ""
+    found = [
+        {"path": p.relative_to(models_dir).as_posix(), "size": p.stat().st_size}
+        for p in snaps.rglob("*.gguf")
+        if dc._is_mmproj_filename(p.name) and p.is_file()
+    ]
+    for f in sorted(found, key=_vision_rank):
+        try:
+            return dc.validate_model_file(f["path"], "MMPROJ_FILE")
+        except ValueError:
+            continue
+    return ""
+
+
+def _wanted_vision_file(repo: str) -> str:
+    return vision_file_for(repo) if get_profile(repo).get("vision") else ""
+
+
+def _apply_vision(repo: str) -> None:
+    if _is_active(repo):
+        dc.write_env_settings({"MMPROJ_FILE": _wanted_vision_file(repo)})
+
+
+async def set_vision(repo: str, enabled: bool) -> dict[str, Any]:
+    repo = dc.validate_repo_name(repo)
+    if enabled:
+        if not await asyncio.to_thread(vision_file_for, repo):
+            await start_download(repo, VISION)
+        _update_profile(repo, vision=True)
+    else:
+        await pause_download(repo, VISION)
+        _update_profile(repo, vision=None)
+    await asyncio.to_thread(_apply_vision, repo)
+    return {"repo": repo, "enabled": enabled, "active": _is_active(repo)}
+
+
+def _vision_row(repo: str, prof: dict[str, Any]) -> dict[str, Any]:
+    manifest = (prof.get("pending") or {}).get(VISION)
+    row: dict[str, Any] = {
+        "enabled": bool(prof.get("vision")),
+        "auto": _is_active(repo) and not dc.read_env_settings()["MODEL_FILE"],
+        "state": None,
+        "percent": None,
+        "error": None,
+    }
+    if manifest:
+        job = _job if _job is not None and _job.matches(repo, VISION) else None
+        total = sum(int(f["size"]) for f in manifest["files"])
+        if _is_queued(repo, VISION):
+            row["state"] = "queued"
+        elif job is not None and job.running:
+            row["state"] = "downloading"
+        else:
+            row["state"] = "partial"
+            row["error"] = job.error if job is not None else None
+        done = _present_bytes(dc._repo_cache_dir(dc.resolve_models_dir(), repo) / "blobs", manifest["files"])
+        row["percent"] = round(100.0 * done / total, 1) if total else 0.0
+    elif vision_file_for(repo):
+        row["state"] = "ready"
+    return row
 
 
 def model_file_for(repo: str, quant: str) -> str:
@@ -598,6 +700,7 @@ async def switch(repo: str, quant: str) -> dict[str, Any]:
         model_alias=prof.get("alias"),
         extra_args=prof.get("extra_args") or "",
         model_file=model_file,
+        mmproj_file=await asyncio.to_thread(_wanted_vision_file, repo),
     )
 
 
@@ -606,6 +709,7 @@ def library_rows(catalog: dict[str, Any]) -> list[dict[str, Any]]:
     models_dir = dc.resolve_models_dir()
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    vision: dict[str, dict[str, Any]] = {}
 
     def add(repo: str, quant: str, q: dict[str, Any] | None) -> None:
         prof = profiles.get(_key(repo)) or {}
@@ -624,6 +728,7 @@ def library_rows(catalog: dict[str, Any]) -> list[dict[str, Any]]:
             "speed_bps": 0.0,
             "eta_seconds": None,
             "error": None,
+            "vision": vision.setdefault(_key(repo), _vision_row(repo, prof)),
         }
         if pending:
             files = pending.get("files") or []
@@ -658,6 +763,6 @@ def library_rows(catalog: dict[str, Any]) -> list[dict[str, Any]]:
                 add(entry["repo"], q["id"], q)
     for prof in profiles.values():
         for quant in prof.get("pending") or {}:
-            if (_key(prof["repo"]), quant) not in seen:
+            if quant != VISION and (_key(prof["repo"]), quant) not in seen:
                 add(prof["repo"], quant, None)
     return rows

@@ -184,6 +184,7 @@ def _chat(context: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "preset": context.get("preset_name") or preset.get("name", context.get("preset")),
         "thinking": gen.get("enable_thinking"),
+        "thinking_level": gen.get("reasoning_effort"),
         "temperature": gen.get("temperature"),
         "top_p": gen.get("top_p"),
         "top_k": gen.get("top_k"),
@@ -418,6 +419,7 @@ async def _presets() -> dict[str, Any]:
                 "name": harness_settings.preset_label(p),
                 "custom": bool(p.get("custom")),
                 "thinking": p.get("enable_thinking"),
+                "thinking_level": p.get("reasoning_effort"),
                 "temperature": p.get("temperature"),
                 "top_p": p.get("top_p"),
                 "top_k": p.get("top_k"),

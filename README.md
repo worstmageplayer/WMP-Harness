@@ -69,6 +69,8 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 - **Add from Hugging Face:** Paste a Hugging Face link in **Model → Add model**, pick a quant (size and fit shown), and download it in the background with pause/resume while the current model keeps running.
 - **One-Click Switching:** Switch between downloaded models and quants from the Model tab.
 - **Per-Model Flags:** Universal `llama-server` flags (`--fit on`, `-fa on`, `-ctk q8_0`, `-ctv q8_0`, `--jinja`, `--metrics`) live in `docker-compose.yml`. Model-specific flags are saved per model in `data/models.json` and written to `LLAMA_EXTRA_ARGS` on switch.
+- **Images:** The **Images** switch in the Model tab downloads the model's vision file (`mmproj`) and loads it, so you can attach, paste or drop pictures into a chat.
+- **Compare:** The Compare view runs the same auto-checked coding, tool, format and memory tasks on each model, quant or set of flags, then shows the share passed, speed, VRAM, RAM and load time.
 - **Hardware-Aware Max Context Estimator:** Estimates safe `CTX_SIZE` from live NVIDIA VRAM, host RAM, quant footprint, and `VRAM_FIT_TARGET_MIB`.
 
 ### AI Chat & Agent Harness
@@ -77,15 +79,18 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
   - **Fast** (`temp 0.7`, `top_p 0.80`, direct mode)
   - **Coding** (`temp 0.6`, Python + Workspace tools enabled)
   - **Repo** (`temp 0.4`, kernel-isolated Proposal Sandbox tools enabled)
+- **Background Replies:** Replies run in the harness and are saved after every tool step, so closing the tab, switching chats, Stop, errors and restarts keep the work, and Continue resumes it.
+- **Tool Memory:** Earlier tool calls, results and thinking are sent back on later turns, and the oldest are trimmed when the context fills up.
+- **Thinking Levels:** Shown when the model's chat template supports them (Low, High and Extra high on Qwen4).
 - **Built-In Agent Tools (toggleable per chat):**
   - `web_search` — DuckDuckGo web search (no API key needed)
   - `fetch_url` — fetches and extracts readable text from URLs
   - `run_python` — executes Python 3 snippets with a 15s timeout inside `./data/workspace`
-  - `workspace_files` — lists, reads, and writes files inside `./data/workspace`
+  - `workspace_files` — lists, reads, writes, and edits parts of files inside `./data/workspace`
   - `get_datetime` — current date/time awareness
   - `harness_help` — `harness_help` reads the built-in guide (`harness/app/docs/harness-guide.md`) and `harness_status` reads live settings, so the model can answer questions about the harness itself
   - `harness_settings` — `get_settings`, `change_settings` and `save_preset` let you change chat and harness settings in plain words; harness-wide changes wait for Apply on a card, and every change can be undone
-  - `repo_sandbox` — `sandbox_list_repos`, `sandbox_setup`, `sandbox_list_files`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_shell`, `sandbox_handoff`
+  - `repo_sandbox` — `sandbox_list_repos`, `sandbox_setup`, `sandbox_list_files`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_edit_file`, `sandbox_shell`, `sandbox_handoff`
 - **Studio UI:** Collapsible live **Thinking Process** stream, expandable **Tool Call / Result** cards, **tok/s & TTFT** telemetry, SQLite chat history (`./data/harness.db`), Markdown export, and file upload/download for `./data/workspace`.
 
 ### Live Context Window Meter & Two-Pass Semantic Thread Compactor

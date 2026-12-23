@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 from . import harness_help, harness_settings, sandbox
 from .config import TOOL_GROUPS, WORKSPACE_DIR
 from .file_extract import extract_text_from_bytes
+from .text_edit import replace_in_file
 
 _HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
 
@@ -35,7 +36,7 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                 "description": (
                     "Change settings when the user asks in plain words, such as 'be more creative', 'turn off web search' "
                     "or 'use the Coding preset for new chats'. Only change what the user asked for. "
-                    "Names: preset, thinking, temperature, top_p, top_k, min_p, presence_penalty, max_output, tool_steps, "
+                    "Names: preset, thinking, thinking_level, temperature, top_p, top_k, min_p, presence_penalty, max_output, tool_steps, "
                     "system_prompt, tools.<group>, default_preset, auto_titles, idle_stop_minutes, sandbox_add_folder, "
                     "sandbox_remove_folder. To undo, set the old values shown by get_settings."
                 ),
@@ -316,6 +317,39 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         {
             "type": "function",
             "function": {
+                "name": "sandbox_edit_file",
+                "description": (
+                    "Replace part of an existing text file inside ./data/workbench/<repo>/ without rewriting the rest. "
+                    "Prefer this over sandbox_write_file for changes to a file that already exists."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "File path inside ./data/workbench/<repo>/ (absolute or relative to workbench).",
+                        },
+                        "old_text": {
+                            "type": "string",
+                            "description": "Exact text to replace, copied from the file with its indentation. It must match one place only.",
+                        },
+                        "new_text": {
+                            "type": "string",
+                            "description": "Text to put in its place. Empty deletes old_text.",
+                        },
+                        "replace_all": {
+                            "type": "boolean",
+                            "description": "Replace every match instead of requiring exactly one.",
+                            "default": False,
+                        },
+                    },
+                    "required": ["path", "old_text", "new_text"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "sandbox_shell",
                 "description": (
                     "Run a filtered shell command inside ./data/workbench/<repo_name>/ under kernel bwrap isolation "
@@ -426,6 +460,39 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "workspace_edit",
+                "description": (
+                    "Replace part of an existing text file in the shared workspace directory without rewriting the rest. "
+                    "Prefer this over workspace_write for changes to a file that already exists."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Relative file path inside workspace (e.g. 'script.py').",
+                        },
+                        "old_text": {
+                            "type": "string",
+                            "description": "Exact text to replace, copied from the file with its indentation. It must match one place only.",
+                        },
+                        "new_text": {
+                            "type": "string",
+                            "description": "Text to put in its place. Empty deletes old_text.",
+                        },
+                        "replace_all": {
+                            "type": "boolean",
+                            "description": "Replace every match instead of requiring exactly one.",
+                            "default": False,
+                        },
+                    },
+                    "required": ["path", "old_text", "new_text"],
+                },
+            },
+        },
     ],
 }
 
@@ -437,13 +504,14 @@ def get_enabled_tool_schemas(enabled_groups: list[str]) -> list[dict[str, Any]]:
     return schemas
 
 
-def safe_workspace_path(rel_path: str) -> Path:
-    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+def safe_workspace_path(rel_path: str, workspace: Path | None = None) -> Path:
+    base = workspace or WORKSPACE_DIR
+    base.mkdir(parents=True, exist_ok=True)
     cleaned = rel_path.strip().lstrip("/")
     if not cleaned:
         raise ValueError("Path cannot be empty.")
-    target = (WORKSPACE_DIR / cleaned).resolve()
-    root = WORKSPACE_DIR.resolve()
+    target = (base / cleaned).resolve()
+    root = base.resolve()
     if root not in target.parents and target != root:
         raise ValueError("Access denied: path escapes workspace directory.")
     return target
@@ -553,18 +621,19 @@ async def _tool_fetch_url(url: str) -> str:
     return text or "(Page returned no readable text)"
 
 
-async def _tool_run_python(code: str) -> str:
+async def _tool_run_python(code: str, workspace: Path | None = None) -> str:
     try:
-        out = await sandbox.run_python_sandboxed(code, workspace_dir=WORKSPACE_DIR, timeout=30)
+        out = await sandbox.run_python_sandboxed(code, workspace_dir=workspace or WORKSPACE_DIR, timeout=30)
         return json.dumps(out, indent=2, ensure_ascii=False)
     except TimeoutError as exc:
         return f"Error: {exc}"
 
 
-def list_workspace_files() -> list[dict[str, Any]]:
-    WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+def list_workspace_files(workspace: Path | None = None) -> list[dict[str, Any]]:
+    base = workspace or WORKSPACE_DIR
+    base.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
-    root = WORKSPACE_DIR.resolve()
+    root = base.resolve()
     for p in sorted(root.rglob("*")):
         if p.is_file() and not p.name.startswith("tmp"):
             rel = str(p.relative_to(root))
@@ -579,15 +648,15 @@ def list_workspace_files() -> list[dict[str, Any]]:
     return items
 
 
-async def _tool_workspace_list() -> str:
-    files = list_workspace_files()
+async def _tool_workspace_list(workspace: Path | None = None) -> str:
+    files = list_workspace_files(workspace)
     if not files:
         return "Workspace is currently empty."
     return json.dumps(files, indent=2)
 
 
-async def _tool_workspace_read(path: str) -> str:
-    target = safe_workspace_path(path)
+async def _tool_workspace_read(path: str, workspace: Path | None = None) -> str:
+    target = safe_workspace_path(path, workspace)
     if not target.exists() or not target.is_file():
         return f"Error: File '{path}' does not exist in workspace."
     if target.suffix.lower() in (".pdf", ".docx", ".odt"):
@@ -608,11 +677,27 @@ async def _tool_workspace_read(path: str) -> str:
     return text
 
 
-async def _tool_workspace_write(path: str, content: str) -> str:
-    target = safe_workspace_path(path)
+async def _tool_workspace_write(path: str, content: str, workspace: Path | None = None) -> str:
+    target = safe_workspace_path(path, workspace)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
     return f"Saved {len(content)} characters to workspace/{path}"
+
+
+async def _tool_workspace_edit(
+    path: str, old_text: str, new_text: str, replace_all: bool = False, workspace: Path | None = None
+) -> str:
+    target = safe_workspace_path(path, workspace)
+    if not target.is_file():
+        return f"Error: File '{path}' does not exist in workspace."
+    count = await asyncio.to_thread(replace_in_file, target, old_text, new_text, replace_all)
+    return f"Replaced {count} {'place' if count == 1 else 'places'} in workspace/{path}"
+
+
+def _flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
 
 
 async def _tool_settings(name: str, arguments: dict[str, Any], context: dict[str, Any]) -> str:
@@ -650,6 +735,7 @@ async def execute_tool(
     arguments: dict[str, Any],
     context: dict[str, Any] | None = None,
 ) -> str:
+    workspace = (context or {}).get("workspace_dir")
     try:
         if name == "harness_help":
             return harness_help.lookup(str(arguments.get("topic", "")))
@@ -667,15 +753,24 @@ async def execute_tool(
         if name == "fetch_url":
             return await _tool_fetch_url(str(arguments.get("url", "")))
         if name == "run_python":
-            return await _tool_run_python(str(arguments.get("code", "")))
+            return await _tool_run_python(str(arguments.get("code", "")), workspace)
         if name == "workspace_list":
-            return await _tool_workspace_list()
+            return await _tool_workspace_list(workspace)
         if name == "workspace_read":
-            return await _tool_workspace_read(str(arguments.get("path", "")))
+            return await _tool_workspace_read(str(arguments.get("path", "")), workspace)
         if name == "workspace_write":
             return await _tool_workspace_write(
                 path=str(arguments.get("path", "")),
                 content=str(arguments.get("content", "")),
+                workspace=workspace,
+            )
+        if name == "workspace_edit":
+            return await _tool_workspace_edit(
+                path=str(arguments.get("path", "")),
+                old_text=str(arguments.get("old_text", "")),
+                new_text=str(arguments.get("new_text", "")),
+                replace_all=_flag(arguments.get("replace_all")),
+                workspace=workspace,
             )
         if name == "sandbox_list_repos":
             res = await asyncio.to_thread(sandbox.list_repos)
@@ -709,6 +804,15 @@ async def execute_tool(
                 str(arguments.get("content", "")),
             )
             return json.dumps(res, indent=2, ensure_ascii=False)
+        if name == "sandbox_edit_file":
+            res = await asyncio.to_thread(
+                sandbox.sandbox_edit_file,
+                str(arguments.get("path", "")),
+                str(arguments.get("old_text", "")),
+                str(arguments.get("new_text", "")),
+                _flag(arguments.get("replace_all")),
+            )
+            return json.dumps(res, indent=2, ensure_ascii=False)
         if name == "sandbox_shell":
             res = await sandbox.sandbox_shell(
                 repo_name=str(arguments.get("repo_name", "")),
@@ -717,16 +821,11 @@ async def execute_tool(
             )
             return json.dumps(res, indent=2, ensure_ascii=False)
         if name == "sandbox_handoff":
-            raw_tests = arguments.get("tests_ran", False)
-            if isinstance(raw_tests, str):
-                tests_ran = raw_tests.strip().lower() in ("true", "1", "yes")
-            else:
-                tests_ran = bool(raw_tests)
             res = await asyncio.to_thread(
                 sandbox.sandbox_handoff,
                 str(arguments.get("repo_name", "")),
                 str(arguments.get("summary", "")),
-                tests_ran,
+                _flag(arguments.get("tests_ran")),
                 str(arguments.get("test_notes", "")),
             )
             return json.dumps(res, indent=2, ensure_ascii=False)

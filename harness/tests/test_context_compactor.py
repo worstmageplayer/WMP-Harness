@@ -14,8 +14,8 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import context_compactor, database as db, llm_client
-from app.main import AttachmentItem, _build_llm_messages, app
+from app import context_compactor, database as db, history, llm_client
+from app.main import app
 
 
 class _TempDbMixin:
@@ -117,12 +117,15 @@ class BuildLlmMessagesTests(unittest.TestCase):
                 {"id": "m4", "role": "assistant", "content": "Recent reply", "attachments": []},
             ],
         }
-        msgs = _build_llm_messages(
-            conv,
-            "You are a helpful local assistant.",
-            "Current prompt",
-            [AttachmentItem(name="notes.md", content="extra note")],
+        conv["messages"].append(
+            {
+                "id": "m5",
+                "role": "user",
+                "content": "Current prompt",
+                "attachments": [{"name": "notes.md", "content": "extra note"}],
+            }
         )
+        msgs = history.build_history(conv, "You are a helpful local assistant.")
         self.assertEqual(msgs[0], {"role": "system", "content": "You are a helpful local assistant."})
         self.assertEqual(msgs[1]["role"], "system")
         self.assertTrue(msgs[1]["content"].startswith("[Compacted Conversation Memory]\n"))
@@ -149,7 +152,8 @@ class BuildLlmMessagesTests(unittest.TestCase):
                 {"id": "m2", "role": "assistant", "content": "Kept turn", "attachments": []},
             ],
         }
-        msgs = _build_llm_messages(conv, "Sys", "Next", [])
+        conv["messages"].append({"id": "m3", "role": "user", "content": "Next", "attachments": []})
+        msgs = history.build_history(conv, "Sys")
         self.assertEqual([m["role"] for m in msgs], ["system", "assistant", "user"])
         self.assertEqual(msgs[1]["content"], "Kept turn")
 
