@@ -977,11 +977,9 @@ async function fetchStatus() {
       const vPct = Number(gpu.vram_pct || 0);
       $("#status-vram-text").textContent = `${usedG}/${totG}G${tempStr}`;
       vramBar.style.width = `${Math.min(100, Math.max(0, vPct))}%`;
-      vramBar.className = `bar-fill bar-vram ${barSeverityClass(vPct)}`;
     } else {
       $("#status-vram-text").textContent = "GPU N/A";
       vramBar.style.width = "0%";
-      vramBar.className = "bar-fill bar-vram";
     }
 
     updateDockerPowerButtons(docker, llama);
