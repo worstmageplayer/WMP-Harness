@@ -803,6 +803,13 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 .cmp-took { display: inline-flex; align-items: center; gap: var(--s1); vertical-align: middle; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .cmp-took.slow { color: var(--warn); }
 .cmp-took .icon { width: 14px; height: 14px; }
+.cmp-open { display: flex; align-items: center; gap: var(--s1); width: 100%; height: 28px; padding: 0; background: transparent; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cmp-open .icon { width: 14px; height: 14px; flex: none; color: var(--text-3); }
+.cmp-open:hover .icon { color: var(--text); }
+.cmp-open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+#compare-matrix .cmp-missed td { padding-top: var(--s2); padding-bottom: var(--s2); vertical-align: top; white-space: normal; font-size: 12px; line-height: 18px; color: var(--text-2); }
+.cmp-missed ul { margin: 0; padding: 0; list-style: none; }
+.cmp-count { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .cmp-group td { font-weight: 600; background: var(--tint); }
 .table-wrap .btn-icon .icon { width: 16px; height: 16px; }
 

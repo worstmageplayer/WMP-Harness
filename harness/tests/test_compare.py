@@ -157,7 +157,7 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
         results = compare.snapshot()["results"]
         self.assertEqual([r["state"] for r in results], ["done", "done"])
         self.assertEqual(results[0]["tasks"]["long_text"]["passed"], 2)
-        self.assertEqual(results[0]["tasks"]["fix_bug"], {"passed": 0, "runs": 2, "sec": mock.ANY, "outcomes": ["wrong", "wrong"], "points": [0, 0]})
+        self.assertEqual(results[0]["tasks"]["fix_bug"], {"passed": 0, "runs": 2, "sec": mock.ANY, "outcomes": ["wrong", "wrong"], "points": [0, 0], "missed": [[], []], "version": 1})
         self.assertEqual((results[0]["gen_tps"], results[0]["prompt_tps"], results[0]["vram_mib"]), (40.0, 500.0, 5000.0))
         self.assertEqual(list((compare.DATA_DIR / "compare-work").iterdir()), [])
         self.assertTrue(compare.delete_result(results[0]["id"]))
@@ -254,6 +254,7 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(result["tasks"]), {t.id for t in compare.ALL_TASKS})
         score = result["tasks"]["changing_rules"]
         self.assertEqual((score["outcomes"], score["points"], score["passed"]), (["slow"], [2], 0))
+        self.assertEqual(score["missed"], [[f"The list after message {i}" for i in range(3, 11)]])
         self.assertEqual(result["tasks"]["repair_app"]["points"], [0])
 
     async def test_live_view_follows_the_model(self) -> None:

@@ -9,7 +9,7 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, NamedTuple
 
 from . import docker_control as dc
 from . import history, model_library, sandbox, system_monitor
@@ -36,11 +36,17 @@ _SYSTEM_PROMPT = (
 _READING = "Reading prompt"
 _RATE_SECONDS = 2.0
 
-Check = Callable[[Path, list[str]], Awaitable[int]]
+
+class Grade(NamedTuple):
+    points: int
+    missed: list[str]
+
+
+Check = Callable[[Path, list[str]], Awaitable[bool | Grade]]
 
 
 class Task:
-    def __init__(self, task_id: str, name: str, files: dict[str, Any], turns: list[str], check: Check, forget: bool = False, points: int = 1):
+    def __init__(self, task_id: str, name: str, files: dict[str, Any], turns: list[str], check: Check, forget: bool = False, points: int = 1, version: int = 1):
         self.id = task_id
         self.name = name
         self.files = files
@@ -48,6 +54,7 @@ class Task:
         self.check = check
         self.forget = forget
         self.points = points
+        self.version = version
 
     @property
     def steps(self) -> int:
@@ -229,7 +236,7 @@ def _answer_json(expected: Any) -> Check:
 _GRADER = """import json, os, signal, sys
 sys.path.insert(0, '.')
 SCRIPT = os.path.basename(sys.argv[0])
-ANSWERS, MUST, CHECKS, NONCE = json.loads(DATA)
+ANSWERS, GROUPS, NONCE = json.loads(DATA)
 
 
 def passes(code):
@@ -247,26 +254,38 @@ def passes(code):
     return os.waitpid(pid, 0)[1] == 0
 
 
-print(NONCE, sum(map(passes, CHECKS)) if all(map(passes, MUST)) else 0)
+print(NONCE, json.dumps([[passes(code) for code in group] for group in GROUPS]))
 """
 
 
 def _graded(spec: dict[str, Any]) -> Check:
-    async def check(work: Path, answers: list[str]) -> int:
+    must, setup, checks = spec.get("must", {}), spec["setup"], spec["checks"]
+
+    async def check(work: Path, answers: list[str]) -> Grade:
         nonce = uuid.uuid4().hex
-        data = json.dumps([answers, spec.get("must", []), [f"{spec['setup']}\n{c}" for c in spec["checks"]], nonce])
+        data = json.dumps([answers, [list(must.values()), [setup], [f"{setup}\n{c}" for c in checks.values()]], nonce])
         try:
             result = await sandbox.run_python_sandboxed(f"DATA = {data!r}\n{_GRADER}", workspace_dir=work, timeout=90)
         except TimeoutError:
-            return 0
-        found = re.search(rf"{nonce} (\d+)", result["stdout"])
-        return int(found.group(1)) if found else 0
+            return Grade(0, ["The checks took too long"])
+        found = re.search(rf"{nonce} (.*)", result["stdout"])
+        if not found:
+            return Grade(0, ["The checks couldn't run"])
+        kept, ready, passed = json.loads(found.group(1))
+        broken = [label for label, ok in zip(must, kept) if not ok]
+        if broken:
+            return Grade(0, broken)
+        if not ready[0] and "broken" in spec:
+            return Grade(0, [spec["broken"]])
+        worth = spec.get("points", {})
+        points = sum(worth.get(label, 1) for label, ok in zip(checks, passed) if ok)
+        return Grade(points, [label for label, ok in zip(checks, passed) if not ok])
 
     return check
 
 
 def _long_task(spec: dict[str, Any]) -> Task:
-    return Task(spec["id"], spec["name"], spec["files"], spec["turns"], _graded(spec), points=POINTS)
+    return Task(spec["id"], spec["name"], spec["files"], spec["turns"], _graded(spec), points=POINTS, version=spec.get("version", 1))
 
 
 def _build_tasks() -> list[Task]:
@@ -495,7 +514,7 @@ def snapshot() -> dict[str, Any]:
         "progress": dict(_progress) if is_running() else None,
         "live": _live.view() if _live else None,
         "groups": [
-            {"id": group, "points": tasks[0].points, "tasks": [{"id": t.id, "name": t.name} for t in tasks]} for group, tasks in TASKS.items()
+            {"id": group, "points": tasks[0].points, "tasks": [{"id": t.id, "name": t.name, "version": t.version} for t in tasks]} for group, tasks in TASKS.items()
         ],
         "results": _load()["results"],
     }
@@ -565,7 +584,7 @@ async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int,
         answers.append(answer)
 
 
-async def run_task(task: Task, stats: dict[str, float], n_ctx: int, live: Live) -> tuple[str, int]:
+async def run_task(task: Task, stats: dict[str, float], n_ctx: int, live: Live) -> tuple[str, Grade]:
     root = DATA_DIR / "compare-work"
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=root))
@@ -587,10 +606,11 @@ async def run_task(task: Task, stats: dict[str, float], n_ctx: int, live: Live) 
                 raise
             cut = "wrong"
         if cut and task.points == 1:
-            return cut, 0
+            return cut, Grade(0, [])
         live.set_phase("Checking")
-        points = int(await task.check(work, answers))
-        return cut or ("passed" if points == task.points else "wrong"), points
+        checked = await task.check(work, answers)
+        grade = checked if isinstance(checked, Grade) else Grade(int(checked), [])
+        return cut or ("passed" if grade.points == task.points else "wrong"), grade
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -654,15 +674,16 @@ async def _run_entry(entry: dict[str, Any], repeats: int, live: Live) -> None:
         result["load_sec"] = round(time.monotonic() - started, 1)
         for index, task in enumerate(ALL_TASKS, 1):
             _progress.update(phase="testing", task=task.name, task_index=index, task_id=task.id)
-            score = result["tasks"][task.id] = {"passed": 0, "runs": 0, "sec": 0.0, "outcomes": [], "points": []}
+            score = result["tasks"][task.id] = {"passed": 0, "runs": 0, "sec": 0.0, "outcomes": [], "points": [], "missed": [], "version": task.version}
             for number in range(repeats):
                 _progress["run"] = number + 1
                 began = time.monotonic()
-                outcome, points = await run_task(task, stats, n_ctx, live)
+                outcome, grade = await run_task(task, stats, n_ctx, live)
                 score["runs"] += 1
                 score["passed"] += outcome == "passed"
                 score["outcomes"].append(outcome)
-                score["points"].append(points)
+                score["points"].append(grade.points)
+                score["missed"].append(grade.missed)
                 score["sec"] = round(score["sec"] + time.monotonic() - began, 1)
                 for kind in ("gen", "prompt"):
                     if stats[f"{kind}_sec"]:

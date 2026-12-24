@@ -25,7 +25,7 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `docker_control.py` drives the docker CLI, writes `.env`, scans the model cache and estimates max context.
   - `sandbox.py` handles the bwrap sandbox, whitelists, secret masking, and workbench branches named `wmp/<slug>`.
   - `tools.py` has the agent tools; `text_edit.py` is the find-and-replace behind both edit tools.
-  - `compare_tasks.py` holds the Hard and Trust tasks of Compare. To add one, write a function that returns its files, turns and ten checks (`must` lists what sets the score to zero), add it to `GROUPS`, and add a right solution to `tests/test_compare_tasks.py`.
+  - `compare_tasks.py` holds the Hard and Trust tasks of Compare. To add one, write a function that returns its files, turns and labelled checks worth ten points in total (`points` sets the ones worth more than one, `must` lists what sets the score to zero, `broken` is the label when `setup` fails), add it to `GROUPS`, and add a right solution to `tests/test_compare_tasks.py`. Raise its `version` whenever its prompt or scoring changes, so old scores aren't ranked against new ones.
   - `compare.py` holds the Easy tasks of Compare, the grading and the run loop. It puts the user's model back in `.env` afterwards, also after a crash.
   - `context_compactor.py`, `database.py` (aiosqlite, `./data/harness.db`) and `system_monitor.py` (psutil plus nvidia-smi).
 - `harness/app/static/` is the web UI: `index.html`, `styles.css` and `app.js`. It is vanilla JS with **no build step**. `marked` and `highlight.js` load from a CDN.
