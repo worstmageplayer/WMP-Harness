@@ -5,7 +5,7 @@ import signal
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Literal
 
 import psutil
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
@@ -230,6 +230,7 @@ class CompareEntry(BaseModel):
 class CompareReq(BaseModel):
     entries: list[CompareEntry] = Field(min_length=1, max_length=12)
     repeats: int = Field(default=1, ge=1, le=5)
+    group: Literal["easy", "hard", "trust"] = "easy"
 
 
 class WhitelistCheckReq(BaseModel):
@@ -570,7 +571,7 @@ async def api_compare_start(req: CompareReq):
     if runs.active_ids():
         raise HTTPException(status_code=409, detail="Wait for the running reply to finish first")
     try:
-        await compare.start([e.model_dump() for e in req.entries], req.repeats)
+        await compare.start([e.model_dump() for e in req.entries], req.repeats, req.group)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return compare.snapshot()

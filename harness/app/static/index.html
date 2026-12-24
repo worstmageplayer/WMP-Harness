@@ -385,7 +385,13 @@
           <div class="row wrap">
             <button type="button" id="btn-compare-add" class="btn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add row</span></button>
             <div class="bar-spacer"></div>
-            <span class="muted" id="compare-repeats-label">Runs per task</span>
+            <span class="muted" id="compare-group-label">Tests</span>
+            <div class="seg" id="compare-group" role="radiogroup" aria-labelledby="compare-group-label">
+              <button type="button" role="radio" data-group="easy">Easy</button>
+              <button type="button" role="radio" data-group="hard">Hard</button>
+              <button type="button" role="radio" data-group="trust">Trust</button>
+            </div>
+            <span class="muted cmp-repeats-label" id="compare-repeats-label">Runs per task</span>
             <div class="seg" id="compare-repeats" role="radiogroup" aria-labelledby="compare-repeats-label">
               <button type="button" role="radio" data-repeats="1">1</button>
               <button type="button" role="radio" data-repeats="3">3</button>
@@ -407,8 +413,8 @@
             <h2>Results</h2>
             <div class="table-wrap">
               <table class="table cmp-table">
-                <colgroup><col /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-act" /></colgroup>
-                <thead><tr><th>Model</th><th class="num">Passed</th><th class="num">Tok/s</th><th class="num">Prompt tok/s</th><th class="num">VRAM</th><th class="num">RAM</th><th class="num">Load time</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                <colgroup><col /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-prompt" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-act" /></colgroup>
+                <thead><tr><th>Model</th><th class="num">Score</th><th class="num">Time</th><th class="num">Tok/s</th><th class="num">Prompt tok/s</th><th class="num">VRAM</th><th class="num">RAM</th><th class="num">Load time</th><th><span class="sr-only">Actions</span></th></tr></thead>
                 <tbody id="compare-results-body"></tbody>
               </table>
             </div>

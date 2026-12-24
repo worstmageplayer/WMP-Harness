@@ -33,7 +33,7 @@ async def _in_process(code, workspace_dir, timeout):
 
 
 def _task(task_id: str) -> compare.Task:
-    return next(t for t in compare.TASKS if t.id == task_id)
+    return next(t for t in compare.TASKS["easy"] if t.id == task_id)
 
 
 class GradingTests(unittest.TestCase):
@@ -157,7 +157,7 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
         results = compare.snapshot()["results"]
         self.assertEqual([r["state"] for r in results], ["done", "done"])
         self.assertEqual(results[0]["tasks"]["long_text"]["passed"], 2)
-        self.assertEqual(results[0]["tasks"]["fix_bug"], {"passed": 0, "runs": 2, "sec": mock.ANY, "outcomes": ["wrong", "wrong"]})
+        self.assertEqual(results[0]["tasks"]["fix_bug"], {"passed": 0, "runs": 2, "sec": mock.ANY, "outcomes": ["wrong", "wrong"], "points": [0, 0]})
         self.assertEqual((results[0]["gen_tps"], results[0]["prompt_tps"], results[0]["vram_mib"]), (40.0, 500.0, 5000.0))
         self.assertEqual(list((compare.DATA_DIR / "compare-work").iterdir()), [])
         self.assertTrue(compare.delete_result(results[0]["id"]))
@@ -216,7 +216,7 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(compare, "execute_tool", mock.AsyncMock(return_value="x" * 9000)),
             mock.patch("app.history.tokenize_texts", tokens),
         ):
-            await compare.run_turns(_task("fix_bug"), Path("."), dict.fromkeys(("gen_tokens", "gen_sec", "prompt_tokens", "prompt_sec"), 0.0), 16384, compare.Live())
+            await compare.run_turns(_task("fix_bug"), Path("."), dict.fromkeys(("gen_tokens", "gen_sec", "prompt_tokens", "prompt_sec"), 0.0), 16384, compare.Live(), [])
         self.assertEqual(len(sent), compare.STEP_LIMIT)
         self.assertLess(max(sent), 16384 * 3 * 0.8)
 
@@ -232,6 +232,25 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
         tasks = compare.snapshot()["results"][0]["tasks"]
         self.assertEqual((tasks["long_text"]["outcomes"], tasks["fix_bug"]["outcomes"]), (["wrong"], ["slow"]))
         self.assertEqual({t["passed"] for t in tasks.values()}, {0})
+
+    async def test_long_tasks_keep_the_points_for_work_done_in_time(self) -> None:
+        async def llama(messages, **_kwargs):
+            turn = sum(m["role"] == "user" for m in messages)
+            if turn > 2 or "stock list" not in messages[1]["content"]:
+                await asyncio.sleep(60)
+            stock = ["bolts: 12\nbrackets: 8\nhinges: 5\nscrews: 30", "bolts: 12\nbrackets: 8\nscrews: 25"]
+            yield {**END, "content": stock[turn - 1], "metrics": METRICS}
+
+        with mock.patch.object(compare, "stream_chat_completion", llama), mock.patch.object(compare, "LONG_TASK_SECONDS", 0.2):
+            await compare.start([self._entry()], 1, "hard")
+            self.assertEqual(compare.snapshot()["progress"]["tasks"], len(compare.TASKS["hard"]))
+            await compare._task
+        result = compare.snapshot()["results"][0]
+        self.assertEqual((result["state"], result["group"]), ("done", "hard"))
+        self.assertEqual(set(result["tasks"]), {t.id for t in compare.TASKS["hard"]})
+        score = result["tasks"]["changing_rules"]
+        self.assertEqual((score["outcomes"], score["points"], score["passed"]), (["slow"], [2], 0))
+        self.assertEqual(result["tasks"]["repair_app"]["points"], [0])
 
     async def test_live_view_follows_the_model(self) -> None:
         paused, go = asyncio.Event(), asyncio.Event()
