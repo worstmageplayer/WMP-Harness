@@ -4,7 +4,7 @@ from pathlib import Path
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "app" / "static"
 STYLES = STATIC_DIR / "styles.css"
-SCRIPTS = (STATIC_DIR / "app.js", STATIC_DIR / "index.html")
+SCRIPTS = (STATIC_DIR / "app.js", *sorted((STATIC_DIR / "js").glob("*.js")), STATIC_DIR / "index.html")
 
 GLOBAL_BLOCK = "*:not([data-motion]), *:not([data-motion])::before, *:not([data-motion])::after"
 

@@ -126,8 +126,15 @@ async def lifespan(_app: FastAPI):
                 pass
 
 
+class PageFiles(StaticFiles):
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 app = FastAPI(title="WMP Harness", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/static", PageFiles(directory=str(STATIC_DIR)), name="static")
 
 
 class CreateConversationReq(BaseModel):
@@ -334,7 +341,7 @@ async def _presets_list() -> list[dict[str, Any]]:
 
 @app.get("/")
 async def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 async def _server_download(models: dict[str, Any] | None = None) -> dict[str, Any]:

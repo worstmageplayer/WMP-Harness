@@ -5,11 +5,11 @@ from pathlib import Path
 STATIC_DIR = Path(__file__).resolve().parents[1] / "app" / "static"
 CSS = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
 HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-JS = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+JS = "\n".join(path.read_text(encoding="utf-8") for path in (STATIC_DIR / "app.js", *sorted((STATIC_DIR / "js").glob("*.js"))))
 
 
 def js_keys(name):
-    body = re.search(rf"^const {name} = [\[{{](.*?)^[\]}}];", JS, re.S | re.M).group(1)
+    body = re.search(rf"^(?:export )?const {name} = [\[{{](.*?)^[\]}}];", JS, re.S | re.M).group(1)
     return re.findall(r'key: "(\w+)"', body) or re.findall(r"^  (\w+):", body, re.M)
 
 

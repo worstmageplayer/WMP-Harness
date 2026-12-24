@@ -4,7 +4,7 @@ from pathlib import Path
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "app" / "static"
 CSS = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
-JS = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+JS = "\n".join(path.read_text(encoding="utf-8") for path in (STATIC_DIR / "app.js", *sorted((STATIC_DIR / "js").glob("*.js"))))
 
 
 class StatusColorTests(unittest.TestCase):

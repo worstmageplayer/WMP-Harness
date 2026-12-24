@@ -30,7 +30,13 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `compare.py` holds the Easy tasks of Compare, the grading and the run loop. It puts the user's model back in `.env` afterwards, also after a crash.
   - `gguf_meta.py` reads a downloaded model's header for the context size estimate.
   - `context_compactor.py`, `database.py` (aiosqlite, `./data/harness.db`) and `system_monitor.py` (psutil plus nvidia-smi).
-- `harness/app/static/` is the web UI: `index.html`, `styles.css` and `app.js`. It is vanilla JS with **no build step**. `vendor/` holds unmodified copies of `marked` 14.1.3 and `highlight.js` 11.10.0 with their licences, so the page works offline.
+- `harness/app/static/` is the web UI: `index.html`, `styles.css`, `app.js` and `js/`. It is vanilla JS (ES modules) with **no build step**.
+  - `app.js` only starts the page. Each part of the page has its own file in `js/`, with an `init…()` function that `app.js` calls once.
+  - A reply that is being written is `live-reply.js`; finished messages are `messages.js`; sending and stopping are `replies.js`.
+  - `dom.js`, `format.js`, `api.js`, `toast.js` and `markdown.js` are shared helpers. Look there before writing a new one.
+  - `state.js` holds only what several files need. Anything one file needs stays in that file.
+  - `tests/test_page_files.py` fails on a missing import, an unused export or a file nothing loads.
+- `harness/app/static/vendor/` holds unmodified copies of `marked` 14.1.3 and `highlight.js` 11.10.0 with their licences, so the page works offline.
 - `harness/tests/` holds the unittest suite.
   - `test_live_*.py` start the real app in a temporary folder and use it over HTTP. `live_harness.py` provides that copy, with a stand-in llama-server, `docker` and `nvidia-smi`, so nothing touches the user's data, model or containers.
   - `test_page_*.py` click through the real page in a headless browser. `live_browser.py` finds Chrome, Chromium, Brave, Edge or Vivaldi, or uses the one in `WMP_TEST_BROWSER`. They are skipped when there is none.
@@ -145,7 +151,7 @@ When a UI issue is raised:
 
 ## Frontend notes
 
-- Keep every existing element id in `index.html`, because `app.js` looks them up directly.
+- Keep every existing element id in `index.html`, because the files in `static/js/` look them up directly.
 - Deleting the last chat leaves an unsaved draft. It must not create a new conversation, which would flicker. A draft is saved on its first send.
 - These per-message actions are shown in the UI but have no backend endpoints yet: Edit, Regenerate, Continue and Delete.
 - Don't add code comments unless asked.
