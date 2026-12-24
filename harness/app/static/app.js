@@ -209,7 +209,7 @@ function formatBytes(bytes) {
 function detectCodeLanguage(codeEl) {
   if (!codeEl || !codeEl.className) return "code";
   const match = codeEl.className.match(/language-([a-zA-Z0-9_+-]+)/);
-  return match ? match[1] : "code";
+  return match && match[1] !== "undefined" ? match[1] : "code";
 }
 
 let markedConfigured = false;
