@@ -12,6 +12,8 @@ const state = {
   paramsSave: null,
   presetsSig: "",
   settingChanges: {},
+  shownConvId: null,
+  creatingChat: false,
   enabledTools: new Set(["get_datetime", "web_search", "fetch_url", "run_python", "workspace_files", "harness_help", "harness_settings"]),
   attachments: [],
   turn: null,
@@ -241,55 +243,78 @@ function isSafeLink(link) {
   }
 }
 
+function buildCodeBlock(pre) {
+  const code = pre.querySelector("code");
+  const lang = detectCodeLanguage(code);
+  if (window.hljs && window.hljs.getLanguage(lang)) {
+    try {
+      window.hljs.highlightElement(code);
+    } catch {}
+  }
+  const box = document.createElement("div");
+  box.className = "code-block-wrap";
+
+  const header = document.createElement("div");
+  header.className = "code-block-header";
+  header.innerHTML = `<span class="code-lang-pill">${escapeHtml(lang)}</span>`;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "copy-code-btn";
+  btn.innerHTML = `${iconSvg("copy")}<span>Copy</span>`;
+  btn.onclick = () => {
+    navigator.clipboard.writeText(code ? code.textContent : pre.textContent);
+    btn.innerHTML = `${iconSvg("check")}<span>Copied</span>`;
+    setTimeout(() => {
+      btn.innerHTML = `${iconSvg("copy")}<span>Copy</span>`;
+    }, 1400);
+  };
+  header.appendChild(btn);
+
+  pre.replaceWith(box);
+  box.append(header, pre);
+}
+
+function buildMarkdownNodes(token) {
+  const holder = document.createElement("div");
+  holder.innerHTML = window.marked.parser([token]);
+  holder.querySelectorAll("a[href], img[src]").forEach((el) => {
+    const attr = el.tagName === "A" ? "href" : "src";
+    if (!isSafeLink(el.getAttribute(attr))) el.removeAttribute(attr);
+  });
+  holder.querySelectorAll("pre").forEach(buildCodeBlock);
+  return [...holder.childNodes];
+}
+
+function updateMarkdown(wrap, md) {
+  if (!window.marked) {
+    wrap.style.whiteSpace = "pre-wrap";
+    wrap.textContent = md;
+    return;
+  }
+  configureMarked();
+  const tokens = window.marked.lexer(md);
+  const links = JSON.stringify(tokens.links);
+  const old = wrap.markdownLinks === links ? wrap.markdownBlocks : [];
+  let kept = 0;
+  while (kept < old.length && kept < tokens.length && old[kept].type === tokens[kept].type && old[kept].raw === tokens[kept].raw) kept++;
+  const blocks = old.slice(0, kept);
+  if (kept) old.slice(kept).forEach((block) => block.nodes.forEach((node) => node.remove()));
+  else wrap.replaceChildren();
+  tokens.slice(kept).forEach((token) => {
+    const nodes = buildMarkdownNodes(token);
+    wrap.append(...nodes);
+    blocks.push({ type: token.type, raw: token.raw, nodes });
+  });
+  wrap.markdownLinks = links;
+  wrap.markdownBlocks = blocks;
+}
+
 function renderMarkdown(md) {
   if (!md) return document.createDocumentFragment();
-  if (window.marked) {
-    configureMarked();
-    const rawHtml = window.marked.parse(md);
-    const wrap = document.createElement("div");
-    wrap.innerHTML = rawHtml;
-    wrap.querySelectorAll("a[href], img[src]").forEach((el) => {
-      const attr = el.tagName === "A" ? "href" : "src";
-      if (!isSafeLink(el.getAttribute(attr))) el.removeAttribute(attr);
-    });
-    wrap.querySelectorAll("pre").forEach((pre) => {
-      const code = pre.querySelector("code");
-      if (code && window.hljs) {
-        try {
-          window.hljs.highlightElement(code);
-        } catch {}
-      }
-      const lang = detectCodeLanguage(code);
-      const box = document.createElement("div");
-      box.className = "code-block-wrap";
-
-      const header = document.createElement("div");
-      header.className = "code-block-header";
-      header.innerHTML = `<span class="code-lang-pill">${escapeHtml(lang)}</span>`;
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "copy-code-btn";
-      btn.innerHTML = `${iconSvg("copy")}<span>Copy</span>`;
-      btn.onclick = () => {
-        navigator.clipboard.writeText(code ? code.textContent : pre.textContent);
-        btn.innerHTML = `${iconSvg("check")}<span>Copied</span>`;
-        setTimeout(() => {
-          btn.innerHTML = `${iconSvg("copy")}<span>Copy</span>`;
-        }, 1400);
-      };
-      header.appendChild(btn);
-
-      pre.parentNode.insertBefore(box, pre);
-      box.appendChild(header);
-      box.appendChild(pre);
-    });
-    return wrap;
-  }
-  const p = document.createElement("div");
-  p.style.whiteSpace = "pre-wrap";
-  p.textContent = md;
-  return p;
+  const wrap = document.createElement("div");
+  updateMarkdown(wrap, md);
+  return wrap;
 }
 
 function toggleSidebar() {
@@ -1487,7 +1512,12 @@ async function pruneWorkbenches({ all = false, repoName = null }) {
 async function startSandboxChat(repo) {
   const presetId = state.presets.sandbox ? "sandbox" : "coding";
   state.activePreset = presetId;
-  await createNewConversation(presetId);
+  try {
+    await createNewConversation(presetId);
+  } catch (err) {
+    showToast(`Could not start the chat: ${err.message}`, "err", 6000);
+    return;
+  }
   const input = $("#prompt-input");
   const repoPath = repo.path || repo.name || "";
   input.value = `Work on the Git repository at ${repoPath} inside a sandbox workbench. First inspect its status and structure before proposing changes.\n\nTask: `;
@@ -1551,6 +1581,12 @@ function createSettingsCard(change, fetchFirst = false) {
   return card;
 }
 
+function putSettingsCard(wrap, change, fetchFirst = false) {
+  if (!wrap.querySelector(`.settings-card[data-change-id="${CSS.escape(change.id)}"]`)) {
+    wrap.appendChild(createSettingsCard(change, fetchFirst));
+  }
+}
+
 function renderSettingsCard(card, change) {
   const list = card.querySelector(".sc-items");
   list.innerHTML = "";
@@ -1594,6 +1630,7 @@ async function runSettingsAction(id, action) {
   const res = await fetch(`/api/settings/changes/${id}/${action}`, { method: "POST" });
   const data = await res.json();
   if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+  state.settingChanges[id] = data.change;
   if (data.presets) setPresets(data.presets);
   if (data.harness_settings) state.harnessSettings = data.harness_settings;
   if (data.chat && data.change.conversation_id === state.activeConvId) {
@@ -1808,13 +1845,17 @@ async function openHandoffModal(repoName, focusMerge = false) {
 }
 
 async function loadHandoffDiff(repoName, focusMerge = false) {
+  const load = {};
+  state.handoffModal.load = load;
   resetHandoffModalState();
+  $("#btn-hm-apply-merge").disabled = true;
   $("#hm-loading").classList.remove("hidden");
   $("#hm-content").classList.add("hidden");
 
   try {
     const res = await fetch(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/diff`);
     const data = await res.json().catch(() => ({}));
+    if (state.handoffModal.load !== load) return;
     $("#hm-loading").classList.add("hidden");
 
     if (!res.ok) {
@@ -1876,6 +1917,7 @@ async function loadHandoffDiff(repoName, focusMerge = false) {
       applyBtn.focus();
     }
   } catch (err) {
+    if (state.handoffModal.load !== load) return;
     $("#hm-loading").classList.add("hidden");
     $("#hm-error").textContent = `Failed to load handoff diff: ${err.message}`;
     $("#hm-error").classList.remove("hidden");
@@ -1883,6 +1925,7 @@ async function loadHandoffDiff(repoName, focusMerge = false) {
 }
 
 function closeHandoffModal() {
+  state.handoffModal.load = null;
   $("#handoff-modal").classList.add("hidden");
 }
 
@@ -1890,6 +1933,8 @@ async function applyHandoffMerge() {
   const repoName = state.handoffModal.repoName;
   if (!repoName || state.handoffModal.busy) return;
 
+  const load = state.handoffModal.load;
+  const stillOpen = () => state.handoffModal.load === load;
   const allowDirty = Boolean($("#chk-hm-allow-dirty").checked);
   const applyBtn = $("#btn-hm-apply-merge");
   state.handoffModal.busy = true;
@@ -1907,32 +1952,38 @@ async function applyHandoffMerge() {
     const obj = extractPayloadObj(data);
 
     if (res.status === 409 && obj.conflict) {
+      showToast("Merge conflicted and was safely aborted — repo untouched.", "warn", 5500);
+      if (!stillOpen()) return;
       const conflictText = obj.conflict_output || obj.message || "Merge conflict detected.";
       state.handoffModal.conflictOutput = conflictText;
       $("#hm-conflict-output").textContent = conflictText;
       $("#hm-conflict-box").classList.remove("hidden");
-      showToast("Merge conflicted and was safely aborted — repo untouched.", "warn", 5500);
       return;
     }
 
     if (!res.ok || obj.merged === false) {
-      $("#hm-error").textContent = extractErrorDetail(data, `Merge failed (HTTP ${res.status})`);
-      $("#hm-error").classList.remove("hidden");
-      return;
+      throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     }
 
-    const okBox = $("#hm-merge-success-box");
-    const shaStr = obj.commit ? ` (${String(obj.commit).slice(0, 8)})` : "";
-    okBox.innerHTML = `<strong>Merged into ${escapeHtml(obj.target_branch || "target branch")}${escapeHtml(shaStr)}.</strong> ${escapeHtml(obj.message || "")}`;
-    okBox.classList.remove("hidden");
+    if (stillOpen()) {
+      const okBox = $("#hm-merge-success-box");
+      const shaStr = obj.commit ? ` (${String(obj.commit).slice(0, 8)})` : "";
+      okBox.innerHTML = `<strong>Merged into ${escapeHtml(obj.target_branch || "target branch")}${escapeHtml(shaStr)}.</strong> ${escapeHtml(obj.message || "")}`;
+      okBox.classList.remove("hidden");
+    }
     showToast(`Merged ${repoName} into ${obj.target_branch || "target branch"}.`, "ok", 5000);
     await fetchSandboxStatus({ silent: true });
     await fetchStatus();
   } catch (err) {
-    $("#hm-error").textContent = `Merge request error: ${err.message}`;
-    $("#hm-error").classList.remove("hidden");
+    if (stillOpen()) {
+      $("#hm-error").textContent = `Merge failed: ${err.message}`;
+      $("#hm-error").classList.remove("hidden");
+    } else {
+      showToast(`Merging ${repoName} failed: ${err.message}`, "err", 6000);
+    }
   } finally {
     state.handoffModal.busy = false;
+    if (!stillOpen()) return;
     const diffData = state.handoffModal.diffData;
     const targetBranch = (diffData && diffData.target_branch) || "target";
     applyBtn.textContent = `Confirm & Apply Merge into ${targetBranch}`;
@@ -3085,6 +3136,7 @@ function startDraftChat() {
   if (state.view !== "chat") setView("chat");
   if (state.compactModal.open) closeCompactModal();
   state.activeConvId = null;
+  state.shownConvId = null;
   state.activeCompaction = null;
   $("#chat-title-input").value = "New chat";
   renderConversationList();
@@ -3105,6 +3157,7 @@ async function createNewConversation(presetOverride = null) {
     preset: preset.id,
     system_prompt: draftParams ? draftParams.system_prompt : preset.system_prompt,
   });
+  if (!res.ok) throw new Error(extractErrorDetail(await res.json().catch(() => null), `HTTP ${res.status}`));
   const conv = await res.json();
   if (draftParams) {
     state.paramsSave = { convId: conv.id, body: draftParams, timer: null };
@@ -3117,6 +3170,7 @@ async function createNewConversation(presetOverride = null) {
 }
 
 async function selectConversation(convId) {
+  const editingTitle = state.shownConvId === convId && document.activeElement === $("#chat-title-input");
   detachTurn();
   await flushParamsSave();
   if (state.view !== "chat") setView("chat");
@@ -3124,11 +3178,15 @@ async function selectConversation(convId) {
   state.activeConvId = convId;
   renderConversationList();
   const res = await fetch(`/api/conversations/${convId}`);
-  if (!res.ok) return;
+  if (!res.ok) {
+    showToast("Could not open this chat", "error");
+    return;
+  }
   const conv = await res.json();
   if (state.activeConvId !== convId || state.turn) return;
+  state.shownConvId = convId;
   state.activeCompaction = conv.active_compaction || null;
-  $("#chat-title-input").value = conv.title || "New Chat";
+  if (!editingTitle) $("#chat-title-input").value = conv.title || "New Chat";
   applyPreset(state.presets[conv.preset] ? conv.preset : "thinking", false);
   if (conv.system_prompt !== undefined) {
     $("#system-prompt-input").value = conv.system_prompt;
@@ -3352,7 +3410,7 @@ function cancelParamsSave() {
 }
 
 function scheduleParamsSave() {
-  if (!state.activeConvId) return;
+  if (!state.activeConvId || state.shownConvId !== state.activeConvId) return;
   if (state.paramsSave) clearTimeout(state.paramsSave.timer);
   const convId = state.activeConvId;
   const body = generationParams();
@@ -3911,9 +3969,7 @@ function appendToolExtras(handoffWrap, ev) {
   const settingsRef = parseSettingsPayload(ev);
   if (settingsRef) {
     const known = state.settingChanges[settingsRef.change_id];
-    handoffWrap.appendChild(
-      known ? createSettingsCard(known) : createSettingsCard({ id: settingsRef.change_id, status: settingsRef.status }, true),
-    );
+    putSettingsCard(handoffWrap, known || { id: settingsRef.change_id, status: settingsRef.status }, !known);
   }
 }
 
@@ -3972,7 +4028,7 @@ function createThoughtRow(text, sec) {
   row.className = "tl-think";
   row.innerHTML = `<summary></summary><div class="think-content"></div>`;
   row.querySelector("summary").textContent = sec ? `Thought for ${formatSeconds(sec)}` : "Thought";
-  row.querySelector(".think-content").textContent = text;
+  row.querySelector(".think-content").append(text);
   return row;
 }
 
@@ -4099,10 +4155,7 @@ function buildReplyFoot(el, msg) {
   const bar = document.createElement("div");
   bar.className = "foot";
   bar.appendChild(
-    copyButton(() => {
-      const md = el.querySelector(".md-body");
-      return md && md.innerText.trim() ? md.innerText : el.messageContent || "";
-    }),
+    copyButton(() => el.messageContent || ""),
   );
   const more = document.createElement("div");
   more.className = "stats-more";
@@ -4216,7 +4269,7 @@ function initScrollFollow() {
 }
 
 async function sendMessage() {
-  if (state.streaming || state.attachingFiles) return;
+  if (state.streaming || state.creatingChat || state.attachingFiles || state.shownConvId !== state.activeConvId) return;
   state.stickToBottom = true;
   const input = $("#prompt-input");
   const text = input.value.trim();
@@ -4231,7 +4284,15 @@ async function sendMessage() {
   }
 
   if (!state.activeConvId) {
-    await createNewConversation();
+    state.creatingChat = true;
+    try {
+      await createNewConversation();
+    } catch (err) {
+      showToast(`Could not start the chat: ${err.message}`, "err", 6000);
+      return;
+    } finally {
+      state.creatingChat = false;
+    }
   }
   cancelParamsSave();
 
@@ -4324,6 +4385,7 @@ async function streamTurn(open, assistantEl, seedContent = "") {
   let rejected = false;
   let finalMetrics = null;
   let renderScheduled = false;
+  let renderCost = 0;
   let thought = null;
   let thoughtText = "";
   let stepNoted = false;
@@ -4387,13 +4449,17 @@ async function streamTurn(open, assistantEl, seedContent = "") {
   const scheduleMarkdownRender = () => {
     if (renderScheduled) return;
     renderScheduled = true;
-    requestAnimationFrame(() => {
-      mdBody.innerHTML = "";
-      mdBody.appendChild(renderMarkdown(accContent));
+    const paint = () => {
+      const started = performance.now();
+      if (!mdBody.firstElementChild) mdBody.appendChild(document.createElement("div"));
+      updateMarkdown(mdBody.firstElementChild, accContent);
       syncPeek();
       scrollToBottom();
+      renderCost = performance.now() - started;
       renderScheduled = false;
-    });
+    };
+    if (renderCost > 8) setTimeout(paint, renderCost * 3);
+    else requestAnimationFrame(paint);
   };
 
   try {
@@ -4455,7 +4521,7 @@ async function streamTurn(open, assistantEl, seedContent = "") {
             setWorkSummary(work, {}, true);
           }
           thoughtText += payload.text || "";
-          thought.querySelector(".think-content").textContent = thoughtText;
+          thought.querySelector(".think-content").firstChild.appendData(payload.text || "");
           peek.textContent = thoughtText.slice(-600);
           syncPeek();
           peek.scrollTop = peek.scrollHeight;
@@ -4498,7 +4564,8 @@ async function streamTurn(open, assistantEl, seedContent = "") {
             fetchSandboxStatus({ silent: true });
           }
         } else if (evName === "settings_change") {
-          handoffWrap.appendChild(createSettingsCard(payload));
+          state.settingChanges[payload.id] ||= payload;
+          putSettingsCard(handoffWrap, state.settingChanges[payload.id]);
           if (payload.status === "applied" && payload.conversation_id) refreshChatParams(payload.conversation_id);
           loadSettingsHistory();
           scrollToBottom();
@@ -4566,7 +4633,7 @@ async function streamTurn(open, assistantEl, seedContent = "") {
   try {
     await refreshConversationList();
     const cur = state.conversations.find((c) => c.id === state.activeConvId);
-    if (cur) $("#chat-title-input").value = cur.title;
+    if (cur && document.activeElement !== $("#chat-title-input")) $("#chat-title-input").value = cur.title;
     if (cur && finished && cur.title_state === "pending") requestAutoTitle(cur.id);
   } catch {}
   refreshContextUsage();

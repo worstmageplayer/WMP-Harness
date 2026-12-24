@@ -26,6 +26,13 @@ class CodeBlockColorTests(unittest.TestCase):
         rule = re.search(r"^\.code-block-wrap \{([^}]*)\}", CSS, re.M).group(1)
         self.assertRegex(rule, r"(?<![\w-])color: var\(--code-text\)")
 
+    def test_page_works_offline(self):
+        scripts = re.findall(r'<script src="([^"]+)"', HTML)
+        self.assertEqual(scripts, ["/static/vendor/marked.min.js", "/static/vendor/highlight.min.js", "/static/app.js"])
+        for script in scripts:
+            self.assertTrue((STATIC_DIR / script.removeprefix("/static/")).is_file(), script)
+        self.assertNotIn("://", "".join(re.findall(r'(?:src|href)="([^"]+)"', HTML)))
+
     def test_code_text_is_readable_in_both_themes(self):
         backgrounds = re.findall(r"--code-bg: (#[0-9a-f]{6});", CSS)
         self.assertEqual(len(backgrounds), 2)
