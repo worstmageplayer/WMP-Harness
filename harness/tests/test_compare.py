@@ -157,7 +157,7 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
         results = compare.snapshot()["results"]
         self.assertEqual([r["state"] for r in results], ["done", "done"])
         self.assertEqual(results[0]["tasks"]["long_text"]["passed"], 2)
-        self.assertEqual(results[0]["tasks"]["fix_bug"], {"passed": 0, "runs": 2, "sec": mock.ANY})
+        self.assertEqual(results[0]["tasks"]["fix_bug"], {"passed": 0, "runs": 2, "sec": mock.ANY, "outcomes": ["wrong", "wrong"]})
         self.assertEqual((results[0]["gen_tps"], results[0]["prompt_tps"], results[0]["vram_mib"]), (40.0, 500.0, 5000.0))
         self.assertEqual(list((compare.DATA_DIR / "compare-work").iterdir()), [])
         self.assertTrue(compare.delete_result(results[0]["id"]))
@@ -216,9 +216,69 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(compare, "execute_tool", mock.AsyncMock(return_value="x" * 9000)),
             mock.patch("app.history.tokenize_texts", tokens),
         ):
-            await compare.run_turns(_task("fix_bug"), Path("."), dict.fromkeys(("gen_tokens", "gen_sec", "prompt_tokens", "prompt_sec"), 0.0), 16384)
+            await compare.run_turns(_task("fix_bug"), Path("."), dict.fromkeys(("gen_tokens", "gen_sec", "prompt_tokens", "prompt_sec"), 0.0), 16384, compare.Live())
         self.assertEqual(len(sent), compare.STEP_LIMIT)
         self.assertLess(max(sent), 16384 * 3 * 0.8)
+
+    async def test_too_slow_is_not_a_wrong_answer(self) -> None:
+        async def llama(messages, **_kwargs):
+            if "locker" not in messages[-1]["content"]:
+                await asyncio.sleep(60)
+            yield {**END, "content": "no idea", "metrics": METRICS}
+
+        with mock.patch.object(compare, "stream_chat_completion", llama), mock.patch.object(compare, "TASK_SECONDS", 0.02):
+            await compare.start([self._entry()], 1)
+            await compare._task
+        tasks = compare.snapshot()["results"][0]["tasks"]
+        self.assertEqual((tasks["long_text"]["outcomes"], tasks["fix_bug"]["outcomes"]), (["wrong"], ["slow"]))
+        self.assertEqual({t["passed"] for t in tasks.values()}, {0})
+
+    async def test_live_view_follows_the_model(self) -> None:
+        paused, go = asyncio.Event(), asyncio.Event()
+
+        async def llama(messages, **_kwargs):
+            yield {"type": "prompt_progress", "processed": 50, "total": 100, "cache": 0}
+            if messages[-1]["role"] == "user":
+                yield {"type": "thinking_delta", "text": "Let me "}
+                yield {"type": "thinking_delta", "text": "look."}
+                yield {"type": "content_delta", "text": "\n\n"}
+                yield {"type": "tool_call_delta", "name": "run_python"}
+                call = {"id": "c", "type": "function", "function": {"name": "run_python", "arguments": '{"code": "\\nprint(5)"}'}}
+                yield {**END, "content": "", "metrics": METRICS, "tool_calls": [call]}
+                return
+            yield {"type": "content_delta", "text": "Five"}
+            paused.set()
+            await go.wait()
+            yield {**END, "content": "Five", "metrics": METRICS}
+
+        output = json.dumps({"exit_code": 0, "stdout": "5\n", "stderr": ""}, indent=2)
+        with (
+            mock.patch.object(compare, "stream_chat_completion", llama),
+            mock.patch.object(compare, "execute_tool", mock.AsyncMock(return_value=output)),
+        ):
+            await compare.start([self._entry()], 1)
+            self.assertEqual(compare.snapshot()["live"]["phase"], "Loading model")
+            await paused.wait()
+            snap = compare.snapshot()
+            self.assertEqual((snap["results"][0]["state"], snap["results"][0]["tasks"]), ("running", {}))
+            self.assertEqual(snap["progress"]["task_id"], "fix_bug")
+            live = snap["live"]
+            self.assertEqual((live["phase"], live["step"], live["tokens"], live["prompt"]), ("Writing", 2, 1, None))
+            self.assertIsNotNone(live["attempt_sec"])
+            self.assertEqual(
+                live["feed"],
+                [
+                    {"kind": "thinking", "text": "Let me look."},
+                    {"kind": "tool", "name": "run_python", "arg": "print(5)", "result": "5"},
+                    {"kind": "text", "text": "Five"},
+                ],
+            )
+            compare.request_stop()
+            self.assertEqual(compare.snapshot()["live"]["phase"], "Stopping")
+            await compare.stop()
+        live = compare.snapshot()["live"]
+        self.assertEqual((live["phase"], live["attempt_sec"], len(live["feed"])), ("Stopped", None, 3))
+        self.assertIsNotNone(live["took_sec"])
 
     async def test_refuses_a_quant_that_is_not_downloaded(self) -> None:
         with self.assertRaisesRegex(ValueError, "isn't downloaded"):

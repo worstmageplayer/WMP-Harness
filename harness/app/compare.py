@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -28,6 +29,9 @@ _SYSTEM_PROMPT = (
     "Use the tools when they help. Follow the requested answer format exactly."
 )
 
+_READING = "Reading prompt"
+_RATE_SECONDS = 2.0
+
 Check = Callable[[Path, list[str]], Awaitable[bool]]
 
 
@@ -39,6 +43,122 @@ class Task:
         self.turns = turns
         self.check = check
         self.forget = forget
+
+
+class Live:
+    def __init__(self) -> None:
+        self.id = uuid.uuid4().hex[:8]
+        self.began = time.monotonic()
+        self.took: float | None = None
+        self.attempt_began: float | None = None
+        self.attempt = 0
+        self.step = 0
+        self.feed: list[dict[str, str]] = []
+        self.set_phase("Loading model")
+
+    def set_phase(self, phase: str) -> None:
+        self.phase = phase
+        self.since = time.monotonic()
+        self.tokens = 0
+        self.stamps: deque[float] = deque()
+        self.prompt: dict[str, int] | None = None
+
+    def start_attempt(self) -> None:
+        self.attempt += 1
+        self.attempt_began = time.monotonic()
+        self.step = 0
+        self.feed = []
+        self.set_phase(_READING)
+
+    def leave_attempt(self, phase: str) -> None:
+        self.attempt_began = None
+        self.set_phase(phase)
+
+    def finish(self, phase: str) -> None:
+        self.took = time.monotonic() - self.began
+        self.leave_attempt(phase)
+
+    def start_step(self) -> None:
+        self.step += 1
+        self.set_phase(_READING)
+
+    def _write(self, phase: str) -> None:
+        if self.phase != phase:
+            self.set_phase(phase)
+        self.tokens += 1
+        self.stamps.append(time.monotonic())
+
+    def _add_text(self, kind: str, text: str) -> None:
+        if not self.feed or self.feed[-1]["kind"] != kind:
+            text = text.lstrip()
+            if not text:
+                return
+            self.feed.append({"kind": kind, "text": ""})
+        self.feed[-1]["text"] += text
+
+    def follow(self, event: dict[str, Any]) -> None:
+        kind = event["type"]
+        if kind == "prompt_progress":
+            self.prompt = {"processed": event["processed"], "total": event["total"]}
+        elif kind == "thinking_delta":
+            self._write("Thinking")
+            self._add_text("thinking", event["text"])
+        elif kind == "content_delta":
+            if event["text"].strip() or self.phase == "Writing":
+                self._write("Writing")
+            self._add_text("text", event["text"])
+        elif kind == "tool_call_delta":
+            self._write("Writing code" if event["name"] == "run_python" else "Writing tool call")
+
+    def start_tool(self, name: str, args: Any) -> None:
+        self.set_phase("Running code" if name == "run_python" else "Running tool")
+        self.feed.append({"kind": "tool", "name": name, "arg": _arg_preview(args), "result": ""})
+
+    def end_tool(self, result: str) -> None:
+        self.feed[-1]["result"] = _result_preview(result)
+
+    def view(self) -> dict[str, Any]:
+        now = time.monotonic()
+        while self.stamps and now - self.stamps[0] > _RATE_SECONDS:
+            self.stamps.popleft()
+        window = min(_RATE_SECONDS, now - self.since)
+        return {
+            "phase": self.phase,
+            "phase_sec": round(now - self.since, 1),
+            "attempt": f"{self.id}-{self.attempt}",
+            "attempt_sec": None if self.attempt_began is None else round(now - self.attempt_began, 1),
+            "limit_sec": TASK_SECONDS,
+            "took_sec": self.took,
+            "step": self.step,
+            "steps": STEP_LIMIT,
+            "tokens": self.tokens,
+            "tps": round(len(self.stamps) / window, 1) if window >= 0.5 else 0.0,
+            "prompt": self.prompt,
+            "feed": self.feed,
+        }
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip()[:200] for line in text.splitlines() if line.strip()), "")
+
+
+def _result_preview(result: str) -> str:
+    try:
+        data = json.loads(result)
+    except ValueError:
+        return _first_line(result)
+    if not isinstance(data, dict) or "exit_code" not in data:
+        return ""
+    if data["exit_code"] == 0:
+        return _first_line(data["stdout"]) or "exit 0"
+    return _first_line("\n".join(reversed(data["stderr"].splitlines()))) or f"exit {data['exit_code']}"
+
+
+def _arg_preview(args: Any) -> str:
+    if not isinstance(args, dict):
+        return ""
+    texts = [args.get("path"), *args.values()]
+    return next((_first_line(t) for t in texts if isinstance(t, str) and t.strip()), "")
 
 
 def last_number(text: str) -> float | None:
@@ -278,6 +398,7 @@ TASKS = _build_tasks()
 _task: asyncio.Task[None] | None = None
 _restart_after = True
 _progress: dict[str, Any] = {}
+_live: Live | None = None
 
 
 def _load() -> dict[str, Any]:
@@ -311,6 +432,7 @@ def snapshot() -> dict[str, Any]:
     return {
         "running": is_running(),
         "progress": dict(_progress) if is_running() else None,
+        "live": _live.view() if _live else None,
         "tasks": [{"id": t.id, "name": t.name} for t in TASKS],
         "results": _load()["results"],
     }
@@ -325,7 +447,7 @@ def delete_result(result_id: str) -> bool:
     return True
 
 
-async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int = 0) -> list[str]:
+async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int, live: Live) -> list[str]:
     preset = PRESETS["coding"]
     gen = {k: preset[k] for k in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "enable_thinking")}
     schemas = get_enabled_tool_schemas(["run_python", "workspace_files"])
@@ -339,11 +461,14 @@ async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int 
         messages.append({"role": "user", "content": turn})
         answer = ""
         for _ in range(STEP_LIMIT):
+            live.start_step()
             end: dict[str, Any] = {}
             request = await history.fit_to_context(messages, schemas, n_ctx, trimmed)
             async for event in stream_chat_completion(request, tools=schemas, **gen):
                 if event["type"] == "completion_end":
                     end = event
+                else:
+                    live.follow(event)
             metrics = end["metrics"]
             for tokens, rate, name in (("completion_tokens", "gen_tps", "gen"), ("prompt_tokens", "prompt_tps", "prompt")):
                 if metrics[rate] > 0:
@@ -368,30 +493,34 @@ async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int 
             if not calls:
                 break
             for call, args in parsed:
+                live.start_tool(call["function"]["name"], args)
                 if isinstance(args, dict):
                     result = await execute_tool(call["function"]["name"], args, {"workspace_dir": work})
                 else:
                     result = "Error: the arguments were not a valid JSON object."
+                live.end_tool(result)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
         answers.append(answer)
     return answers
 
 
-async def run_task(task: Task, stats: dict[str, float], n_ctx: int = 0) -> bool:
+async def run_task(task: Task, stats: dict[str, float], n_ctx: int, live: Live) -> str:
     root = DATA_DIR / "compare-work"
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=root))
     try:
         for name, text in task.files.items():
             (work / name).write_text(text, encoding="utf-8")
+        live.start_attempt()
         async with asyncio.timeout(TASK_SECONDS):
-            answers = await run_turns(task, work, stats, n_ctx)
-        return await task.check(work, answers)
+            answers = await run_turns(task, work, stats, n_ctx, live)
+        live.set_phase("Checking")
+        return "passed" if await task.check(work, answers) else "wrong"
     except TimeoutError:
-        return False
+        return "slow"
     except RuntimeError as exc:
         if "exceed_context_size" in str(exc):
-            return False
+            return "wrong"
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -419,7 +548,7 @@ async def _wait_ready() -> int:
     raise RuntimeError("The model took too long to load")
 
 
-async def _run_entry(entry: dict[str, Any], repeats: int) -> None:
+async def _run_entry(entry: dict[str, Any], repeats: int, live: Live) -> None:
     result: dict[str, Any] = {
         "id": uuid.uuid4().hex[:12],
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -436,7 +565,10 @@ async def _run_entry(entry: dict[str, Any], repeats: int) -> None:
     }
     stats = dict.fromkeys(("gen_tokens", "gen_sec", "prompt_tokens", "prompt_sec"), 0.0)
     try:
-        _progress.update(phase="loading", task="", task_index=0)
+        _progress.update(phase="loading", task="", task_index=0, run=0)
+        live.leave_attempt("Loading model")
+        live.feed = []
+        _store_result(result)
         started = time.monotonic()
         switched = await _to_the_end(
             dc.switch_model(
@@ -451,19 +583,21 @@ async def _run_entry(entry: dict[str, Any], repeats: int) -> None:
             raise RuntimeError((switched["restart"].get("stderr") or "llama-server didn't start")[-300:])
         n_ctx = await _wait_ready()
         result["load_sec"] = round(time.monotonic() - started, 1)
-        for number, task in enumerate(TASKS):
-            _progress.update(phase="testing", task=task.name, task_index=number + 1)
-            score = result["tasks"][task.id] = {"passed": 0, "runs": 0, "sec": 0.0}
-            for _ in range(repeats):
+        for index, task in enumerate(TASKS, 1):
+            _progress.update(phase="testing", task=task.name, task_index=index, task_id=task.id)
+            score = result["tasks"][task.id] = {"passed": 0, "runs": 0, "sec": 0.0, "outcomes": []}
+            for number in range(repeats):
+                _progress["run"] = number + 1
                 began = time.monotonic()
-                passed = await run_task(task, stats, n_ctx)
+                outcome = await run_task(task, stats, n_ctx, live)
                 score["runs"] += 1
-                score["passed"] += passed
+                score["passed"] += outcome == "passed"
+                score["outcomes"].append(outcome)
                 score["sec"] = round(score["sec"] + time.monotonic() - began, 1)
-            for kind in ("gen", "prompt"):
-                if stats[f"{kind}_sec"]:
-                    result[f"{kind}_tps"] = round(stats[f"{kind}_tokens"] / stats[f"{kind}_sec"], 1)
-            _store_result(result)
+                for kind in ("gen", "prompt"):
+                    if stats[f"{kind}_sec"]:
+                        result[f"{kind}_tps"] = round(stats[f"{kind}_tokens"] / stats[f"{kind}_sec"], 1)
+                _store_result(result)
         gpu = (await system_monitor.get_telemetry())["gpu"]
         if gpu.get("available"):
             result["vram_mib"] = gpu["model_vram_mib"]
@@ -486,20 +620,25 @@ async def _restore(restore: dict[str, Any], restart: bool) -> None:
     _set_restore(None)
 
 
-async def _run(entries: list[dict[str, Any]], repeats: int, restore: dict[str, Any]) -> None:
+async def _run(entries: list[dict[str, Any]], repeats: int, restore: dict[str, Any], live: Live) -> None:
+    word = "Finished"
     try:
         for number, entry in enumerate(entries):
             _progress.update(entry=number + 1, model=f"{entry['alias']} {entry['quant']}")
-            await _run_entry(entry, repeats)
+            await _run_entry(entry, repeats, live)
     except asyncio.CancelledError:
-        pass
+        word = "Stopped"
     finally:
         _progress.update(phase="restoring", task="")
-        await _restore(restore, _restart_after)
+        live.leave_attempt("Loading your model")
+        try:
+            await _restore(restore, _restart_after)
+        finally:
+            live.finish(word)
 
 
 async def start(entries: list[dict[str, Any]], repeats: int) -> None:
-    global _task, _restart_after
+    global _task, _restart_after, _live
     if is_running():
         raise ValueError("Compare is already running")
     if not sandbox.detect_bwrap().get("available"):
@@ -530,8 +669,19 @@ async def start(entries: list[dict[str, Any]], repeats: int) -> None:
     _set_restore(restore)
     _restart_after = True
     _progress.clear()
-    _progress.update(phase="loading", entry=1, entries=len(prepared), model="", task="", task_index=0, tasks=len(TASKS))
-    _task = asyncio.create_task(_run(prepared, repeats, restore))
+    _progress.update(
+        phase="loading",
+        entry=1,
+        entries=len(prepared),
+        model=f"{prepared[0]['alias']} {prepared[0]['quant']}",
+        task="",
+        task_index=0,
+        tasks=len(TASKS),
+        run=0,
+        repeats=repeats,
+    )
+    _live = Live()
+    _task = asyncio.create_task(_run(prepared, repeats, restore, _live))
 
 
 def request_stop(restart: bool = True) -> None:
@@ -539,6 +689,7 @@ def request_stop(restart: bool = True) -> None:
     if is_running() and _progress.get("phase") not in ("stopping", "restoring"):
         _restart_after = restart
         _progress["phase"] = "stopping"
+        _live.leave_attempt("Stopping")
         _task.cancel()
 
 

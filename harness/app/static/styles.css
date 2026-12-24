@@ -757,6 +757,18 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 .compare-status { min-height: 20px; line-height: 20px; font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .compare-status.danger { color: var(--bad); }
 .compare-results { display: flex; flex-direction: column; gap: var(--s6); }
+.cmp-live { display: flex; flex-direction: column; gap: var(--s2); }
+.cmp-live-row { display: flex; align-items: center; gap: var(--s3); height: 28px; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.cmp-live-phase { display: inline-flex; align-items: center; gap: var(--s2); width: 136px; flex: none; color: var(--text); font-weight: 500; }
+.cmp-live-row .meter { width: 96px; flex: none; }
+.cmp-live-row .meter-fill { background: var(--accent); }
+.cmp-live-time { margin-left: auto; color: var(--text-3); }
+.cmp-live-time strong { color: var(--text); font-weight: 600; }
+.cmp-feed { height: 240px; overflow-y: auto; padding: var(--s3); background: var(--tint); border-radius: var(--r); font-size: 13px; line-height: 1.55; display: flex; flex-direction: column; gap: var(--s2); }
+.cmp-feed > p { flex: none; margin: 0; }
+.cmp-feed-think, .cmp-feed-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmp-feed-think { color: var(--text-3); }
+.cmp-feed-tool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table.cmp-table { table-layout: fixed; min-width: 880px; }
 .table.cmp-table th { cursor: default; }
 .table.cmp-table td { height: 52px; padding-top: var(--s1); padding-bottom: var(--s1); }
@@ -765,7 +777,7 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 #compare-matrix { width: auto; }
 #compare-matrix td { height: var(--h-control); }
 #compare-matrix th { height: 52px; }
-#compare-matrix th > span { width: 136px; }
+#compare-matrix th > span { width: 152px; }
 .cmp-col-num { width: 96px; }
 .cmp-col-act { width: 56px; }
 .table .cmp-col-task { width: 180px; }
@@ -777,10 +789,16 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 .cmp-score .icon { width: 16px; height: 16px; }
 .cmp-score.pass { color: var(--ok); }
 .cmp-score.fail { color: var(--bad); }
+.cmp-score.slow { color: var(--warn); }
+.cmp-marks { display: inline-flex; gap: 2px; vertical-align: middle; }
+.cmp-marks .cmp-score { min-width: 0; }
+.cmp-marks .icon { width: 14px; height: 14px; }
+.cmp-now { display: inline-flex; align-items: center; gap: var(--s2); color: var(--text); font-variant-numeric: tabular-nums; }
 .cmp-sec { margin-left: var(--s1); vertical-align: middle; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .table-wrap .btn-icon .icon { width: 16px; height: 16px; }
 
 @media (max-width: 599px) {
   .compare-entry { grid-template-columns: minmax(0, 1fr) var(--h-control); }
   .compare-entry > select { grid-column: 1 / -1; }
+  .cmp-live-row .live-tok, .cmp-live-step { display: none; }
 }

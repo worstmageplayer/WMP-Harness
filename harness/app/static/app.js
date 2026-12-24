@@ -126,6 +126,7 @@ const SVG_PATHS = {
   "layers": '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
   "pause": '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
   "circle-alert": '<circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   "rotate-ccw": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
 };
 
@@ -2701,7 +2702,7 @@ async function refreshCompare() {
 function scheduleCompareRefresh() {
   clearTimeout(state.compare.timer);
   const data = state.compare.data;
-  if (state.view === "compare" && data && data.running) state.compare.timer = setTimeout(refreshCompare, 2000);
+  if (state.view === "compare" && data && data.running) state.compare.timer = setTimeout(refreshCompare, 500);
 }
 
 async function compareAction(url, options) {
@@ -2744,7 +2745,9 @@ function compareProgressText(p) {
   if (p.phase === "stopping") return "Stopping";
   if (p.phase === "restoring") return "Loading your model again";
   const where = p.entries > 1 ? ` · ${p.entry} of ${p.entries}` : "";
-  return p.phase === "loading" ? `Loading ${p.model}${where}` : `${p.model}${where} · ${p.task} · ${p.task_index} of ${p.tasks}`;
+  if (p.phase === "loading") return `Loading ${p.model}${where}`;
+  const run = p.repeats > 1 ? ` · run ${p.run} of ${p.repeats}` : "";
+  return `${p.model}${where} · ${p.task} · ${p.task_index} of ${p.tasks}${run}`;
 }
 
 function renderCompareEntries(running) {
@@ -2777,12 +2780,32 @@ function renderCompareEntries(running) {
     : `<p class="muted">No downloaded models</p>`;
 }
 
-function compareScore(score) {
-  if (!score || !score.runs) return `<span class="muted">—</span>`;
-  const passed = score.passed === score.runs;
-  const word = score.runs > 1 ? `${score.passed}/${score.runs}` : "";
-  const label = passed ? "Passed" : score.passed ? "Partly passed" : "Failed";
-  return `<span class="cmp-score ${passed ? "pass" : "fail"}">${iconSvg(passed ? "check" : "x")}<span class="sr-only">${label}</span>${word}</span><span class="cmp-sec">${formatSeconds(score.sec / score.runs)}</span>`;
+const COMPARE_OUTCOMES = {
+  passed: { icon: "check", tone: "pass", word: "Passed" },
+  wrong: { icon: "x", tone: "fail", word: "Wrong" },
+  slow: { icon: "clock", tone: "slow", word: "Too slow" },
+};
+
+function compareScore(score, repeats, running) {
+  const now = running ? `<span class="cmp-now"><span class="live-dot" aria-hidden="true"></span><span id="compare-now"></span></span>` : "";
+  if (!score || !score.runs) return now || `<span class="muted">—</span>`;
+  const sec = now || formatSeconds(score.sec / score.runs);
+  if (!score.outcomes) {
+    const passed = score.passed === score.runs;
+    const word = score.runs > 1 ? `${score.passed}/${score.runs}` : "";
+    const label = passed ? "Passed" : score.passed ? "Partly passed" : "Failed";
+    return `<span class="cmp-score ${passed ? "pass" : "fail"}">${iconSvg(passed ? "check" : "x")}<span class="sr-only">${label}</span>${word}</span><span class="cmp-sec">${sec}</span>`;
+  }
+  if (repeats === 1) {
+    const { icon, tone, word } = COMPARE_OUTCOMES[score.outcomes[0]];
+    const label = tone === "pass" ? `<span class="sr-only">${word}</span>` : word;
+    return `<span class="cmp-score ${tone}">${iconSvg(icon)}${label}</span>${tone === "slow" ? "" : `<span class="cmp-sec">${sec}</span>`}`;
+  }
+  const marks = score.outcomes
+    .map((o) => COMPARE_OUTCOMES[o])
+    .map(({ icon, tone, word }) => `<span class="cmp-score ${tone}" title="${word}">${iconSvg(icon)}<span class="sr-only">${word}</span></span>`)
+    .join("");
+  return `<span class="cmp-marks">${marks}</span><span class="cmp-sec">${sec}</span>`;
 }
 
 function compareResultState(r) {
@@ -2791,7 +2814,12 @@ function compareResultState(r) {
 }
 
 function renderCompareResults() {
-  const { results = [], tasks = [] } = state.compare.data || {};
+  const { results = [], tasks = [], progress } = state.compare.data || {};
+  const testing = progress && progress.phase === "testing" ? progress.task_id : "";
+  const sig = JSON.stringify([results, testing]);
+  const table = $("#compare-matrix");
+  if (table.dataset.sig === sig) return;
+  table.dataset.sig = sig;
   const rows = [...results].reverse();
   $("#compare-results").classList.toggle("hidden", !rows.length);
   if (!rows.length) return;
@@ -2803,7 +2831,7 @@ function renderCompareResults() {
       const passed = scores.reduce((n, t) => n + t.passed, 0);
       const note = compareResultState(r);
       return `<tr>
-        <td><span class="cmp-name">${escapeHtml(r.alias)}</span><span class="cmp-sub">${escapeHtml(compareName(r))}</span>${note ? `<span class="cmp-sub ${r.state === "error" ? "danger" : ""}">${escapeHtml(note)}</span>` : ""}</td>
+        <td><span class="cmp-name">${escapeHtml(r.alias)}</span><span class="cmp-sub">${escapeHtml(compareName(r))}${note && r.state !== "error" ? ` · ${note}` : ""}</span>${r.state === "error" ? `<span class="cmp-sub danger">${escapeHtml(note)}</span>` : ""}</td>
         <td class="num"><strong>${runs ? `${Math.round((passed / runs) * 100)}%` : "—"}</strong><span class="cmp-sub">${runs ? `${passed} of ${runs}` : ""}</span></td>
         <td class="num">${num(r.gen_tps)}</td>
         <td class="num">${num(r.prompt_tps)}</td>
@@ -2814,11 +2842,71 @@ function renderCompareResults() {
       </tr>`;
     })
     .join("");
-  const table = $("#compare-matrix");
-  table.style.minWidth = `${180 + rows.length * 160}px`;
+  table.style.minWidth = `${180 + rows.length * 176}px`;
   table.innerHTML = `<colgroup><col class="cmp-col-task" />${rows.map(() => "<col />").join("")}</colgroup>
     <thead><tr><th>Task</th>${rows.map((r) => `<th><span class="cmp-name">${escapeHtml(r.quant)}</span><span class="cmp-sub">${escapeHtml(r.extra_args || r.alias)}</span></th>`).join("")}</tr></thead>
-    <tbody>${tasks.map((t) => `<tr><td>${escapeHtml(t.name)}</td>${rows.map((r) => `<td>${compareScore((r.tasks || {})[t.id])}</td>`).join("")}</tr>`).join("")}</tbody>`;
+    <tbody>${tasks.map((t) => `<tr><td>${escapeHtml(t.name)}</td>${rows.map((r) => `<td>${compareScore((r.tasks || {})[t.id], r.repeats, r.state === "running" && t.id === testing)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+}
+
+function compareFeedRow(item) {
+  const row = document.createElement("p");
+  if (item.kind === "tool") {
+    row.className = "cmp-feed-tool";
+    row.innerHTML = `<span class="tool-name"></span><span class="tool-arg"></span><span class="tool-state"></span>`;
+  } else {
+    row.className = item.kind === "thinking" ? "cmp-feed-think" : "cmp-feed-text";
+  }
+  return row;
+}
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function renderCompareFeed(live) {
+  const feed = $("#compare-feed");
+  const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+  const fresh = feed.dataset.attempt !== live.attempt || feed.children.length > live.feed.length;
+  if (fresh) {
+    feed.replaceChildren();
+    feed.dataset.attempt = live.attempt;
+  }
+  live.feed.forEach((item, i) => {
+    const row = feed.children[i] || feed.appendChild(compareFeedRow(item));
+    if (item.kind !== "tool") return setText(row, item.text);
+    [item.name, item.arg, item.result].forEach((text, n) => setText(row.children[n], text));
+  });
+  if (atEnd || fresh) feed.scrollTop = feed.scrollHeight;
+}
+
+function renderCompareLive() {
+  const { live, running } = state.compare.data || {};
+  $("#compare-live").classList.toggle("hidden", !live);
+  if (!live) return;
+  const parts = [`<span class="cmp-live-phase">${running ? `<span class="live-dot" aria-hidden="true"></span>` : ""}${escapeHtml(live.phase)}</span>`];
+  if (live.prompt && live.prompt.total) {
+    const pct = Math.min(100, (live.prompt.processed / live.prompt.total) * 100);
+    parts.push(
+      `<span class="meter" aria-hidden="true"><span class="meter-fill" style="width:${pct}%"></span></span>` +
+        `<span class="live-prog">${live.prompt.processed.toLocaleString()} / ${live.prompt.total.toLocaleString()}</span>`,
+    );
+  }
+  if (live.tokens) {
+    parts.push(
+      `<span class="live-rate"><strong>${live.tps.toFixed(1)}</strong> tok/s</span>` +
+        `<span class="live-tok">${live.tokens.toLocaleString()} tokens</span>`,
+    );
+  }
+  if (live.attempt_sec == null) {
+    parts.push(`<span class="cmp-live-time"><strong>${formatSeconds(live.took_sec ?? live.phase_sec)}</strong></span>`);
+  } else {
+    const step = live.step ? `<span class="cmp-live-step">step ${live.step} of ${live.steps} · </span>` : "";
+    parts.push(`<span class="cmp-live-time">${step}<strong>${formatSeconds(live.attempt_sec)}</strong> of ${formatSeconds(live.limit_sec).replace(" m 0 s", " m")}</span>`);
+  }
+  $("#compare-live-row").innerHTML = parts.join("");
+  renderCompareFeed(live);
+  const now = $("#compare-now");
+  if (now) now.textContent = formatSeconds(live.attempt_sec || 0);
 }
 
 function renderCompare() {
@@ -2839,12 +2927,14 @@ function renderCompare() {
   run.classList.toggle("btn-primary", !running);
   run.disabled = cmp.busy || !cmp.entries.length || (running && ["stopping", "restoring"].includes(progress.phase));
   const status = $("#compare-status");
-  status.textContent = running ? compareProgressText(progress) : cmp.error;
+  setText(status, running ? compareProgressText(progress) : cmp.error);
   status.classList.toggle("danger", !running && Boolean(cmp.error));
-  const done = running ? ((progress.entry - 1) * progress.tasks + Math.max(0, progress.task_index - 1)) / (progress.entries * progress.tasks) : 0;
+  const tasksDone = running ? (progress.entry - 1) * progress.tasks + Math.max(0, progress.task_index - 1) : 0;
+  const done = running ? (tasksDone * progress.repeats + Math.max(0, progress.run - 1)) / (progress.entries * progress.tasks * progress.repeats) : 0;
   $("#compare-bar").style.width = `${Math.round(done * 100)}%`;
   $("#compare-meter").classList.toggle("invisible", !running);
   renderCompareResults();
+  renderCompareLive();
 }
 
 function initCompare() {
