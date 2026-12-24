@@ -20,6 +20,7 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `main.py` has every FastAPI route and the chat agent loop.
   - `runs.py` keeps replies running in the background, one per chat, and lets pages follow them over SSE.
   - `history.py` builds the messages sent to the model, including earlier tool work, and trims them to fit the context.
+  - `trash.py` holds deleted chats and files for a short while so Undo can bring them back.
   - `config.py` parses `.env`.
   - `llm_client.py` streams from llama-server, splits out think tags and calls `/tokenize`.
   - `docker_control.py` drives the docker CLI, writes `.env`, scans the model cache and estimates max context.

@@ -10,7 +10,7 @@ Everything is local. Nothing is sent to a cloud service unless a web tool is use
 Data lives in the repo folder: chats in `./data/harness.db`, workspace files in `./data/workspace`, sandbox clones in `./data/workbench`, downloaded models in `./models`, settings in `.env`.
 
 ## Layout
-- Left sidebar: New chat, Search chats, the chat list (trash icon deletes a chat, Replying marks chats with a running reply), view switcher (Chat, Sandbox, System, Compare) and Quit harness at the bottom.
+- Left sidebar: New chat, Search chats, the chat list (trash icon deletes a chat, and Undo in the message at the bottom right brings it back for a few seconds; Replying marks chats with a running reply), view switcher (Chat, Sandbox, System, Compare) and Quit harness at the bottom.
 - Chat header: toggle sidebar, the chat title (click to rename), the model status button (dot plus model name plus a word such as Ready, Loading or Offline; click it to open the Model tab), Export, and Panel (shows or hides the side panel).
 - Side panel tabs: Model, Parameters, Workbench, Files.
 - Composer at the bottom: attach files, message box, Send (Stop while generating). Under it: the context meter, Compact, the active tools summary, and a Sandbox link.
@@ -35,7 +35,7 @@ Presets are in the Parameters tab. Picking one sets thinking, sampling, tools an
 - Coding: thinking on with a lower temperature, plus Python and workspace files, for programming.
 - Repo: the repo sandbox workflow (see the sandbox topic), with a low temperature and more tool steps.
 The exact values and tools of every preset, including your own, come from `harness_status` with part `presets`.
-Any change shows "Modified" next to the preset with Reset (restore the preset) and Save (save the current values as your own preset, up to 16 characters, shown after the built-in ones; a custom preset has Delete preset, which can be undone under Changes). Each chat remembers its own settings.
+Any change shows "Modified" next to the preset with Reset (restore the preset) and Save (save the current values as your own preset, up to 16 characters, shown after the built-in ones; a custom preset has Delete preset, which can be undone in the message at the bottom right or later under Changes). Each chat remembers its own settings.
 Parameters:
 - Thinking: lets the model reason before answering. Slower, better for hard problems.
 - Thinking level: how long the model thinks before it answers. Shown only when the loaded model's chat template supports levels. Higher levels are slower and better for hard problems. If a chat asks for a level the model doesn't have, the nearest one is used.
@@ -100,7 +100,7 @@ Use the Repo preset for this work.
 
 ## Files
 The Files tab shows `./data/workspace`, the folder the Python and workspace tools use.
-- Upload adds a file, clicking a file downloads it, and the x deletes it.
+- Upload adds a file, clicking a file downloads it, and the x deletes it. Undo in the message at the bottom right brings it back for a few seconds.
 - Files the model writes with `workspace_write` or Python appear here.
 
 ## System

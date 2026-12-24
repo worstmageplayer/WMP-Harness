@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import database as db
-from . import compare, harness_settings, history, model_library, runs, sandbox
+from . import compare, harness_settings, history, model_library, runs, sandbox, trash
 from .chat_titles import first_exchange, generate_title
 from .config import MAX_TOOL_STEPS, PID_FILE, THINKING_LEVELS, get_runtime_config
 from .context_compactor import (
@@ -107,6 +107,7 @@ async def _idle_auto_stop_loop() -> None:
 async def lifespan(_app: FastAPI):
     global _idle_monitor_task
     await db.init_db()
+    trash.clear()
     _touch_activity()
     _idle_monitor_task = asyncio.create_task(_idle_auto_stop_loop())
     compare.recover()
@@ -116,6 +117,7 @@ async def lifespan(_app: FastAPI):
         await runs.stop_all()
         await compare.stop()
         await cancel_image_download()
+        trash.clear()
         if _idle_monitor_task is not None:
             _idle_monitor_task.cancel()
             try:
@@ -799,9 +801,10 @@ async def api_save_preset(req: SavePresetReq):
 
 @app.delete("/api/presets/{preset_id}")
 async def api_delete_preset(preset_id: str):
-    if not await harness_settings.delete_preset(preset_id):
+    change = await harness_settings.delete_preset(preset_id)
+    if not change:
         raise HTTPException(status_code=404, detail="Custom preset not found")
-    return {"presets": await _presets_list()}
+    return {"presets": await _presets_list(), "change_id": change["id"]}
 
 
 @app.post("/api/conversations/{conv_id}/auto-title")
@@ -836,10 +839,21 @@ async def api_auto_title(conv_id: str):
 @app.delete("/api/conversations/{conv_id}")
 async def api_delete_conversation(conv_id: str):
     await runs.stop(conv_id)
-    deleted = await db.delete_conversation(conv_id)
-    if not deleted:
+    rows = await db.delete_conversation(conv_id)
+    if not rows:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    return {"deleted": True}
+    return {"deleted": True, "undo": trash.keep(lambda: db.restore_conversation(rows))}
+
+
+@app.post("/api/undo/{token}")
+async def api_undo_delete(token: str):
+    try:
+        await trash.undo(token)
+    except trash.UndoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail=f"Couldn't undo: {exc}")
+    return {"ok": True}
 
 
 @app.get("/api/conversations/{conv_id}/export")
@@ -1192,8 +1206,12 @@ async def api_workspace_download(file_path: str):
 
 @app.delete("/api/workspace/files/{file_path:path}")
 async def api_workspace_delete(file_path: str):
-    _workspace_file_or_404(file_path).unlink()
-    return {"deleted": True}
+    target = _workspace_file_or_404(file_path)
+    try:
+        token = await trash.delete_file(target, lambda: safe_workspace_path(file_path))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Couldn't delete: {exc}")
+    return {"deleted": True, "undo": token}
 
 
 def _prefill_message(partial: dict[str, Any]) -> dict[str, Any]:

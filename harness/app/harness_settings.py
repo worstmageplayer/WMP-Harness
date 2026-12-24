@@ -572,16 +572,16 @@ async def _write_presets(target: dict[str, Any]) -> None:
         await db.set_app_setting("default_preset", "thinking")
 
 
-async def delete_preset(preset_id: str) -> bool:
+async def delete_preset(preset_id: str) -> dict[str, Any] | None:
     customs = await custom_presets()
     if preset_id not in customs:
-        return False
+        return None
     before: dict[str, Any] = {"presets": {preset_id: customs[preset_id]}}
     after: dict[str, Any] = {"presets": {preset_id: None}}
     if await db.get_app_setting("default_preset", "thinking") == preset_id:
         before["harness"], after["harness"] = {"default_preset": preset_id}, {"default_preset": "thinking"}
     await _write_presets(after["presets"])
-    await db.add_setting_change(
+    return await db.add_setting_change(
         conversation_id=None,
         status="applied",
         source="user",
@@ -598,7 +598,6 @@ async def delete_preset(preset_id: str) -> bool:
         before=before,
         after=after,
     )
-    return True
 
 
 async def describe(conv_id: str | None) -> str:

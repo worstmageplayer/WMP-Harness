@@ -188,6 +188,42 @@ function showToast(message, kind = "info", durationMs = 4200) {
   }, durationMs);
 }
 
+const UNDO_TOAST_MS = 8000;
+
+function showUndoToast(message, undo) {
+  const el = document.createElement("div");
+  el.className = "toast undo";
+  el.innerHTML = `<span class="toast-text">${escapeHtml(message)}</span><button type="button">Undo</button>`;
+  const btn = el.querySelector("button");
+  let timer = null;
+  const hold = () => clearTimeout(timer);
+  const release = () => {
+    hold();
+    if (!btn.disabled) timer = setTimeout(() => el.remove(), UNDO_TOAST_MS);
+  };
+  el.onpointerenter = hold;
+  el.onpointerleave = release;
+  btn.onfocus = hold;
+  btn.onblur = release;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    hold();
+    try {
+      await undo();
+    } catch (err) {
+      showToast(err.message, "err", 6000);
+    }
+    el.remove();
+  };
+  $("#toast-stack").appendChild(el);
+  release();
+}
+
+async function undoDelete(token) {
+  const res = await postJson(`/api/undo/${token}`, {});
+  if (!res.ok) throw new Error(extractErrorDetail(await res.json().catch(() => null), `HTTP ${res.status}`));
+}
+
 function barSeverityClass(pct) {
   if (pct >= 88) return "high";
   if (pct >= 72) return "warn";
@@ -3211,6 +3247,8 @@ async function deleteConversation(convId, ev) {
   ev.stopPropagation();
   const wasActive = state.activeConvId === convId;
   const idx = state.conversations.findIndex((c) => c.id === convId);
+  const { title } = state.conversations[idx] || {};
+  if (wasActive) await flushParamsSave();
   state.conversations = state.conversations.filter((c) => c.id !== convId);
   renderConversationList();
   const res = await fetch(`/api/conversations/${convId}`, { method: "DELETE" }).catch(() => null);
@@ -3224,6 +3262,13 @@ async function deleteConversation(convId, ev) {
     if (next) await selectConversation(next.id);
     else startDraftChat();
   }
+  const shown = state.activeConvId;
+  const { undo } = await res.json();
+  showUndoToast(`Deleted ${title || "chat"}`, async () => {
+    await undoDelete(undo);
+    await refreshConversationList();
+    if (wasActive && state.activeConvId === shown && state.view === "chat") await selectConversation(convId);
+  });
 }
 
 async function loadWorkspaceFiles() {
@@ -3253,8 +3298,17 @@ async function loadWorkspaceFiles() {
         <button type="button" class="btn-tiny" title="Delete file" aria-label="Delete file">${iconSvg("x")}</button>
       `;
       row.querySelector("button").onclick = async () => {
-        await fetch(`/api/workspace/files/${encodeURIComponent(f.path)}`, { method: "DELETE" });
+        const res = await fetch(`/api/workspace/files/${encodeURIComponent(f.path)}`, { method: "DELETE" }).catch(() => null);
+        const data = res ? await res.json().catch(() => null) : null;
         loadWorkspaceFiles();
+        if (!res || !res.ok) {
+          showToast(extractErrorDetail(data, "Could not delete file"), "err");
+          return;
+        }
+        showUndoToast(`Deleted ${f.path}`, async () => {
+          await undoDelete(data.undo);
+          await loadWorkspaceFiles();
+        });
       };
       list.appendChild(row);
     });
@@ -3551,10 +3605,21 @@ async function deleteActivePreset() {
     return;
   }
   const data = await res.json();
+  const convId = state.activeConvId;
   setPresets(data.presets);
   if (state.harnessSettings.default_preset === p.id) state.harnessSettings.default_preset = "thinking";
   updatePresetState();
   scheduleParamsSave();
+  loadSettingsHistory();
+  const left = JSON.stringify(generationParams());
+  showUndoToast(`Deleted ${p.name}`, async () => {
+    await runSettingsAction(data.change_id, "undo");
+    if (state.activeConvId !== convId || JSON.stringify(generationParams()) !== left) return;
+    state.activePreset = p.id;
+    renderPresetPills();
+    updatePresetState();
+    scheduleParamsSave();
+  });
 }
 
 function applyPreset(presetId, updatePrompt = true, forcePrompt = false) {

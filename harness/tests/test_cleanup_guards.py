@@ -16,7 +16,7 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import config, database as db, docker_control, history, llm_client, main, sandbox, system_monitor, tools
+from app import config, database as db, docker_control, history, llm_client, main, sandbox, system_monitor, tools, trash
 from app.main import app
 
 REPO_ROOT = HARNESS_DIR.parent
@@ -369,6 +369,7 @@ class RouteGuardTests(unittest.TestCase):
             mock.patch.object(db, "DB_PATH", root / "harness.db"),
             mock.patch.object(db, "WORKSPACE_DIR", self.ws_dir),
             mock.patch.object(tools, "WORKSPACE_DIR", self.ws_dir),
+            mock.patch.object(trash, "TRASH_DIR", root / "undo"),
         ]
         for p in self.patches:
             p.start()
@@ -414,7 +415,8 @@ class RouteGuardTests(unittest.TestCase):
                 res = getattr(self.client, method)("/api/workspace/files/missing.txt")
                 self.assertEqual(res.status_code, 404)
                 self.assertEqual(res.json(), {"detail": "File not found"})
-        self.assertEqual(self.client.delete("/api/workspace/files/ok.txt").json(), {"deleted": True})
+        self.assertTrue(self.client.delete("/api/workspace/files/ok.txt").json()["deleted"])
+        self.assertFalse((self.ws_dir / "ok.txt").exists())
         self.assertTrue((Path(self.tmpdir.name) / "outside.txt").exists())
 
     def test_upload_size_limit(self):

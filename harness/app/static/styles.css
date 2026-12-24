@@ -577,6 +577,14 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .toast.warn { background: var(--lv-vague-bg); color: var(--lv-vague); box-shadow: var(--shadow); }
 .toast.err, .toast.error { background: var(--lv-discard-bg); color: var(--lv-discard); box-shadow: var(--shadow); }
 .toast svg { display: none; }
+.app-shell:has(> .chat-main:not(.hidden)):has(> .drawer.collapsed) ~ .toast-stack { bottom: 104px; }
+.toast.undo { display: flex; width: calc(var(--drawer-w) - 2 * var(--s4)); align-items: center; gap: var(--s3); padding: 0 var(--s1) 0 var(--s4); }
+.toast-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast.undo button { flex: none; height: var(--h-control); padding: 0 var(--s3); border: 0; border-radius: 4px; background: transparent; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.toast.undo button:hover { background: rgb(128 128 128 / .3); }
+.toast.undo button:active { background: rgb(128 128 128 / .45); }
+.toast.undo button:focus-visible { outline-color: currentColor; outline-offset: -2px; }
+.toast.undo button:disabled { opacity: .5; cursor: default; }
 
 .bar .title-input { background: transparent; box-shadow: none; flex: 1 1 0; min-width: 120px; max-width: 480px; text-overflow: ellipsis; width: auto; }
 .bar .title-input:hover { box-shadow: var(--inset); }

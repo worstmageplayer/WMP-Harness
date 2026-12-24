@@ -648,13 +648,38 @@ async def update_conversation(
     return await get_conversation(conv_id)
 
 
-async def delete_conversation(conv_id: str) -> bool:
+_CONVERSATION_TABLES = (
+    ("conversations", "id"),
+    ("messages", "conversation_id"),
+    ("context_compactions", "conversation_id"),
+    ("setting_changes", "conversation_id"),
+)
+
+
+async def delete_conversation(conv_id: str) -> dict[str, list[dict[str, Any]]] | None:
     async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
         await db.execute("PRAGMA foreign_keys=ON;")
-        cursor = await db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
+        await db.execute("BEGIN IMMEDIATE")
+        rows: dict[str, list[dict[str, Any]]] = {}
+        for table, key in _CONVERSATION_TABLES:
+            cursor = await db.execute(f"SELECT * FROM {table} WHERE {key} = ? ORDER BY rowid", (conv_id,))
+            rows[table] = [dict(r) for r in await cursor.fetchall()]
+        if not rows["conversations"]:
+            return None
+        await db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
         await db.execute("DELETE FROM setting_changes WHERE conversation_id = ?", (conv_id,))
         await db.commit()
-        return cursor.rowcount > 0
+        return rows
+
+
+async def restore_conversation(rows: dict[str, list[dict[str, Any]]]) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        for table, _ in _CONVERSATION_TABLES:
+            for row in rows[table]:
+                columns, marks = ", ".join(row), ", ".join("?" * len(row))
+                await db.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", tuple(row.values()))
+        await db.commit()
 
 
 async def add_message(
