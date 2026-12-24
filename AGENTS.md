@@ -32,6 +32,9 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `context_compactor.py`, `database.py` (aiosqlite, `./data/harness.db`) and `system_monitor.py` (psutil plus nvidia-smi).
 - `harness/app/static/` is the web UI: `index.html`, `styles.css` and `app.js`. It is vanilla JS with **no build step**. `vendor/` holds unmodified copies of `marked` 14.1.3 and `highlight.js` 11.10.0 with their licences, so the page works offline.
 - `harness/tests/` holds the unittest suite.
+  - `test_live_*.py` start the real app in a temporary folder and use it over HTTP. `live_harness.py` provides that copy, with a stand-in llama-server, `docker` and `nvidia-smi`, so nothing touches the user's data, model or containers.
+  - `test_page_*.py` click through the real page in a headless browser. `live_browser.py` finds Chrome, Chromium, Brave, Edge or Vivaldi, or uses the one in `WMP_TEST_BROWSER`. They are skipped when there is none.
+  - `contracts/api.json` records every route, its input rules and the fields of its answers.
 
 ## Run and test
 
@@ -44,6 +47,8 @@ cd harness && python -m unittest discover -s tests
 For frontend-only work you can run uvicorn without Docker or a GPU: `cd harness && python -m uvicorn app.main:app --port 3000`. The UI loads and reports llama-server as stopped. Check UI changes in a real browser at several widths before you finish.
 
 `test_sandbox.test_blocked_warn_safe_classification` depends on the machine's home folder, so it can fail in containers. It fails on `main` too.
+
+The live and page tests only use what is visible from outside: routes, files, and the ids, classes and labels of the page. They must pass unchanged when code is moved or rewritten, so in a rewrite fix the code, not the test. When a route or answer changes on purpose, run `WMP_RECORD_CONTRACT=1 python -m unittest tests.test_live_api` in `harness/` and check the diff of `api.json`; new routes and fields don't fail the test. The whole suite takes about three minutes, so while working run only the files you need with `-p`.
 
 ## Harness guide
 

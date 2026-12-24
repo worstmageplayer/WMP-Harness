@@ -1,0 +1,2728 @@
+{
+ "answers": {
+  "GET /api/compare": {
+   "groups": [
+    {
+     "id": "...",
+     "points": "...",
+     "tasks": [
+      {
+       "id": "...",
+       "name": "...",
+       "version": "..."
+      }
+     ]
+    }
+   ],
+   "live": "...",
+   "progress": "...",
+   "results": "...",
+   "running": "..."
+  },
+  "GET /api/conversations": {
+   "conversations": [
+    {
+     "created_at": "...",
+     "id": "...",
+     "message_count": "...",
+     "preset": "...",
+     "system_prompt": "...",
+     "title": "...",
+     "title_state": "...",
+     "updated_at": "..."
+    }
+   ]
+  },
+  "GET /api/conversations/{id}": {
+   "active_compaction": {
+    "active": "...",
+    "conversation_id": "...",
+    "covered_message_ids": "...",
+    "created_at": "...",
+    "discarded": "...",
+    "id": "...",
+    "sections": [
+     {
+      "content": "...",
+      "id": "...",
+      "level": "...",
+      "title": "...",
+      "tokens": "..."
+     }
+    ],
+    "summary_markdown": "...",
+    "tokens_after": "...",
+    "tokens_before": "..."
+   },
+   "created_at": "...",
+   "id": "...",
+   "messages": [
+    {
+     "attachments": "...",
+     "content": "...",
+     "conversation_id": "...",
+     "created_at": "...",
+     "id": "...",
+     "metrics": {},
+     "role": "...",
+     "stop_reason": "...",
+     "thinking": "...",
+     "tool_events": "...",
+     "truncated": "..."
+    }
+   ],
+   "params": {
+    "enable_thinking": "...",
+    "enabled_tools": "...",
+    "max_tokens": "...",
+    "max_tool_steps": "...",
+    "min_p": "...",
+    "presence_penalty": "...",
+    "preset": "...",
+    "reasoning_effort": "...",
+    "temperature": "...",
+    "top_k": "...",
+    "top_p": "..."
+   },
+   "preset": "...",
+   "running": "...",
+   "setting_changes": {
+    "<id>": {
+     "conversation_id": "...",
+     "created_at": "...",
+     "id": "...",
+     "items": [
+      {
+       "confirm": "...",
+       "label": "...",
+       "name": "...",
+       "new": "...",
+       "note": "...",
+       "old": "...",
+       "scope": "..."
+      }
+     ],
+     "reason": "...",
+     "source": "...",
+     "status": "..."
+    }
+   },
+   "system_prompt": "...",
+   "title": "...",
+   "title_state": "...",
+   "updated_at": "..."
+  },
+  "GET /api/docker/status": {
+   "available": "...",
+   "container_id": "...",
+   "detail": "...",
+   "failed": "...",
+   "image": "...",
+   "running": "...",
+   "started_at": "...",
+   "state": "...",
+   "status_text": "..."
+  },
+  "GET /api/models": {
+   "active_quant": "...",
+   "library": [
+    {
+     "active": "...",
+     "alias": "...",
+     "done_bytes": "...",
+     "error": "...",
+     "eta_seconds": "...",
+     "extra_args": "...",
+     "percent": "...",
+     "quant": "...",
+     "repo": "...",
+     "size_bytes": "...",
+     "speed_bps": "...",
+     "state": "...",
+     "vision": {
+      "auto": "...",
+      "enabled": "...",
+      "error": "...",
+      "percent": "...",
+      "speed_bps": "...",
+      "state": "..."
+     }
+    }
+   ],
+   "model_alias": "...",
+   "model_repo": "...",
+   "models_dir": "...",
+   "quants": [
+    {
+     "active": "...",
+     "complete": "...",
+     "downloaded": "...",
+     "est_gb": "...",
+     "files": "...",
+     "id": "...",
+     "label": "...",
+     "note": "...",
+     "size_gb": "..."
+    }
+   ],
+   "repos": [
+    {
+     "active": "...",
+     "alias": "...",
+     "cached_count": "...",
+     "quants": [
+      {
+       "active": "...",
+       "complete": "...",
+       "downloaded": "...",
+       "est_gb": "...",
+       "files": "...",
+       "id": "...",
+       "label": "...",
+       "note": "...",
+       "size_gb": "..."
+      }
+     ],
+     "repo": "...",
+     "total_size_gb": "..."
+    }
+   ]
+  },
+  "GET /api/settings": {
+   "harness_settings": {
+    "auto_titles": "...",
+    "default_preset": "...",
+    "idle_stop_minutes": "...",
+    "sandbox_folders": "..."
+   },
+   "max_context": {
+    "gpu_name": "...",
+    "limiting_factor": "...",
+    "max_fit_ctx": "...",
+    "model_max_ctx": "...",
+    "model_repo": "...",
+    "presets": "...",
+    "quant": "...",
+    "quant_est_gb": "...",
+    "ram_total_gb": "...",
+    "summary": "...",
+    "vram_fit_target_mib": "...",
+    "vram_total_mib": "..."
+   },
+   "presets": [
+    {
+     "default_tools": "...",
+     "description": "...",
+     "enable_thinking": "...",
+     "id": "...",
+     "max_tokens": "...",
+     "max_tool_steps": "...",
+     "min_p": "...",
+     "name": "...",
+     "presence_penalty": "...",
+     "reasoning_effort": "...",
+     "system_prompt": "...",
+     "temperature": "...",
+     "top_k": "...",
+     "top_p": "..."
+    }
+   ],
+   "settings": {
+    "CPU_THREADS": "...",
+    "CTX_SIZE": "...",
+    "IDLE_STOP_MINUTES": "...",
+    "LLAMA_EXTRA_ARGS": "...",
+    "MMPROJ_FILE": "...",
+    "MODEL_ALIAS": "...",
+    "MODEL_FILE": "...",
+    "MODEL_QUANT": "...",
+    "MODEL_REPO": "...",
+    "VRAM_FIT_TARGET_MIB": "...",
+    "has_hf_token": "..."
+   }
+  },
+  "GET /api/settings/changes": {
+   "changes": [
+    {
+     "conversation_id": "...",
+     "created_at": "...",
+     "id": "...",
+     "items": [
+      {
+       "confirm": "...",
+       "label": "...",
+       "name": "...",
+       "new": "...",
+       "note": "...",
+       "old": "...",
+       "scope": "..."
+      }
+     ],
+     "reason": "...",
+     "source": "...",
+     "status": "..."
+    }
+   ]
+  },
+  "GET /api/settings/changes/{id}": {
+   "change": {
+    "conversation_id": "...",
+    "created_at": "...",
+    "id": "...",
+    "items": [
+     {
+      "confirm": "...",
+      "label": "...",
+      "name": "...",
+      "new": "...",
+      "note": "...",
+      "old": "...",
+      "scope": "..."
+     }
+    ],
+    "reason": "...",
+    "source": "...",
+    "status": "..."
+   }
+  },
+  "GET /api/settings/max-context": {
+   "gpu_name": "...",
+   "limiting_factor": "...",
+   "max_fit_ctx": "...",
+   "model_max_ctx": "...",
+   "model_repo": "...",
+   "presets": "...",
+   "quant": "...",
+   "quant_est_gb": "...",
+   "ram_total_gb": "...",
+   "summary": "...",
+   "vram_fit_target_mib": "...",
+   "vram_total_mib": "..."
+  },
+  "GET /api/status": {
+   "comparing": "...",
+   "config": {
+    "cpu_threads": "...",
+    "ctx_size": "...",
+    "idle_stop_minutes": "...",
+    "llama_extra_args": "...",
+    "llama_port": "...",
+    "model_alias": "...",
+    "model_quant": "...",
+    "model_repo": "...",
+    "vram_fit_target_mib": "...",
+    "web_port": "..."
+   },
+   "docker": {
+    "available": "...",
+    "container_id": "...",
+    "detail": "...",
+    "failed": "...",
+    "image": "...",
+    "running": "...",
+    "started_at": "...",
+    "state": "...",
+    "status_text": "..."
+   },
+   "download": "...",
+   "gpu": {
+    "available": "...",
+    "gpu_util_pct": "...",
+    "name": "...",
+    "power_limit_w": "...",
+    "power_w": "...",
+    "temp_c": "...",
+    "vram_pct": "...",
+    "vram_total_mib": "...",
+    "vram_used_mib": "..."
+   },
+   "harness_settings": {
+    "auto_titles": "...",
+    "default_preset": "...",
+    "idle_stop_minutes": "...",
+    "sandbox_folders": "..."
+   },
+   "idle_seconds": "...",
+   "idle_stop_minutes": "...",
+   "library": [
+    {
+     "active": "...",
+     "alias": "...",
+     "done_bytes": "...",
+     "error": "...",
+     "eta_seconds": "...",
+     "extra_args": "...",
+     "percent": "...",
+     "quant": "...",
+     "repo": "...",
+     "size_bytes": "...",
+     "speed_bps": "...",
+     "state": "...",
+     "vision": {
+      "auto": "...",
+      "enabled": "...",
+      "error": "...",
+      "percent": "...",
+      "speed_bps": "...",
+      "state": "..."
+     }
+    }
+   ],
+   "llama": {
+    "detail": "...",
+    "model": "...",
+    "n_ctx": "...",
+    "slots_idle": "...",
+    "slots_processing": "...",
+    "state": "...",
+    "thinking_levels": "...",
+    "vision": "..."
+   },
+   "models": {
+    "active_quant": "...",
+    "model_alias": "...",
+    "model_repo": "...",
+    "models_dir": "...",
+    "quants": [
+     {
+      "active": "...",
+      "complete": "...",
+      "downloaded": "...",
+      "est_gb": "...",
+      "files": "...",
+      "id": "...",
+      "label": "...",
+      "note": "...",
+      "size_gb": "..."
+     }
+    ],
+    "repos": [
+     {
+      "active": "...",
+      "alias": "...",
+      "cached_count": "...",
+      "quants": [
+       {
+        "active": "...",
+        "complete": "...",
+        "downloaded": "...",
+        "est_gb": "...",
+        "files": "...",
+        "id": "...",
+        "label": "...",
+        "note": "...",
+        "size_gb": "..."
+       }
+      ],
+      "repo": "...",
+      "total_size_gb": "..."
+     }
+    ]
+   },
+   "presets": [
+    {
+     "default_tools": "...",
+     "description": "...",
+     "enable_thinking": "...",
+     "id": "...",
+     "max_tokens": "...",
+     "max_tool_steps": "...",
+     "min_p": "...",
+     "name": "...",
+     "presence_penalty": "...",
+     "reasoning_effort": "...",
+     "system_prompt": "...",
+     "temperature": "...",
+     "top_k": "...",
+     "top_p": "..."
+    }
+   ],
+   "running_chats": "...",
+   "sandbox": {
+    "allowed_dir_count": "...",
+    "bwrap_available": "...",
+    "high_risk_count": "...",
+    "workbench_count": "..."
+   },
+   "system": {
+    "ram_percent": "...",
+    "ram_total_gb": "...",
+    "ram_used_gb": "..."
+   },
+   "tool_groups": [
+    {
+     "description": "...",
+     "id": "...",
+     "name": "..."
+    }
+   ]
+  },
+  "GET /api/system/processes": {
+   "count": "...",
+   "grouped": "...",
+   "include_system": "...",
+   "processes": [
+    {
+     "command": "...",
+     "cpu_pct": "...",
+     "id": "...",
+     "is_own_user": "...",
+     "model_mib": "...",
+     "name": "...",
+     "pid": "...",
+     "pid_count": "...",
+     "pids": "...",
+     "ppid": "...",
+     "protected": "...",
+     "protected_reason": "...",
+     "ram_mib": "...",
+     "status": "...",
+     "username": "...",
+     "vram_mib": "..."
+    }
+   ],
+   "total_pids": "..."
+  },
+  "GET /api/system/processes?grouped=false": {
+   "count": "...",
+   "grouped": "...",
+   "include_system": "...",
+   "processes": [
+    {
+     "command": "...",
+     "cpu_pct": "...",
+     "group": "...",
+     "id": "...",
+     "is_own_user": "...",
+     "model_mib": "...",
+     "name": "...",
+     "pid": "...",
+     "pid_count": "...",
+     "pids": "...",
+     "ppid": "...",
+     "protected": "...",
+     "protected_reason": "...",
+     "ram_mib": "...",
+     "status": "...",
+     "username": "...",
+     "vram_mib": "..."
+    }
+   ]
+  },
+  "GET /api/system/telemetry": {
+   "cpu": "...",
+   "gpu": "...",
+   "ram": "...",
+   "swap": "...",
+   "timestamp": "..."
+  },
+  "GET /api/workspace/files": {
+   "files": [
+    {
+     "modified": "...",
+     "path": "...",
+     "size": "..."
+    }
+   ]
+  },
+  "PATCH /api/conversations/{id}": {
+   "active_compaction": "...",
+   "created_at": "...",
+   "id": "...",
+   "messages": [
+    {
+     "attachments": "...",
+     "content": "...",
+     "conversation_id": "...",
+     "created_at": "...",
+     "id": "...",
+     "metrics": {},
+     "role": "...",
+     "stop_reason": "...",
+     "thinking": "...",
+     "tool_events": "...",
+     "truncated": "..."
+    }
+   ],
+   "params": {
+    "enable_thinking": "...",
+    "enabled_tools": "...",
+    "max_tokens": "...",
+    "max_tool_steps": "...",
+    "min_p": "...",
+    "presence_penalty": "...",
+    "preset": "...",
+    "reasoning_effort": "...",
+    "temperature": "...",
+    "top_k": "...",
+    "top_p": "..."
+   },
+   "preset": "...",
+   "system_prompt": "...",
+   "title": "...",
+   "title_state": "...",
+   "updated_at": "..."
+  },
+  "POST /api/attachments/extract": {
+   "chars": "...",
+   "content": "...",
+   "kind": "...",
+   "name": "...",
+   "pages": "...",
+   "size": "...",
+   "truncated": "..."
+  },
+  "POST /api/docker/start": {
+   "action": "...",
+   "exit_code": "...",
+   "ok": "...",
+   "status": {
+    "available": "...",
+    "container_id": "...",
+    "detail": "...",
+    "failed": "...",
+    "image": "...",
+    "running": "...",
+    "started_at": "...",
+    "state": "...",
+    "status_text": "..."
+   },
+   "stderr": "...",
+   "stdout": "..."
+  },
+  "POST /api/models/flags": {
+   "active": "...",
+   "extra_args": "...",
+   "models": {
+    "active_quant": "...",
+    "library": [
+     {
+      "active": "...",
+      "alias": "...",
+      "done_bytes": "...",
+      "error": "...",
+      "eta_seconds": "...",
+      "extra_args": "...",
+      "percent": "...",
+      "quant": "...",
+      "repo": "...",
+      "size_bytes": "...",
+      "speed_bps": "...",
+      "state": "...",
+      "vision": {
+       "auto": "...",
+       "enabled": "...",
+       "error": "...",
+       "percent": "...",
+       "speed_bps": "...",
+       "state": "..."
+      }
+     }
+    ],
+    "model_alias": "...",
+    "model_repo": "...",
+    "models_dir": "...",
+    "quants": [
+     {
+      "active": "...",
+      "complete": "...",
+      "downloaded": "...",
+      "est_gb": "...",
+      "files": "...",
+      "id": "...",
+      "label": "...",
+      "note": "...",
+      "size_gb": "..."
+     }
+    ],
+    "repos": [
+     {
+      "active": "...",
+      "alias": "...",
+      "cached_count": "...",
+      "quants": [
+       {
+        "active": "...",
+        "complete": "...",
+        "downloaded": "...",
+        "est_gb": "...",
+        "files": "...",
+        "id": "...",
+        "label": "...",
+        "note": "...",
+        "size_gb": "..."
+       }
+      ],
+      "repo": "...",
+      "total_size_gb": "..."
+     }
+    ]
+   },
+   "repo": "..."
+  },
+  "POST /api/models/switch": {
+   "model_alias": "...",
+   "model_repo": "...",
+   "models": {
+    "active_quant": "...",
+    "library": [
+     {
+      "active": "...",
+      "alias": "...",
+      "done_bytes": "...",
+      "error": "...",
+      "eta_seconds": "...",
+      "extra_args": "...",
+      "percent": "...",
+      "quant": "...",
+      "repo": "...",
+      "size_bytes": "...",
+      "speed_bps": "...",
+      "state": "...",
+      "vision": {
+       "auto": "...",
+       "enabled": "...",
+       "error": "...",
+       "percent": "...",
+       "speed_bps": "...",
+       "state": "..."
+      }
+     }
+    ],
+    "model_alias": "...",
+    "model_repo": "...",
+    "models_dir": "...",
+    "quants": [
+     {
+      "active": "...",
+      "complete": "...",
+      "downloaded": "...",
+      "est_gb": "...",
+      "files": "...",
+      "id": "...",
+      "label": "...",
+      "note": "...",
+      "size_gb": "..."
+     }
+    ],
+    "repos": [
+     {
+      "active": "...",
+      "alias": "...",
+      "cached_count": "...",
+      "quants": [
+       {
+        "active": "...",
+        "complete": "...",
+        "downloaded": "...",
+        "est_gb": "...",
+        "files": "...",
+        "id": "...",
+        "label": "...",
+        "note": "...",
+        "size_gb": "..."
+       }
+      ],
+      "repo": "...",
+      "total_size_gb": "..."
+     }
+    ]
+   },
+   "ok": "...",
+   "quant": "...",
+   "repo_changed": "...",
+   "restart": {
+    "action": "...",
+    "exit_code": "...",
+    "ok": "...",
+    "status": {
+     "available": "...",
+     "container_id": "...",
+     "detail": "...",
+     "failed": "...",
+     "image": "...",
+     "running": "...",
+     "started_at": "...",
+     "state": "...",
+     "status_text": "..."
+    },
+    "stderr": "...",
+    "stdout": "..."
+   },
+   "settings": {
+    "CPU_THREADS": "...",
+    "CTX_SIZE": "...",
+    "IDLE_STOP_MINUTES": "...",
+    "LLAMA_EXTRA_ARGS": "...",
+    "MMPROJ_FILE": "...",
+    "MODEL_ALIAS": "...",
+    "MODEL_FILE": "...",
+    "MODEL_QUANT": "...",
+    "MODEL_REPO": "...",
+    "VRAM_FIT_TARGET_MIB": "...",
+    "has_hf_token": "..."
+   }
+  },
+  "POST /api/sandbox/whitelist": {
+   "allowed_dirs": [
+    {
+     "allowed": "...",
+     "exists": "...",
+     "path": "...",
+     "reasons": "...",
+     "risk": "..."
+    }
+   ],
+   "bwrap": {
+    "available": "...",
+    "binary": "...",
+    "reason": "...",
+    "userns_clone": "...",
+    "version": "..."
+   },
+   "max_workbench_mb": "...",
+   "prune_days": "...",
+   "repos": [
+    {
+     "active_workbenches": "...",
+     "branch": "...",
+     "dirty": "...",
+     "has_commits": "...",
+     "head_sha": "...",
+     "name": "...",
+     "path": "..."
+    }
+   ],
+   "secret_mask_patterns": "...",
+   "workbench_dir": "...",
+   "workbench_size_mb": "...",
+   "workbenches": "..."
+  },
+  "POST /api/sandbox/whitelist/check": {
+   "allowed": "...",
+   "exists": "...",
+   "path": "...",
+   "reasons": "...",
+   "risk": "..."
+  },
+  "POST /api/sandbox/workbench/prune": {
+   "removed": "...",
+   "status": {
+    "allowed_dirs": [
+     {
+      "allowed": "...",
+      "exists": "...",
+      "path": "...",
+      "reasons": "...",
+      "risk": "..."
+     }
+    ],
+    "bwrap": {
+     "available": "...",
+     "binary": "...",
+     "reason": "...",
+     "userns_clone": "...",
+     "version": "..."
+    },
+    "max_workbench_mb": "...",
+    "prune_days": "...",
+    "repos": [
+     {
+      "active_workbenches": "...",
+      "branch": "...",
+      "dirty": "...",
+      "has_commits": "...",
+      "head_sha": "...",
+      "name": "...",
+      "path": "..."
+     }
+    ],
+    "secret_mask_patterns": "...",
+    "workbench_dir": "...",
+    "workbench_size_mb": "...",
+    "workbenches": "..."
+   }
+  },
+  "POST /api/settings": {
+   "ok": "...",
+   "restart": {
+    "action": "...",
+    "exit_code": "...",
+    "ok": "...",
+    "status": {
+     "available": "...",
+     "container_id": "...",
+     "detail": "...",
+     "failed": "...",
+     "image": "...",
+     "running": "...",
+     "started_at": "...",
+     "state": "...",
+     "status_text": "..."
+    },
+    "stderr": "...",
+    "stdout": "..."
+   },
+   "settings": {
+    "CPU_THREADS": "...",
+    "CTX_SIZE": "...",
+    "IDLE_STOP_MINUTES": "...",
+    "LLAMA_EXTRA_ARGS": "...",
+    "MMPROJ_FILE": "...",
+    "MODEL_ALIAS": "...",
+    "MODEL_FILE": "...",
+    "MODEL_QUANT": "...",
+    "MODEL_REPO": "...",
+    "VRAM_FIT_TARGET_MIB": "...",
+    "has_hf_token": "..."
+   }
+  },
+  "POST /api/settings/changes/{id}/undo": {
+   "change": {
+    "conversation_id": "...",
+    "created_at": "...",
+    "id": "...",
+    "items": [
+     {
+      "confirm": "...",
+      "label": "...",
+      "name": "...",
+      "new": "...",
+      "note": "...",
+      "old": "...",
+      "scope": "..."
+     }
+    ],
+    "reason": "...",
+    "source": "...",
+    "status": "..."
+   },
+   "chat": {
+    "enable_thinking": "...",
+    "enabled_tools": "...",
+    "max_tokens": "...",
+    "max_tool_steps": "...",
+    "min_p": "...",
+    "presence_penalty": "...",
+    "preset": "...",
+    "reasoning_effort": "...",
+    "system_prompt": "...",
+    "temperature": "...",
+    "top_k": "...",
+    "top_p": "..."
+   },
+   "harness_settings": {
+    "auto_titles": "...",
+    "default_preset": "...",
+    "idle_stop_minutes": "...",
+    "sandbox_folders": "..."
+   },
+   "presets": [
+    {
+     "default_tools": "...",
+     "description": "...",
+     "enable_thinking": "...",
+     "id": "...",
+     "max_tokens": "...",
+     "max_tool_steps": "...",
+     "min_p": "...",
+     "name": "...",
+     "presence_penalty": "...",
+     "reasoning_effort": "...",
+     "system_prompt": "...",
+     "temperature": "...",
+     "top_k": "...",
+     "top_p": "..."
+    }
+   ]
+  },
+  "POST /api/settings/harness": {
+   "change": "...",
+   "harness_settings": {
+    "auto_titles": "...",
+    "default_preset": "...",
+    "idle_stop_minutes": "...",
+    "sandbox_folders": "..."
+   }
+  },
+  "POST /api/workspace/upload": {
+   "path": "...",
+   "size": "..."
+  },
+  "POST /auto-title": {
+   "generated": "...",
+   "title": "...",
+   "title_state": "..."
+  },
+  "POST /compact/analyze": {
+   "all_turn_indices": "...",
+   "context": {
+    "active_message_count": "...",
+    "active_turns": [
+     {
+      "attachments": "...",
+      "content": "...",
+      "created_at": "...",
+      "message_id": "...",
+      "preview": "...",
+      "role": "...",
+      "tokens": "...",
+      "turn_index": "..."
+     }
+    ],
+    "breakdown": {
+     "attachments": "...",
+     "compacted_memory": "...",
+     "draft": "...",
+     "messages": "...",
+     "system_prompt": "...",
+     "tool_schemas": "..."
+    },
+    "exact": "...",
+    "has_active_compaction": "...",
+    "n_ctx": "...",
+    "percent": "...",
+    "remaining_tokens": "...",
+    "total_message_count": "...",
+    "used_tokens": "..."
+   },
+   "parse_fallback": "...",
+   "questions": [
+    {
+     "id": "...",
+     "question": "..."
+    }
+   ],
+   "threads": [
+    {
+     "all_turn_indices": "...",
+     "gist": "...",
+     "id": "...",
+     "reason": "...",
+     "recommended_level": "...",
+     "shared_turn_indices": "...",
+     "source_tokens": "...",
+     "superseded_note": "...",
+     "title": "...",
+     "total_turns": "...",
+     "turn_indices": "..."
+    }
+   ],
+   "total_turns": "..."
+  },
+  "POST /compact/apply": {
+   "compaction": {
+    "active": "...",
+    "conversation_id": "...",
+    "covered_message_ids": "...",
+    "created_at": "...",
+    "discarded": "...",
+    "id": "...",
+    "sections": [
+     {
+      "content": "...",
+      "id": "...",
+      "level": "...",
+      "title": "...",
+      "tokens": "..."
+     }
+    ],
+    "summary_markdown": "...",
+    "tokens_after": "...",
+    "tokens_before": "..."
+   },
+   "context": {
+    "active_message_count": "...",
+    "active_turns": [
+     {
+      "attachments": "...",
+      "content": "...",
+      "created_at": "...",
+      "message_id": "...",
+      "preview": "...",
+      "role": "...",
+      "tokens": "...",
+      "turn_index": "..."
+     }
+    ],
+    "breakdown": {
+     "attachments": "...",
+     "compacted_memory": "...",
+     "draft": "...",
+     "messages": "...",
+     "system_prompt": "...",
+     "tool_schemas": "..."
+    },
+    "exact": "...",
+    "has_active_compaction": "...",
+    "n_ctx": "...",
+    "percent": "...",
+    "remaining_tokens": "...",
+    "total_message_count": "...",
+    "used_tokens": "..."
+   },
+   "conversation": {
+    "active_compaction": {
+     "active": "...",
+     "conversation_id": "...",
+     "covered_message_ids": "...",
+     "created_at": "...",
+     "discarded": "...",
+     "id": "...",
+     "sections": [
+      {
+       "content": "...",
+       "id": "...",
+       "level": "...",
+       "title": "...",
+       "tokens": "..."
+      }
+     ],
+     "summary_markdown": "...",
+     "tokens_after": "...",
+     "tokens_before": "..."
+    },
+    "created_at": "...",
+    "id": "...",
+    "messages": [
+     {
+      "attachments": "...",
+      "content": "...",
+      "conversation_id": "...",
+      "created_at": "...",
+      "id": "...",
+      "metrics": {},
+      "role": "...",
+      "stop_reason": "...",
+      "thinking": "...",
+      "tool_events": "...",
+      "truncated": "..."
+     }
+    ],
+    "params": {
+     "enable_thinking": "...",
+     "enabled_tools": "...",
+     "max_tokens": "...",
+     "max_tool_steps": "...",
+     "min_p": "...",
+     "presence_penalty": "...",
+     "preset": "...",
+     "reasoning_effort": "...",
+     "temperature": "...",
+     "top_k": "...",
+     "top_p": "..."
+    },
+    "preset": "...",
+    "system_prompt": "...",
+    "title": "...",
+    "title_state": "...",
+    "updated_at": "..."
+   },
+   "exact": "...",
+   "ok": "..."
+  },
+  "POST /compact/preview": {
+   "context": {
+    "active_message_count": "...",
+    "active_turns": [
+     {
+      "attachments": "...",
+      "content": "...",
+      "created_at": "...",
+      "message_id": "...",
+      "preview": "...",
+      "role": "...",
+      "tokens": "...",
+      "turn_index": "..."
+     }
+    ],
+    "breakdown": {
+     "attachments": "...",
+     "compacted_memory": "...",
+     "draft": "...",
+     "messages": "...",
+     "system_prompt": "...",
+     "tool_schemas": "..."
+    },
+    "exact": "...",
+    "has_active_compaction": "...",
+    "n_ctx": "...",
+    "percent": "...",
+    "remaining_tokens": "...",
+    "total_message_count": "...",
+    "used_tokens": "..."
+   },
+   "covered_message_ids": "...",
+   "discarded": "...",
+   "exact": "...",
+   "saved_percent": "...",
+   "saved_tokens": "...",
+   "sections": [
+    {
+     "content": "...",
+     "id": "...",
+     "level": "...",
+     "title": "...",
+     "tokens": "..."
+    }
+   ],
+   "summary_markdown": "...",
+   "tokens_after": "...",
+   "tokens_before": "..."
+  },
+  "POST /compact/undo": {
+   "active_compaction": "...",
+   "context": {
+    "active_message_count": "...",
+    "active_turns": [
+     {
+      "attachments": "...",
+      "content": "...",
+      "created_at": "...",
+      "message_id": "...",
+      "preview": "...",
+      "role": "...",
+      "tokens": "...",
+      "turn_index": "..."
+     }
+    ],
+    "breakdown": {
+     "attachments": "...",
+     "compacted_memory": "...",
+     "draft": "...",
+     "messages": "...",
+     "system_prompt": "...",
+     "tool_schemas": "..."
+    },
+    "exact": "...",
+    "has_active_compaction": "...",
+    "n_ctx": "...",
+    "percent": "...",
+    "remaining_tokens": "...",
+    "total_message_count": "...",
+    "used_tokens": "..."
+   },
+   "conversation": {
+    "active_compaction": "...",
+    "created_at": "...",
+    "id": "...",
+    "messages": [
+     {
+      "attachments": "...",
+      "content": "...",
+      "conversation_id": "...",
+      "created_at": "...",
+      "id": "...",
+      "metrics": {},
+      "role": "...",
+      "stop_reason": "...",
+      "thinking": "...",
+      "tool_events": "...",
+      "truncated": "..."
+     }
+    ],
+    "params": {
+     "enable_thinking": "...",
+     "enabled_tools": "...",
+     "max_tokens": "...",
+     "max_tool_steps": "...",
+     "min_p": "...",
+     "presence_penalty": "...",
+     "preset": "...",
+     "reasoning_effort": "...",
+     "temperature": "...",
+     "top_k": "...",
+     "top_p": "..."
+    },
+    "preset": "...",
+    "system_prompt": "...",
+    "title": "...",
+    "title_state": "...",
+    "updated_at": "..."
+   },
+   "ok": "..."
+  },
+  "POST /context": {
+   "active_message_count": "...",
+   "active_turns": [
+    {
+     "attachments": "...",
+     "content": "...",
+     "created_at": "...",
+     "message_id": "...",
+     "preview": "...",
+     "role": "...",
+     "tokens": "...",
+     "turn_index": "..."
+    }
+   ],
+   "breakdown": {
+    "attachments": "...",
+    "compacted_memory": "...",
+    "draft": "...",
+    "messages": "...",
+    "system_prompt": "...",
+    "tool_schemas": "..."
+   },
+   "exact": "...",
+   "has_active_compaction": "...",
+   "n_ctx": "...",
+   "percent": "...",
+   "remaining_tokens": "...",
+   "total_message_count": "...",
+   "used_tokens": "..."
+  }
+ },
+ "routes": {
+  "DELETE /api/compare/results/{result_id}": {},
+  "DELETE /api/conversations/{conv_id}": {},
+  "DELETE /api/presets/{preset_id}": {},
+  "DELETE /api/sandbox/whitelist": {
+   "query": {
+    "path": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "DELETE /api/workspace/files/{file_path}": {},
+  "GET /": {},
+  "GET /api/compare": {},
+  "GET /api/conversations": {},
+  "GET /api/conversations/{conv_id}": {},
+  "GET /api/conversations/{conv_id}/export": {},
+  "GET /api/conversations/{conv_id}/stream": {},
+  "GET /api/docker/logs": {
+   "query": {
+    "tail": {
+     "default": 200,
+     "maximum": 2000,
+     "minimum": 1,
+     "type": "integer"
+    }
+   }
+  },
+  "GET /api/docker/status": {},
+  "GET /api/models": {},
+  "GET /api/models/lookup": {
+   "query": {
+    "ref": {
+     "maxLength": 500,
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "GET /api/sandbox/handoff/{repo_name}/diff": {},
+  "GET /api/sandbox/status": {},
+  "GET /api/settings": {},
+  "GET /api/settings/changes": {
+   "query": {
+    "conversation_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "limit": {
+     "default": 30,
+     "maximum": 200,
+     "minimum": 1,
+     "type": "integer"
+    }
+   }
+  },
+  "GET /api/settings/changes/{change_id}": {},
+  "GET /api/settings/max-context": {
+   "query": {
+    "model_repo": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "quant": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "vram_fit_target_mib": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "GET /api/status": {},
+  "GET /api/system/processes": {
+   "query": {
+    "grouped": {
+     "default": true,
+     "type": "boolean"
+    },
+    "include_system": {
+     "default": false,
+     "type": "boolean"
+    }
+   }
+  },
+  "GET /api/system/telemetry": {},
+  "GET /api/workspace/files": {},
+  "GET /api/workspace/files/{file_path}": {},
+  "PATCH /api/conversations/{conv_id}": {
+   "body": {
+    "preset": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "title": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/attachments/extract": {
+   "body": {
+    "fields": [
+     "file"
+    ],
+    "kind": "multipart/form-data"
+   }
+  },
+  "POST /api/compare/start": {
+   "body": {
+    "entries": {
+     "items": {
+      "extra_args": {
+       "default": "",
+       "type": "string"
+      },
+      "quant": {
+       "required": true,
+       "type": "string"
+      },
+      "repo": {
+       "required": true,
+       "type": "string"
+      }
+     },
+     "maxItems": 12,
+     "minItems": 1,
+     "required": true,
+     "type": "array"
+    },
+    "repeats": {
+     "default": 1,
+     "maximum": 5.0,
+     "minimum": 1.0,
+     "type": "integer"
+    }
+   }
+  },
+  "POST /api/compare/stop": {},
+  "POST /api/conversations": {
+   "body": {
+    "preset": {
+     "default": "thinking",
+     "type": "string"
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "title": {
+     "default": "New Chat",
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/auto-title": {},
+  "POST /api/conversations/{conv_id}/chat": {
+   "body": {
+    "attachments": {
+     "items": {
+      "content": {
+       "default": "",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "maxLength": 12000000,
+         "pattern": "^data:image/(png|jpeg);base64,[A-Za-z0-9+/]+=*$",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "height": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "kind": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "name": {
+       "required": true,
+       "type": "string"
+      },
+      "pages": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "size": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "truncated": {
+       "default": false,
+       "type": "boolean"
+      },
+      "width": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "type": "array"
+    },
+    "enable_thinking": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "max_tokens": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "max_tool_steps": {
+     "anyOf": [
+      {
+       "maximum": 50.0,
+       "minimum": 1.0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "message": {
+     "required": true,
+     "type": "string"
+    },
+    "min_p": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "presence_penalty": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "preset": {
+     "default": "thinking",
+     "type": "string"
+    },
+    "reasoning_effort": {
+     "anyOf": [
+      {
+       "pattern": "^(minimal|low|medium|high|xhigh)$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "temperature": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "top_k": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "top_p": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/compact/analyze": {
+   "body": {
+    "custom_instructions": {
+     "default": "",
+     "type": "string"
+    },
+    "draft_attachments": {
+     "items": {
+      "content": {
+       "default": "",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "maxLength": 12000000,
+         "pattern": "^data:image/(png|jpeg);base64,[A-Za-z0-9+/]+=*$",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "height": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "kind": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "name": {
+       "required": true,
+       "type": "string"
+      },
+      "pages": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "size": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "truncated": {
+       "default": false,
+       "type": "boolean"
+      },
+      "width": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "type": "array"
+    },
+    "draft_text": {
+     "default": "",
+     "type": "string"
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/compact/apply": {
+   "body": {
+    "covered_message_ids": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "discarded": {
+     "items": {
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "sections": {
+     "items": {
+      "content": {
+       "default": "",
+       "type": "string"
+      },
+      "id": {
+       "default": "",
+       "type": "string"
+      },
+      "level": {
+       "default": "standard",
+       "type": "string"
+      },
+      "title": {
+       "required": true,
+       "type": "string"
+      }
+     },
+     "type": "array"
+    },
+    "summary_markdown": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "tokens_before": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/compact/preview": {
+   "body": {
+    "answers": {
+     "type": "object"
+    },
+    "custom_instructions": {
+     "default": "",
+     "type": "string"
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "questions": {
+     "items": {
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "threads": {
+     "items": {
+      "gist": {
+       "default": "",
+       "type": "string"
+      },
+      "id": {
+       "required": true,
+       "type": "string"
+      },
+      "level": {
+       "default": "standard",
+       "type": "string"
+      },
+      "source_tokens": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "title": {
+       "required": true,
+       "type": "string"
+      },
+      "turn_indices": {
+       "items": {
+        "type": "integer"
+       },
+       "type": "array"
+      }
+     },
+     "type": "array"
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/compact/undo": {
+   "body": {
+    "draft_attachments": {
+     "items": {
+      "content": {
+       "default": "",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "maxLength": 12000000,
+         "pattern": "^data:image/(png|jpeg);base64,[A-Za-z0-9+/]+=*$",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "height": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "kind": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "name": {
+       "required": true,
+       "type": "string"
+      },
+      "pages": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "size": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "truncated": {
+       "default": false,
+       "type": "boolean"
+      },
+      "width": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "type": "array"
+    },
+    "draft_text": {
+     "default": "",
+     "type": "string"
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/context": {
+   "body": {
+    "draft_attachments": {
+     "items": {
+      "content": {
+       "default": "",
+       "type": "string"
+      },
+      "data": {
+       "anyOf": [
+        {
+         "maxLength": 12000000,
+         "pattern": "^data:image/(png|jpeg);base64,[A-Za-z0-9+/]+=*$",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "height": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "kind": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "name": {
+       "required": true,
+       "type": "string"
+      },
+      "pages": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "size": {
+       "anyOf": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "truncated": {
+       "default": false,
+       "type": "boolean"
+      },
+      "width": {
+       "anyOf": [
+        {
+         "maximum": 16384.0,
+         "minimum": 1.0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "type": "array"
+    },
+    "draft_text": {
+     "default": "",
+     "type": "string"
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/messages/{message_id}/continue": {
+   "body": {
+    "enable_thinking": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "max_tokens": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "max_tool_steps": {
+     "anyOf": [
+      {
+       "maximum": 50.0,
+       "minimum": 1.0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "min_p": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "presence_penalty": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "preset": {
+     "default": "thinking",
+     "type": "string"
+    },
+    "reasoning_effort": {
+     "anyOf": [
+      {
+       "pattern": "^(minimal|low|medium|high|xhigh)$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "system_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "temperature": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "top_k": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "top_p": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/conversations/{conv_id}/stop": {},
+  "POST /api/docker/restart": {},
+  "POST /api/docker/start": {},
+  "POST /api/docker/stop": {},
+  "POST /api/harness/shutdown": {},
+  "POST /api/models/delete": {
+   "body": {
+    "extra_args": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "quant": {
+     "required": true,
+     "type": "string"
+    },
+    "repo": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/models/download": {
+   "body": {
+    "extra_args": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "quant": {
+     "required": true,
+     "type": "string"
+    },
+    "repo": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/models/flags": {
+   "body": {
+    "extra_args": {
+     "default": "",
+     "type": "string"
+    },
+    "repo": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/models/pause": {
+   "body": {
+    "extra_args": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "quant": {
+     "required": true,
+     "type": "string"
+    },
+    "repo": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/models/switch": {
+   "body": {
+    "model_repo": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "quant": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/models/vision": {
+   "body": {
+    "enabled": {
+     "required": true,
+     "type": "boolean"
+    },
+    "repo": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/presets": {
+   "body": {
+    "conversation_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "name": {
+     "required": true,
+     "type": "string"
+    },
+    "params": {
+     "anyOf": [
+      {
+       "enable_thinking": {
+        "required": true,
+        "type": "boolean"
+       },
+       "enabled_tools": {
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 32,
+        "type": "array"
+       },
+       "max_tokens": {
+        "default": 0,
+        "maximum": 1048576.0,
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       "max_tool_steps": {
+        "maximum": 50.0,
+        "minimum": 1.0,
+        "required": true,
+        "type": "integer"
+       },
+       "min_p": {
+        "maximum": 1.0,
+        "minimum": 0.0,
+        "required": true,
+        "type": "number"
+       },
+       "presence_penalty": {
+        "maximum": 2.0,
+        "minimum": -2.0,
+        "required": true,
+        "type": "number"
+       },
+       "preset": {
+        "required": true,
+        "type": "string"
+       },
+       "reasoning_effort": {
+        "default": "high",
+        "pattern": "^(minimal|low|medium|high|xhigh)$",
+        "type": "string"
+       },
+       "system_prompt": {
+        "required": true,
+        "type": "string"
+       },
+       "temperature": {
+        "maximum": 2.0,
+        "minimum": 0.0,
+        "required": true,
+        "type": "number"
+       },
+       "top_k": {
+        "maximum": 1000.0,
+        "minimum": 0.0,
+        "required": true,
+        "type": "integer"
+       },
+       "top_p": {
+        "maximum": 1.0,
+        "minimum": 0.0,
+        "required": true,
+        "type": "number"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/sandbox/handoff/{repo_name}/merge": {
+   "body": {
+    "allow_dirty": {
+     "default": false,
+     "type": "boolean"
+    },
+    "confirm": {
+     "default": false,
+     "type": "boolean"
+    }
+   }
+  },
+  "POST /api/sandbox/whitelist": {
+   "body": {
+    "confirm_risky": {
+     "default": false,
+     "type": "boolean"
+    },
+    "path": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/sandbox/whitelist/check": {
+   "body": {
+    "path": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
+  "POST /api/sandbox/workbench/prune": {
+   "body": {
+    "all": {
+     "default": false,
+     "type": "boolean"
+    },
+    "repo_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "POST /api/settings": {
+   "body": {
+    "CPU_THREADS": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "CTX_SIZE": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "IDLE_STOP_MINUTES": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "LLAMA_EXTRA_ARGS": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "MODEL_ALIAS": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "MODEL_QUANT": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "MODEL_REPO": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "VRAM_FIT_TARGET_MIB": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "apply_restart": {
+     "default": false,
+     "type": "boolean"
+    }
+   }
+  },
+  "POST /api/settings/changes/{change_id}/{action}": {},
+  "POST /api/settings/harness": {
+   "body": {
+    "changes": {
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "POST /api/system/kill": {
+   "body": {
+    "force": {
+     "default": false,
+     "type": "boolean"
+    },
+    "pids": {
+     "items": {
+      "type": "integer"
+     },
+     "type": "array"
+    }
+   }
+  },
+  "POST /api/workspace/upload": {
+   "body": {
+    "fields": [
+     "file"
+    ],
+    "kind": "multipart/form-data"
+   }
+  },
+  "PUT /api/conversations/{conv_id}/params": {
+   "body": {
+    "enable_thinking": {
+     "required": true,
+     "type": "boolean"
+    },
+    "enabled_tools": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 32,
+     "type": "array"
+    },
+    "max_tokens": {
+     "default": 0,
+     "maximum": 1048576.0,
+     "minimum": 0.0,
+     "type": "integer"
+    },
+    "max_tool_steps": {
+     "maximum": 50.0,
+     "minimum": 1.0,
+     "required": true,
+     "type": "integer"
+    },
+    "min_p": {
+     "maximum": 1.0,
+     "minimum": 0.0,
+     "required": true,
+     "type": "number"
+    },
+    "presence_penalty": {
+     "maximum": 2.0,
+     "minimum": -2.0,
+     "required": true,
+     "type": "number"
+    },
+    "preset": {
+     "required": true,
+     "type": "string"
+    },
+    "reasoning_effort": {
+     "default": "high",
+     "pattern": "^(minimal|low|medium|high|xhigh)$",
+     "type": "string"
+    },
+    "system_prompt": {
+     "required": true,
+     "type": "string"
+    },
+    "temperature": {
+     "maximum": 2.0,
+     "minimum": 0.0,
+     "required": true,
+     "type": "number"
+    },
+    "top_k": {
+     "maximum": 1000.0,
+     "minimum": 0.0,
+     "required": true,
+     "type": "integer"
+    },
+    "top_p": {
+     "maximum": 1.0,
+     "minimum": 0.0,
+     "required": true,
+     "type": "number"
+    }
+   }
+  }
+ }
+}

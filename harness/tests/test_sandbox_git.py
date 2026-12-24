@@ -163,13 +163,22 @@ class WorkbenchGitTests(HostGitTests):
         _, wb = self._setup(self._source())
         self.assertEqual(self._shared(wb), [])
 
-    def test_old_workbench_is_separated_before_the_shell_runs(self) -> None:
+    def _old_workbench(self) -> Path:
         repo = self._source()
         wb = self.workbench_dir / "app"
         wb.parent.mkdir(parents=True)
         subprocess.run(["git", "clone", "--local", str(repo), str(wb)], check=True, capture_output=True)
         sandbox._save_meta("app", str(repo), "main", "main")
         self.assertTrue(self._shared(wb))
+        return wb
+
+    def test_old_workbench_is_separated_before_git_runs(self) -> None:
+        wb = self._old_workbench()
+        self.assertEqual(sandbox._git_run(wb, "status", "--porcelain").returncode, 0)
+        self.assertEqual(self._shared(wb), [])
+
+    def test_old_workbench_is_separated_before_the_shell_runs(self) -> None:
+        wb = self._old_workbench()
         out = asyncio.run(sandbox.sandbox_shell("app", "git fsck && git status --porcelain"))
         self.assertEqual(out["exit_code"], 0, out)
         self.assertEqual(out["stdout"].strip(), "")

@@ -335,6 +335,12 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
             "sudo ls",
             "chmod 777 /etc/passwd",
             "cp local.txt /outside/evil.txt",
+            "git -C../other status",
+            "git --git-dir /outside/.git log",
+            "git --work-tree /outside status",
+            "cp -t /outside local.txt",
+            "cp --target-directory=/outside local.txt",
+            "mv local.txt /outside/local.txt",
         ]
         for cmd in blocked_cmds:
             with self.assertRaises(sandbox.SandboxCommandError, msg=cmd):
@@ -349,6 +355,11 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
             "rm -rf ./dist",
             "chmod +x ./run.sh",
             "cp /some/allowed/file.txt ./copied.txt",
+            "git -Csrc status",
+            "git --git-dir=.git log",
+            "git --git-dir .git --work-tree . status",
+            "cp -t ./sub local.txt",
+            "CI=1 pytest -q && npm test",
         ]
         for cmd in allowed_cmds:
             sandbox.validate_shell_command(cmd, workbench_repo_dir=wb_repo)
@@ -358,6 +369,8 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
         allowed.mkdir(parents=True)
         (allowed / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
         (allowed / "cert.pem").write_text("CERT", encoding="utf-8")
+        (allowed / "api" / "conf").mkdir(parents=True)
+        (allowed / "api" / "conf" / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
         (allowed / ".ssh").mkdir()
         (allowed / ".ssh" / "id_rsa").write_text("KEY", encoding="utf-8")
 
@@ -390,6 +403,7 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
             self.assertIn(f"--ro-bind {allowed} {allowed}", joined)
             self.assertIn(f"--ro-bind /dev/null {allowed / '.env'}", joined)
             self.assertIn(f"--ro-bind /dev/null {allowed / 'cert.pem'}", joined)
+            self.assertIn(f"--ro-bind /dev/null {allowed / 'api' / 'conf' / '.env'}", joined)
             self.assertIn(f"--tmpfs {allowed / '.ssh'}", joined)
             self.assertIn(f"--bind {wb_repo} {wb_repo}", joined)
 

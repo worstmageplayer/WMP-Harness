@@ -3800,7 +3800,7 @@ async function refreshContextUsage() {
     });
     if (!res.ok) return null;
     const data = await res.json();
-    if (reqSeq !== state.contextReqSeq) return null;
+    if (reqSeq !== state.contextReqSeq) return data;
     state.contextUsage = data;
     renderContextMeter(data);
     if (state.compactModal.open) {
@@ -4292,7 +4292,7 @@ function initResponsive() {
       setSidebarCollapsed(true);
     }
   });
-  ["#nav-chat", "#nav-sandbox", "#nav-tm", "#btn-new-chat"].forEach((sel) => {
+  ["#nav-chat", "#nav-sandbox", "#nav-tm", "#nav-compare", "#btn-new-chat"].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener("click", () => { if (MQ_SIDEBAR_OVERLAY.matches) setSidebarCollapsed(true); });
   });
@@ -4981,8 +4981,9 @@ async function openCompactModal() {
   $("#compact-empty-notice").classList.add("hidden");
   $("#compact-modal").classList.remove("hidden");
 
-  await refreshContextUsage();
+  const usage = await refreshContextUsage();
   if (request.signal.aborted) return;
+  if (usage) state.contextUsage = usage;
   renderCompactModalHeaderAndBreakdown();
 
   const turns = (state.contextUsage && state.contextUsage.active_turns) || [];
@@ -5598,7 +5599,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
   $("#tm-proc-tbody").onclick = handleProcessActionClick;
   document.addEventListener("click", (ev) => {
-    if (state.tmConfirm && !ev.target.closest("#tm-proc-tbody .action-group")) cancelTmConfirm();
+    if (state.tmConfirm && !ev.target.closest(".action-group")) cancelTmConfirm();
     if (state.libConfirm && !ev.target.closest("#model-delete-group")) cancelModelDeleteConfirm();
   });
 

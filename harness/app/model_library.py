@@ -652,6 +652,8 @@ def _apply_vision(repo: str) -> None:
 
 
 def server_choices(repo: str) -> dict[str, str]:
+    if not PROFILES_FILE.is_file():
+        return {}
     return {"LLAMA_EXTRA_ARGS": get_profile(repo).get("extra_args") or "", "MMPROJ_FILE": _wanted_vision_file(repo)}
 
 
