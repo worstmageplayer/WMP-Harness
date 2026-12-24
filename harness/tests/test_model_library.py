@@ -228,6 +228,42 @@ class ModelLibraryTests(unittest.TestCase):
         asyncio.run(queued())
         self.assertEqual((self._row("IQ3_S")["state"], self._row("Q2_K")["state"]), ("ready", "ready"))
 
+    def test_download_speed(self) -> None:
+        mb = 1 << 20
+        job = model_library._Job(REPO, "IQ3_S", REV, [{"path": "a.gguf", "oid": "a" * 64, "size": 1000 * mb}])
+        clock = mock.Mock(return_value=100.0)
+        with mock.patch.object(model_library.time, "monotonic", clock):
+            self.assertEqual(job.speed(), 0.0)
+            job.skip(400 * mb)
+            self.assertEqual(job.speed(), 0.0)
+            for _ in range(20):
+                clock.return_value += 1.0
+                job.done += 10 * mb
+                job.tick()
+            self.assertAlmostEqual(job.speed(), 10 * mb)
+            clock.return_value += 5.0
+            self.assertLess(job.speed(), 10 * mb)
+            clock.return_value += 15.0
+            self.assertEqual(job.speed(), 0.0)
+            job.tick()
+            job.skip(300 * mb)
+            self.assertEqual(job.speed(), 0.0)
+
+    def test_rows_report_download_speed(self) -> None:
+        async def go():
+            with mock.patch.object(model_library._Job, "speed", return_value=1000.0):
+                await model_library.start_download(REPO, "IQ3_S")
+                row = self._row("IQ3_S")
+                self.assertEqual((row["state"], row["speed_bps"], row["eta_seconds"]), ("downloading", 1000.0, 4))
+                await model_library._job.task
+                await model_library.start_download(REPO, model_library.VISION)
+                vision = self._row("IQ3_S")["vision"]
+                self.assertEqual((vision["state"], vision["speed_bps"]), ("downloading", 1000.0))
+                await model_library._job.task
+
+        asyncio.run(go())
+        self.assertEqual(self._row("IQ3_S")["speed_bps"], 0.0)
+
     def test_pause_queued_and_delete_while_downloading(self) -> None:
         async def go():
             await model_library.start_download(REPO, "IQ3_S")
@@ -262,7 +298,7 @@ class ModelLibraryTests(unittest.TestCase):
 
     def test_images_switch_downloads_the_vision_file_and_sets_it_for_the_active_model(self) -> None:
         self._download("Q2_K")
-        self.assertEqual(self._row("Q2_K")["vision"], {"enabled": False, "auto": False, "state": None, "percent": None, "error": None})
+        self.assertEqual(self._row("Q2_K")["vision"], {"enabled": False, "auto": False, "state": None, "percent": None, "speed_bps": 0.0, "error": None})
 
         async def turn_on():
             await model_library.set_vision(REPO, True)
@@ -271,7 +307,7 @@ class ModelLibraryTests(unittest.TestCase):
         asyncio.run(turn_on())
         rows = model_library.library_rows(docker_control.get_models_catalog())
         self.assertNotIn("mmproj", {r["quant"] for r in rows})
-        self.assertEqual(self._row("Q2_K")["vision"], {"enabled": True, "auto": False, "state": "ready", "percent": None, "error": None})
+        self.assertEqual(self._row("Q2_K")["vision"], {"enabled": True, "auto": False, "state": "ready", "percent": None, "speed_bps": 0.0, "error": None})
         self.assertEqual(docker_control.read_env_settings()["MMPROJ_FILE"], "")
 
         settings = asyncio.run(model_library.switch(REPO, "Q2_K"))["settings"]

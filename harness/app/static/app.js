@@ -401,6 +401,11 @@ function formatGb(bytes) {
   return `${(Number(bytes || 0) / 1073741824).toFixed(1)} GB`;
 }
 
+function formatSpeed(bps) {
+  const mb = Math.max(0, Number(bps) || 0) / 1048576;
+  return mb > 0 && mb < 1 ? `${Math.max(1, Math.round(mb * 1024))} KB/s` : `${mb.toFixed(1)} MB/s`;
+}
+
 function formatEta(seconds) {
   const s = Number(seconds);
   if (!Number.isFinite(s) || s < 0) return "";
@@ -419,7 +424,7 @@ function selectedLibRow() {
 }
 
 function libRowStateHtml(r) {
-  if (r.state === "downloading") return escapeHtml(`${Math.floor(Number(r.percent || 0))}%`);
+  if (r.state === "downloading") return `<span class="mspeed">${formatSpeed(r.speed_bps)}</span><span class="mpct">${Math.floor(Number(r.percent || 0))}%</span>`;
   if (r.state === "queued") return "Queued";
   if (r.state === "partial") {
     if (r.error) return "Failed";
@@ -433,16 +438,17 @@ function libRowStateHtml(r) {
   return "Ready";
 }
 
-function libRowSubText(r) {
+function libRowSubHtml(r) {
   const parts = [r.quant];
   if (r.state === "downloading" || r.state === "queued" || (r.state === "partial" && r.percent != null)) {
-    parts.push(`${formatGb(r.done_bytes)} / ${formatGb(r.size_bytes)}`);
-    const eta = r.state === "downloading" ? formatEta(r.eta_seconds) : "";
-    if (eta) parts.push(eta);
+    parts.push(`${(Number(r.done_bytes || 0) / 1073741824).toFixed(1)} / ${formatGb(r.size_bytes)}`);
   } else if (Number(r.size_bytes) > 0) {
     parts.push(formatGb(r.size_bytes));
   }
-  return parts.join(" · ");
+  const text = escapeHtml(parts.join(" · "));
+  if (r.state !== "downloading") return text;
+  const eta = r.eta_seconds == null ? "" : formatEta(r.eta_seconds);
+  return `<span class="msub-text">${text}</span><span class="mtime">${eta}</span>`;
 }
 
 function postJson(url, body, options = {}) {
@@ -482,7 +488,7 @@ function renderModelLibrary(models) {
               r.state === "downloading" || r.state === "queued"
                 ? `<span class="meter"><span class="meter-fill bar-download" style="width:${Math.min(100, Math.max(0, Number(r.percent || 0)))}%"></span></span>`
                 : "";
-            return `<button type="button" class="mrow" role="radio" aria-checked="${key === state.libSelected}" data-key="${escapeHtml(key)}" title="${escapeHtml(r.repo)}"><span class="mname">${escapeHtml(r.alias)}</span><span class="mstate">${libRowStateHtml(r)}</span><span class="msub">${escapeHtml(libRowSubText(r))}</span>${meter}</button>`;
+            return `<button type="button" class="mrow" role="radio" aria-checked="${key === state.libSelected}" data-key="${escapeHtml(key)}" title="${escapeHtml(r.repo)}"><span class="mname">${escapeHtml(r.alias)}</span><span class="mstate">${libRowStateHtml(r)}</span><span class="msub">${libRowSubHtml(r)}</span>${meter}</button>`;
           })
           .join("")
       : `<p class="mlist-empty">No models</p>`;
@@ -522,7 +528,7 @@ function updateModelControls() {
   visionSwitch.disabled = !r || busy || builtIn;
   const visionPct = `${Math.floor(Number(vision.percent || 0))}%`;
   $("#model-vision-state").textContent =
-    { queued: "Queued", downloading: visionPct, partial: vision.error ? "Failed" : `Paused ${visionPct}` }[vision.state] || "";
+    { queued: "Queued", downloading: `${visionPct} · ${formatSpeed(vision.speed_bps)}`, partial: vision.error ? "Failed" : `Paused ${visionPct}` }[vision.state] || "";
 
   const delBtn = $("#btn-model-delete");
   delBtn.disabled = !r || r.active || r.state === "missing" || busy;

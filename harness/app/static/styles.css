@@ -354,6 +354,12 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .mrow .meter { grid-column: 1 / -1; margin-top: var(--s1); }
 .mname { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msub { grid-column: 1 / -1; font-size: 12px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.msub:has(.mtime) { display: flex; gap: var(--s2); }
+.msub-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mtime { flex: none; }
+.mspeed, .mpct { display: inline-block; text-align: right; }
+.mspeed { width: 72px; }
+.mpct { width: 36px; }
 .mstate { min-width: 64px; font-size: 12px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
 .mlist-empty { padding: var(--s2); font-size: 13px; color: var(--text-3); }
 .mstate .status-dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }

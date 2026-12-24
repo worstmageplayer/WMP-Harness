@@ -22,6 +22,7 @@ HF_BASE = "https://huggingface.co"
 _DISK_MARGIN_BYTES = 1024**3
 _OS_RESERVE_GB = 5.0
 _CHUNK = 1 << 20
+_SPEED_WINDOW_S = 15.0
 _HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -334,12 +335,16 @@ class _Job:
 
     def speed(self) -> float:
         now = time.monotonic()
-        while len(self.samples) > 2 and now - self.samples[0][0] > 15.0:
+        while len(self.samples) > 1 and now - self.samples[0][0] > _SPEED_WINDOW_S:
             self.samples.popleft()
-        if len(self.samples) < 2:
+        if not self.samples:
             return 0.0
-        (t0, b0), (t1, b1) = self.samples[0], self.samples[-1]
-        return (b1 - b0) / (t1 - t0) if t1 - t0 >= 0.5 and b1 > b0 else 0.0
+        t0, b0 = self.samples[0]
+        return (self.done - b0) / (now - t0) if now - t0 >= 0.5 else 0.0
+
+    def skip(self, size: int) -> None:
+        self.done += size
+        self.samples.clear()
 
     def tick(self) -> None:
         now = time.monotonic()
@@ -401,7 +406,7 @@ async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: d
     blob = blobs / f["oid"]
     size = int(f["size"])
     if blob.is_file() and blob.stat().st_size == size:
-        job.done += size
+        job.skip(size)
         return True
     part = blobs / f"{f['oid']}.incomplete"
     have = part.stat().st_size if part.is_file() else 0
@@ -419,7 +424,7 @@ async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: d
                 have = 0
             elif resp.status_code not in (200, 206):
                 raise LibraryError(f"Download failed: HTTP {resp.status_code}")
-            job.done += have
+            job.skip(have)
             with open(part, "ab" if have else "wb") as fh:
                 async for chunk in resp.aiter_bytes(_CHUNK):
                     if job.cancel.is_set():
@@ -428,7 +433,7 @@ async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: d
                     job.done += len(chunk)
                     job.tick()
     else:
-        job.done += have
+        job.skip(have)
     if part.stat().st_size != size:
         raise LibraryError(f"{f['path']} came out the wrong size")
     os.replace(part, blob)
@@ -641,6 +646,7 @@ def _vision_row(repo: str, prof: dict[str, Any]) -> dict[str, Any]:
         "auto": _is_active(repo) and not dc.read_env_settings()["MODEL_FILE"],
         "state": None,
         "percent": None,
+        "speed_bps": 0.0,
         "error": None,
     }
     if manifest:
@@ -650,6 +656,7 @@ def _vision_row(repo: str, prof: dict[str, Any]) -> dict[str, Any]:
             row["state"] = "queued"
         elif job is not None and job.running:
             row["state"] = "downloading"
+            row["speed_bps"] = round(job.speed(), 1)
         else:
             row["state"] = "partial"
             row["error"] = job.error if job is not None else None
