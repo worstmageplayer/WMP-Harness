@@ -2290,11 +2290,11 @@ def get_sandbox_status() -> dict[str, Any]:
 def get_sandbox_summary() -> dict[str, Any]:
     policy = load_policy()
     classified_dirs = [classify_directory(d) for d in policy["allowed_dirs"]]
-    workbenches = list_workbenches()
+    root = _workbench_dir()
+    count = sum(1 for child in root.iterdir() if child.name != ".meta" and child.is_dir()) if root.is_dir() else 0
     return {
         "bwrap_available": bool(detect_bwrap().get("available")),
         "allowed_dir_count": len(classified_dirs),
         "high_risk_count": sum(1 for d in classified_dirs if d["risk"] == "warn"),
-        "workbench_count": len(workbenches),
-        "workbench_size_mb": _workbench_total_mb(),
+        "workbench_count": count,
     }

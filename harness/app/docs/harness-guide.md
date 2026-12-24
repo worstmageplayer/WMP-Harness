@@ -35,7 +35,7 @@ Presets are in the Parameters tab. Picking one sets thinking, sampling, tools an
 - Coding: thinking on with a lower temperature, plus Python and workspace files, for programming.
 - Repo: the repo sandbox workflow (see the sandbox topic), with a low temperature and more tool steps.
 The exact values and tools of every preset, including your own, come from `harness_status` with part `presets`.
-Any change shows "Modified" next to the preset with Reset (restore the preset) and Save (save the current values as your own preset, up to 16 characters, shown after the built-in ones; a custom preset has Delete preset). Each chat remembers its own settings.
+Any change shows "Modified" next to the preset with Reset (restore the preset) and Save (save the current values as your own preset, up to 16 characters, shown after the built-in ones; a custom preset has Delete preset, which can be undone under Changes). Each chat remembers its own settings.
 Parameters:
 - Thinking: lets the model reason before answering. Slower, better for hard problems.
 - Thinking level: how long the model thinks before it answers. Shown only when the loaded model's chat template supports levels. Higher levels are slower and better for hard problems. If a chat asks for a level the model doesn't have, the nearest one is used.
@@ -84,8 +84,8 @@ The Model tab controls `llama-server` and shows its state.
 ## Settings
 Settings opens from the gear in the Model tab. Most fields edit `.env`.
 - Preset for new chats and Auto chat titles (name new chats from the first reply).
-- Context size: tokens the model can see. More context uses more VRAM and RAM. "Max that fits" estimates the largest size that fits from free VRAM, RAM and the quant size, and the chips offer common sizes.
-- Advanced: VRAM headroom (MiB left free for the desktop), CPU threads, and Stop when idle (stops llama-server after the chosen number of minutes with no chat activity, to free VRAM). HF token shows whether a Hugging Face token is set for gated models.
+- Context size: tokens the model can see. More context uses more VRAM and RAM. "Max that fits" estimates the largest size that fits from free VRAM and RAM, the quant size and the limits in the model file, and the chips offer common sizes.
+- Advanced: VRAM headroom (MiB left free for the desktop), CPU threads, and Stop when idle (stops llama-server after the chosen number of minutes with no activity from chats or other apps, to free VRAM). HF token shows whether a Hugging Face token is set for gated models.
 - Save writes the settings. Save and restart also restarts the server so they take effect.
 
 ## Sandbox
@@ -135,6 +135,7 @@ The Compare view runs the same set of tasks on each model, quant or set of flags
 
 ## Troubleshooting
 - Status says Offline: llama-server isn't running. Press Start next to a model in the Model tab.
+- After the computer restarts the model stays off until you press Start or run `./start.sh`.
 - Stuck on Loading: the model is downloading or loading; open Logs.
 - Out of memory or the server keeps restarting: lower Context size, pick a smaller quant, or raise VRAM headroom.
 - Replies stop mid-sentence or mid-task: Max output or Tool steps was reached, or something failed; the row under the reply says which. Press Continue (or send "continue"), clear Max output, or raise Tool steps.

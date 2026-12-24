@@ -31,7 +31,7 @@ REQ_HASH_FILE="$VENV_DIR/.requirements.sha256"
 PID_FILE="$SCRIPT_DIR/.harness.pid"
 LOG_FILE="$SCRIPT_DIR/.harness.log"
 URL="http://127.0.0.1:${WEB_PORT}"
-STATUS_URL="${URL}/api/status"
+STATUS_URL="${URL}/api/compare"
 
 compute_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then

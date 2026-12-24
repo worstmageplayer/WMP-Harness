@@ -7,12 +7,12 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Awaitable, Callable, Collection
 
 import httpx
 import psutil
 
-from . import system_monitor
+from . import gguf_meta, system_monitor
 from .config import (
     DEFAULTS,
     ENV_EXAMPLE_FILE,
@@ -40,7 +40,7 @@ SAFE_SETTINGS_KEYS: tuple[str, ...] = (
 )
 
 _INT_SETTING_BOUNDS: dict[str, tuple[int, int]] = {
-    "CTX_SIZE": (1024, 262144),
+    "CTX_SIZE": (1024, 10_485_760),
     "VRAM_FIT_TARGET_MIB": (0, 65536),
     "CPU_THREADS": (1, 256),
     "IDLE_STOP_MINUTES": (0, 1440),
@@ -166,8 +166,10 @@ def _status_dict(
     image: Any = None,
     container_id: str | None = None,
     started_at: Any = None,
+    failed: bool = False,
 ) -> dict[str, Any]:
     return {
+        "failed": failed,
         "state": state,
         "running": running,
         "available": available,
@@ -177,6 +179,9 @@ def _status_dict(
         "container_id": container_id,
         "started_at": started_at,
     }
+
+
+_SHUT_DOWN_CODES = (137, 143, 255)
 
 
 async def get_container_status() -> dict[str, Any]:
@@ -207,6 +212,9 @@ async def get_container_status() -> dict[str, Any]:
     started_at = st.get("StartedAt")
     exit_code = st.get("ExitCode")
 
+    shut_down = exit_code in _SHUT_DOWN_CODES and not data.get("RestartCount")
+    failed = raw_status == "restarting" or (raw_status == "exited" and bool(exit_code) and not shut_down)
+
     if raw_status == "running":
         status_text = _format_uptime(str(started_at or ""))
     elif raw_status == "exited":
@@ -227,6 +235,7 @@ async def get_container_status() -> dict[str, Any]:
         image=(data.get("Config") or {}).get("Image"),
         container_id=str(data.get("Id") or "")[:12] or None,
         started_at=started_at,
+        failed=failed,
     )
 
 
@@ -327,7 +336,11 @@ async def restart_llama() -> dict[str, Any]:
     return await _up("restart", "--force-recreate")
 
 
-async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
+async def stream_llama_logs(
+    tail: int = 200,
+    get_progress: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+) -> AsyncGenerator[str, None]:
+    get_progress = get_progress or get_download_progress
     tail = max(1, min(int(tail or 200), 2000))
     status = await get_container_status()
     if not status.get("available"):
@@ -373,7 +386,7 @@ async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:
             await asyncio.sleep(0.4)
             while True:
                 try:
-                    prog = await get_download_progress()
+                    prog = await get_progress()
                 except Exception:
                     prog = None
                 if prog and prog.get("active"):
@@ -1073,10 +1086,24 @@ def _resolve_quant_footprint_gb(
     return 16.0
 
 
-def fit_context(est_gb: float, gpu: dict[str, Any], ram_total_bytes: float, fit_target_mib: int) -> dict[str, Any]:
+OS_RAM_MIB = 5120.0
+KV_MIB_PER_1K = 26.0
+
+
+def fit_context(
+    est_gb: float,
+    gpu: dict[str, Any],
+    ram_total_bytes: float,
+    fit_target_mib: int,
+    *,
+    model_max: int | None = None,
+    bytes_per_token: float | None = None,
+    taken: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    model_max = model_max or MODEL_MAX_CTX
+    taken = taken or {}
     gpu_base_mib = int(2400 + est_gb * 22)
-    kv_vram_mib_per_1k = 26.0
-    kv_ram_mib_per_1k = 28.0
+    kv_mib_per_1k = bytes_per_token / 1024 if bytes_per_token else KV_MIB_PER_1K
 
     gpu_available = bool(gpu.get("available")) and float(gpu.get("vram_total_mib") or 0.0) > 0.0
     vram_total_mib_f = float(gpu["vram_total_mib"]) if gpu_available else None
@@ -1084,29 +1111,30 @@ def fit_context(est_gb: float, gpu: dict[str, Any], ram_total_bytes: float, fit_
     vram_max_ctx: int | None = None
     gpu_offload_credit_mib = 0.0
     if vram_total_mib_f is not None:
-        vram_avail_for_ctx_mib = max(0.0, vram_total_mib_f - fit_target_mib - gpu_base_mib)
-        vram_max_ctx = int((vram_avail_for_ctx_mib / kv_vram_mib_per_1k) * 1024)
-        gpu_offload_credit_mib = min(max(0.0, vram_total_mib_f - fit_target_mib), gpu_base_mib + 1500)
+        vram_usable_mib = max(0.0, vram_total_mib_f - taken.get("vram_mib", 0.0) - fit_target_mib)
+        vram_avail_for_ctx_mib = max(0.0, vram_usable_mib - gpu_base_mib)
+        vram_max_ctx = int((vram_avail_for_ctx_mib / kv_mib_per_1k) * 1024)
+        gpu_offload_credit_mib = min(vram_usable_mib, gpu_base_mib + 1500)
 
     ram_total_mib = ram_total_bytes / (1024**2)
     active_ram_mib = est_gb * 1024.0 * 0.62
     ram_avail_for_ctx_mib = max(
         0.0,
-        ram_total_mib - 5120.0 - max(0.0, active_ram_mib - gpu_offload_credit_mib),
+        ram_total_mib - max(OS_RAM_MIB, taken.get("ram_mib", 0.0)) - max(0.0, active_ram_mib - gpu_offload_credit_mib),
     )
-    ram_max_ctx = int((ram_avail_for_ctx_mib / kv_ram_mib_per_1k) * 1024)
+    ram_max_ctx = int((ram_avail_for_ctx_mib / kv_mib_per_1k) * 1024)
 
     if vram_max_ctx is not None:
-        raw_max = min(vram_max_ctx, ram_max_ctx, MODEL_MAX_CTX)
-        if min(vram_max_ctx, ram_max_ctx) >= MODEL_MAX_CTX:
+        raw_max = min(vram_max_ctx, ram_max_ctx, model_max)
+        if min(vram_max_ctx, ram_max_ctx) >= model_max:
             limiting_factor = "model_ceiling"
         elif vram_max_ctx <= ram_max_ctx:
             limiting_factor = "vram"
         else:
             limiting_factor = "ram"
     else:
-        raw_max = min(ram_max_ctx, MODEL_MAX_CTX)
-        limiting_factor = "model_ceiling" if ram_max_ctx >= MODEL_MAX_CTX else "ram"
+        raw_max = min(ram_max_ctx, model_max)
+        limiting_factor = "model_ceiling" if ram_max_ctx >= model_max else "ram"
 
     step = 4096 if raw_max >= 8192 else 1024
     return {
@@ -1117,6 +1145,19 @@ def fit_context(est_gb: float, gpu: dict[str, Any], ram_total_bytes: float, fit_
         "vram_total_mib": int(round(vram_total_mib_f)) if vram_total_mib_f is not None else None,
         "ram_total_gb": round(ram_total_bytes / (1024**3), 1),
     }
+
+
+def quant_header(model_repo: str, quant: str) -> dict[str, Any]:
+    snapshots = _repo_cache_dir(resolve_models_dir(), model_repo) / "snapshots"
+    if not snapshots.is_dir():
+        return {}
+    for path in sorted(snapshots.rglob("*.gguf")):
+        inside = path.relative_to(snapshots).as_posix().split("/", 1)[-1]
+        if not _is_mmproj_filename(path.name) and _tree_entry_quant_id(inside, model_repo) == quant:
+            meta = gguf_meta.read_metadata(path)
+            if meta.get("general.architecture"):
+                return meta
+    return {}
 
 
 async def estimate_max_context(
@@ -1145,20 +1186,32 @@ async def estimate_max_context(
         except OSError:
             return []
 
-    gpu, quants_list, vm = await asyncio.gather(
+    gpu, quants_list, vm, taken, header = await asyncio.gather(
         system_monitor.get_gpu_telemetry(),
         asyncio.to_thread(_safe_quants),
         asyncio.to_thread(psutil.virtual_memory),
+        asyncio.to_thread(system_monitor.memory_taken_by_others),
+        asyncio.to_thread(quant_header, resolved_repo, resolved_quant),
     )
+    longest, bytes_per_token = gguf_meta.context_limits(header)
+    model_max = longest or MODEL_MAX_CTX
 
     est_gb = _resolve_quant_footprint_gb(resolved_quant, quants_list, resolved_repo)
-    fit = fit_context(est_gb, gpu, float(vm.total), fit_target_mib)
+    fit = fit_context(
+        est_gb,
+        gpu,
+        float(vm.total),
+        fit_target_mib,
+        model_max=model_max,
+        bytes_per_token=bytes_per_token,
+        taken=taken,
+    )
     gpu_name = fit["gpu_name"]
     vram_total_mib_f = fit["vram_total_mib_f"]
     vram_total_mib = fit["vram_total_mib"]
     ram_total_gb = fit["ram_total_gb"]
     limiting_factor = fit["limiting_factor"]
-    max_fit_ctx = max(MIN_CTX, min(MODEL_MAX_CTX, fit["raw_max"]))
+    max_fit_ctx = max(min(MIN_CTX, model_max), fit["raw_max"])
 
     presets = sorted({p for p in _CTX_PRESETS if p <= max_fit_ctx} | {max_fit_ctx})
 
@@ -1179,7 +1232,7 @@ async def estimate_max_context(
 
     return {
         "max_fit_ctx": max_fit_ctx,
-        "model_max_ctx": MODEL_MAX_CTX,
+        "model_max_ctx": model_max,
         "limiting_factor": limiting_factor,
         "gpu_name": gpu_name,
         "vram_total_mib": vram_total_mib,
@@ -1197,6 +1250,7 @@ _HF_TREE_CACHE_TTL_S = 600.0
 _HF_TREE_FAIL_TTL_S = 60.0
 _hf_tree_cache: dict[str, tuple[float, list[dict[str, Any]] | None]] = {}
 
+_DOWNLOAD_STALLED_S = 60.0
 _DOWNLOAD_SPEED_WINDOW_S = 15.0
 _download_speed_key: tuple[str, str] | None = None
 _download_speed_samples: deque[tuple[float, int]] = deque(maxlen=64)
@@ -1282,7 +1336,7 @@ def _tree_entry_quant_id(path_str: str, model_repo: str) -> str:
     return _infer_quant_id_from_filename(filename, model_repo)
 
 
-def _scan_active_download_blobs(repo_cache_dir: Path) -> list[dict[str, Any]]:
+def _scan_active_download_blobs(repo_cache_dir: Path, skip_oids: Collection[str] = ()) -> list[dict[str, Any]]:
     blobs_dir = repo_cache_dir / "blobs"
     if not blobs_dir.is_dir():
         return []
@@ -1300,11 +1354,13 @@ def _scan_active_download_blobs(repo_cache_dir: Path) -> list[dict[str, Any]]:
             oid = name[: -len(".downloadInProgress")]
         elif name.endswith(".incomplete"):
             oid = name[: -len(".incomplete")]
-        if not oid:
+        if not oid or oid in skip_oids:
             continue
         try:
             st = entry.stat()
         except OSError:
+            continue
+        if time.time() - st.st_mtime > _DOWNLOAD_STALLED_S:
             continue
         found.append(
             {
@@ -1350,6 +1406,7 @@ async def get_download_progress(
     model_repo: str | None = None,
     active_quant: str | None = None,
     models_catalog: dict[str, Any] | None = None,
+    skip_oids: Collection[str] = (),
 ) -> dict[str, Any]:
     """Inspect HF cache blobs/*.downloadInProgress + HF repo metadata for live download progress."""
     cfg = get_runtime_config()
@@ -1377,7 +1434,7 @@ async def get_download_progress(
         return inactive
 
     repo_cache_dir = _repo_cache_dir(resolved_dir, resolved_repo)
-    active_blobs = await asyncio.to_thread(_scan_active_download_blobs, repo_cache_dir)
+    active_blobs = await asyncio.to_thread(_scan_active_download_blobs, repo_cache_dir, skip_oids)
     if not active_blobs:
         return inactive
 

@@ -474,6 +474,23 @@ def _query_compute_vram_sync() -> dict[int, float]:
     return out
 
 
+def memory_taken_by_others() -> dict[str, float]:
+    vm = psutil.virtual_memory()
+    gpu = _query_gpu_sync()
+    pids: list[int] = []
+    model_ram_mib = 0.0
+    for proc in psutil.process_iter(attrs=["pid", "name", "memory_info"]):
+        if _is_model_process(str(proc.info.get("name") or "")):
+            pids.append(int(proc.info["pid"]))
+            model_ram_mib += _private_and_shared_mib(proc.info.get("memory_info"))[0]
+    vram_mib = float(gpu.get("vram_used_mib") or 0.0)
+    if pids and vram_mib:
+        compute = _query_compute_vram_sync()
+        model_vram_mib = sum(compute.get(pid, 0.0) for pid in pids)
+        vram_mib = max(0.0, vram_mib - model_vram_mib) if model_vram_mib else 0.0
+    return {"vram_mib": vram_mib, "ram_mib": max(0.0, (vm.total - vm.available) / 1024**2 - model_ram_mib)}
+
+
 async def get_gpu_telemetry() -> dict[str, Any]:
     return await asyncio.to_thread(_query_gpu_sync)
 

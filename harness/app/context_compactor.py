@@ -266,6 +266,7 @@ def _trim_text_middle(text: str, max_chars: int) -> str:
     return text[:head].rstrip() + marker + (text[-tail:].lstrip() if tail > 0 else "")
 
 
+COMPACT_WAIT_SECONDS = 3600.0
 CHARS_PER_TOKEN = 3.2
 DETAIL_SHARE = 0.4
 TOPIC_DETAIL_CHARS = 1500
@@ -513,6 +514,7 @@ async def analyze_conversation_threads(
         temperature=0.2,
         max_tokens=out_max_tokens,
         enable_thinking=False,
+        wait_seconds=COMPACT_WAIT_SECONDS,
     )
 
     parsed = _extract_json_object(raw)
@@ -775,6 +777,7 @@ async def generate_compaction_preview(
         temperature=0.2,
         max_tokens=out_max_tokens,
         enable_thinking=False,
+        wait_seconds=COMPACT_WAIT_SECONDS,
     )
 
     parsed = _extract_json_object(raw)

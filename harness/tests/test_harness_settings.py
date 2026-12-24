@@ -159,6 +159,29 @@ class SettingsToolTests(unittest.TestCase):
         self.assertEqual(res["status"], "pending")
         self.assertIn("(modified)", res["items"][0])
 
+    def test_presets_with_similar_names_stay_apart(self) -> None:
+        params = {**hs.preset_params(hs.PRESETS["fast"]), "system_prompt": "x"}
+
+        def save(name: str, temperature: float) -> None:
+            self.run_async(hs.save_preset(None, name, source="user", snapshot={**params, "temperature": temperature}))
+
+        for name, temperature in (("C++", 0.1), ("C#", 0.2), ("C", 0.3), ("c#", 0.4)):
+            save(name, temperature)
+        saved = {p["name"]: (p["id"], p["temperature"]) for p in self.run_async(hs.custom_presets()).values()}
+        self.assertEqual(saved, {"C++": ("custom-c", 0.1), "c#": ("custom-c-2", 0.4), "C": ("custom-c-3", 0.3)})
+
+    def test_deleted_preset_can_be_brought_back(self) -> None:
+        params = {**hs.preset_params(hs.PRESETS["fast"]), "system_prompt": "x"}
+        self.run_async(hs.save_preset(None, "Calm", source="user", snapshot=params))
+        self.run_async(db.set_app_setting("default_preset", "custom-calm"))
+        self.assertTrue(self.run_async(hs.delete_preset("custom-calm")))
+        self.assertEqual(self.run_async(db.get_app_setting("default_preset")), "thinking")
+        change = self.run_async(db.list_setting_changes(None, 1))[0]
+        self.assertEqual((change["items"][0]["label"], change["items"][0]["old"]), ("Delete preset", "Calm"))
+        self.run_async(hs.undo(change["id"]))
+        self.assertIn("custom-calm", self.run_async(hs.custom_presets()))
+        self.assertEqual(self.run_async(db.get_app_setting("default_preset")), "custom-calm")
+
     def test_undoing_a_saved_preset_resets_default(self) -> None:
         res = self.call("save_preset", {"name": "Calm"})
         self.run_async(hs.apply(res["change_id"]))

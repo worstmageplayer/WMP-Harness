@@ -44,6 +44,7 @@ class MaxContextEstimatorTests(unittest.TestCase):
 
         with (
             mock.patch.object(docker_control.system_monitor, "get_gpu_telemetry", side_effect=_gpu),
+            mock.patch.object(docker_control.system_monitor, "memory_taken_by_others", return_value={}),
             mock.patch.object(docker_control.psutil, "virtual_memory", return_value=_fake_vm(31.0)),
             mock.patch.object(docker_control, "list_model_quants", return_value=[]),
         ):
@@ -73,6 +74,7 @@ class MaxContextEstimatorTests(unittest.TestCase):
 
         with (
             mock.patch.object(docker_control.system_monitor, "get_gpu_telemetry", side_effect=_no_gpu),
+            mock.patch.object(docker_control.system_monitor, "memory_taken_by_others", return_value={}),
             mock.patch.object(docker_control.psutil, "virtual_memory", return_value=_fake_vm(16.0)),
             mock.patch.object(docker_control, "list_model_quants", return_value=[]),
         ):
@@ -90,6 +92,7 @@ class MaxContextEstimatorTests(unittest.TestCase):
 
         with (
             mock.patch.object(docker_control.system_monitor, "get_gpu_telemetry", side_effect=_big_gpu),
+            mock.patch.object(docker_control.system_monitor, "memory_taken_by_others", return_value={}),
             mock.patch.object(docker_control.psutil, "virtual_memory", return_value=_fake_vm(128.0)),
             mock.patch.object(docker_control, "list_model_quants", return_value=[]),
         ):
@@ -116,6 +119,7 @@ class MaxContextEstimatorTests(unittest.TestCase):
         ]
         with (
             mock.patch.object(docker_control.system_monitor, "get_gpu_telemetry", side_effect=_gpu),
+            mock.patch.object(docker_control.system_monitor, "memory_taken_by_others", return_value={}),
             mock.patch.object(docker_control.psutil, "virtual_memory", return_value=_fake_vm(31.0)),
             mock.patch.object(docker_control, "list_model_quants", return_value=cached),
         ):
@@ -145,6 +149,29 @@ class MaxContextEstimatorTests(unittest.TestCase):
         self.assertEqual(r_unknown["quant_est_gb"], 29.0)
         self.assertEqual(r_generic["quant_est_gb"], 16.0)
         self.assertEqual(r_generic["model_repo"], "bartowski/Llama-3.3-70B-Instruct-GGUF")
+
+    def test_model_header_and_memory_in_use_change_the_estimate(self):
+        def fit(**extra):
+            return docker_control.fit_context(29.0, _fake_gpu(), 31.0 * 1024**3, 1024, **extra)["raw_max"]
+
+        base = fit()
+        self.assertEqual(fit(bytes_per_token=26 * 1024.0), base)
+        self.assertGreater(fit(bytes_per_token=13 * 1024.0), base)
+        self.assertLess(fit(taken={"vram_mib": 1500.0, "ram_mib": 0.0}), base)
+        self.assertLess(fit(taken={"vram_mib": 0.0, "ram_mib": 25000.0}), base)
+        self.assertEqual(fit(model_max=8192), 8192)
+
+    def test_downloaded_model_header_is_used(self):
+        header = {"general.architecture": "x", "x.context_length": 1048576}
+        with (
+            mock.patch.object(docker_control.system_monitor, "get_gpu_telemetry", new=mock.AsyncMock(return_value=_fake_gpu(True, "big", 98304.0))),
+            mock.patch.object(docker_control.system_monitor, "memory_taken_by_others", return_value={}),
+            mock.patch.object(docker_control.psutil, "virtual_memory", return_value=_fake_vm(256.0)),
+            mock.patch.object(docker_control, "list_model_quants", return_value=[]),
+            mock.patch.object(docker_control, "quant_header", return_value=header),
+        ):
+            res = asyncio.run(docker_control.estimate_max_context("UD-Q3_K_XL", 1024))
+        self.assertEqual((res["model_max_ctx"], res["max_fit_ctx"]), (1048576, 1048576))
 
     def test_settings_and_max_context_endpoints_hide_hf_token(self):
         client = TestClient(app)

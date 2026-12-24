@@ -47,21 +47,40 @@ def _atomic_write_json(path: Path, data: Any) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
 
 
+def _read_profiles(path: Path) -> dict[str, dict[str, Any]] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("repo")}
+
+
+def _backup_file() -> Path:
+    return PROFILES_FILE.with_name(PROFILES_FILE.name + ".bak")
+
+
+def _save_profiles(profiles: dict[str, dict[str, Any]]) -> None:
+    if PROFILES_FILE.is_file():
+        damaged = _read_profiles(PROFILES_FILE) is None
+        target = PROFILES_FILE.with_name(f"{PROFILES_FILE.name}.damaged") if damaged else _backup_file()
+        shutil.copyfile(PROFILES_FILE, target)
+    _atomic_write_json(PROFILES_FILE, profiles)
+
+
 def load_profiles() -> dict[str, dict[str, Any]]:
     if PROFILES_FILE.is_file():
-        try:
-            data = json.loads(PROFILES_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("repo")}
-        except (OSError, ValueError):
-            pass
-        return {}
+        profiles = _read_profiles(PROFILES_FILE)
+        return profiles if profiles is not None else _read_profiles(_backup_file()) or {}
     env = dc.read_env_settings()
     repo = str(env.get("MODEL_REPO") or "").strip()
     profiles: dict[str, dict[str, Any]] = {}
@@ -90,7 +109,7 @@ def _update_profile(repo: str, **fields: Any) -> dict[str, Any]:
         else:
             prof[name] = value
     profiles[_key(repo)] = prof
-    _atomic_write_json(PROFILES_FILE, profiles)
+    _save_profiles(profiles)
     return prof
 
 
@@ -122,6 +141,10 @@ def _set_pending(repo: str, quant: str, manifest: dict[str, Any] | None) -> None
     else:
         pending[quant] = manifest
     _update_profile(repo, pending=pending or None)
+
+
+def pending_oids(repo: str) -> set[str]:
+    return {f["oid"] for manifest in _pending(repo).values() for f in manifest.get("files") or []}
 
 
 def is_pending(repo: str, quant: str) -> bool:
@@ -202,7 +225,7 @@ async def fetch_repo_info(repo: str) -> dict[str, Any]:
             params={"recursive": "true"},
         )
 
-    gguf_meta = meta.get("gguf") if isinstance(meta.get("gguf"), dict) else {}
+    gguf_info = meta.get("gguf") if isinstance(meta.get("gguf"), dict) else {}
     quants: dict[str, dict[str, Any]] = {}
     vision_files: list[dict[str, Any]] = []
     for item in tree if isinstance(tree, list) else []:
@@ -235,7 +258,8 @@ async def fetch_repo_info(repo: str) -> dict[str, Any]:
     info = {
         "repo": repo_id,
         "rev": rev,
-        "arch": str(gguf_meta.get("architecture") or "") or None,
+        "arch": str(gguf_info.get("architecture") or "") or None,
+        "max_ctx": int(gguf_info.get("context_length") or 0) or None,
         "quants": sorted(quants.values(), key=lambda q: q["size_bytes"]),
         "vision": min(vision_files, key=_vision_rank) if vision_files else None,
     }
@@ -272,9 +296,10 @@ async def lookup(ref: str) -> dict[str, Any]:
     settings = dc.read_env_settings()
     fit_target = int(settings.get("VRAM_FIT_TARGET_MIB") or 0)
     models_dir = dc.resolve_models_dir()
-    gpu, vm, cached = await asyncio.gather(
+    gpu, vm, taken, cached = await asyncio.gather(
         system_monitor.get_gpu_telemetry(),
         asyncio.to_thread(psutil.virtual_memory),
+        asyncio.to_thread(system_monitor.memory_taken_by_others),
         asyncio.to_thread(dc._discover_hf_cache_quants, models_dir, repo),
     )
     pending = _pending(repo)
@@ -283,7 +308,7 @@ async def lookup(ref: str) -> dict[str, Any]:
     quants = []
     for q in info["quants"]:
         size_gb = q["size_bytes"] / (1024**3)
-        fit = dc.fit_context(size_gb, gpu, float(vm.total), fit_target)
+        fit = dc.fit_context(size_gb, gpu, float(vm.total), fit_target, model_max=info["max_ctx"], taken=taken)
         fits = size_gb <= budget_gb and fit["raw_max"] >= dc.MIN_CTX
         local = cached.get(q["id"])
         if local and local.get("complete") and q["id"] not in pending:
@@ -624,6 +649,10 @@ def _wanted_vision_file(repo: str) -> str:
 def _apply_vision(repo: str) -> None:
     if _is_active(repo):
         dc.write_env_settings({"MMPROJ_FILE": _wanted_vision_file(repo)})
+
+
+def server_choices(repo: str) -> dict[str, str]:
+    return {"LLAMA_EXTRA_ARGS": get_profile(repo).get("extra_args") or "", "MMPROJ_FILE": _wanted_vision_file(repo)}
 
 
 async def set_vision(repo: str, enabled: bool) -> dict[str, Any]:

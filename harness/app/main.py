@@ -5,10 +5,11 @@ import signal
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Awaitable
+from urllib.parse import quote
 
 import psutil
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -39,7 +40,7 @@ from .docker_control import (
     stream_llama_logs,
     write_env_settings,
 )
-from .llm_client import get_llama_status, nearest_effort, stream_chat_completion, tokenize_texts
+from .llm_client import get_llama_status, get_llama_usage, nearest_effort, stream_chat_completion, tokenize_texts
 from .file_extract import MAX_UPLOAD_BYTES, extract_text_from_bytes
 from .system_monitor import (
     ProtectedProcessError,
@@ -61,6 +62,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 _last_activity_ts: float = time.monotonic()
 _active_chats: int = 0
 CHECKPOINT_SECONDS = 5.0
+HEARTBEAT_SECONDS = 5.0
 _idle_monitor_task: asyncio.Task[None] | None = None
 
 
@@ -69,20 +71,31 @@ def _touch_activity() -> None:
     _last_activity_ts = time.monotonic()
 
 
+_seen_usage: int | None = None
+
+
+async def _stop_if_idle() -> None:
+    global _seen_usage
+    idle_mins = int(get_runtime_config().get("idle_stop_minutes", 0) or 0)
+    if idle_mins <= 0 or _active_chats > 0 or compare.is_running():
+        return
+    usage = await get_llama_usage()
+    if usage:
+        if usage["busy"] or (_seen_usage is not None and usage["tokens"] != _seen_usage):
+            _touch_activity()
+        _seen_usage = usage["tokens"]
+    if time.monotonic() - _last_activity_ts >= idle_mins * 60:
+        docker_st = await get_container_status()
+        if docker_st.get("running"):
+            await stop_llama()
+            _touch_activity()
+
+
 async def _idle_auto_stop_loop() -> None:
     while True:
         try:
             await asyncio.sleep(30.0)
-            cfg = get_runtime_config()
-            idle_mins = int(cfg.get("idle_stop_minutes", 0) or 0)
-            if idle_mins <= 0 or _active_chats > 0 or compare.is_running():
-                continue
-            elapsed = time.monotonic() - _last_activity_ts
-            if elapsed >= idle_mins * 60:
-                docker_st = await get_container_status()
-                if docker_st.get("running"):
-                    await stop_llama()
-                    _touch_activity()
+            await _stop_if_idle()
         except asyncio.CancelledError:
             break
         except Exception:
@@ -96,7 +109,7 @@ async def lifespan(_app: FastAPI):
     await db.init_db()
     _touch_activity()
     _idle_monitor_task = asyncio.create_task(_idle_auto_stop_loop())
-    await compare.recover()
+    compare.recover()
     try:
         yield
     finally:
@@ -322,6 +335,16 @@ async def index():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+async def _server_download(models: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = get_runtime_config()
+    return await get_download_progress(
+        model_repo=cfg["model_repo"],
+        active_quant=cfg["model_quant"],
+        models_catalog=models,
+        skip_oids=await asyncio.to_thread(model_library.pending_oids, cfg["model_repo"]),
+    )
+
+
 @app.get("/api/status")
 async def api_status():
     cfg = get_runtime_config()
@@ -338,13 +361,10 @@ async def api_status():
     if llama.get("state") != "ready":
         d_state = docker.get("state")
         image = image_download()
-        failed = d_state == "restarting" or (
-            d_state == "exited" and docker.get("status_text") not in ("Exited", "Exited (0)")
-        )
         if image["active"]:
             llama["state"] = "loading"
             llama["detail"] = "Downloading the Docker image for llama-server. It is several GB and only needed once."
-        elif failed:
+        elif docker.get("failed"):
             llama["state"] = "offline"
             err = await last_start_error()
             llama["detail"] = f"llama-server failed to start: {err}" if err else "llama-server failed to start. Open the logs."
@@ -356,11 +376,7 @@ async def api_status():
             llama["detail"] = "llama-server unreachable (Docker daemon unavailable)."
         elif docker.get("running"):
             try:
-                prog = await get_download_progress(
-                    model_repo=cfg["model_repo"],
-                    active_quant=cfg["model_quant"],
-                    models_catalog=models,
-                )
+                prog = await _server_download(models)
                 if prog.get("active"):
                     download = prog
                     llama["detail"] = prog["summary"]
@@ -399,7 +415,6 @@ async def api_status():
         "presets": await _presets_list(),
         "harness_settings": await harness_settings.harness_snapshot(),
         "tool_groups": TOOL_GROUPS,
-        "workspace_count": len(list_workspace_files()),
         "models": models,
         "sandbox": sandbox_summary,
     }
@@ -445,7 +460,7 @@ async def api_docker_restart():
 async def api_docker_logs(tail: int = Query(default=200, ge=1, le=2000)):
     async def log_stream() -> AsyncGenerator[str, None]:
         try:
-            async for line in stream_llama_logs(tail=tail):
+            async for line in stream_llama_logs(tail=tail, get_progress=_server_download):
                 yield _sse("log", {"line": line})
             yield _sse("done", {"message": "Log stream ended"})
         except asyncio.CancelledError:
@@ -833,10 +848,12 @@ async def api_export_conversation(conv_id: str):
     assistant_label = get_runtime_config().get("model_alias") or "Assistant"
     md = db.export_markdown(conv, assistant_label=assistant_label)
     safe_title = "".join(c if c.isalnum() or c in "-_" else "_" for c in conv["title"])[:40]
+    ascii_title = safe_title if safe_title.isascii() and safe_title else conv_id
+    names = f"filename=\"{ascii_title}.md\"; filename*=UTF-8''{quote(safe_title or conv_id)}.md"
     return PlainTextResponse(
         content=md,
         media_type="text/markdown",
-        headers={"Content-Disposition": f'attachment; filename="{safe_title or conv_id}.md"'},
+        headers={"Content-Disposition": f"attachment; {names}"},
     )
 
 
@@ -863,22 +880,54 @@ async def api_conversation_context(conv_id: str, req: ContextUsageReq | None = N
     return await _usage(conv, req, req.draft_text, req.draft_attachments)
 
 
+async def _patient(work: Awaitable[dict[str, Any]]) -> Response:
+    _touch_activity()
+    task = asyncio.ensure_future(work)
+    try:
+        await asyncio.wait({task}, timeout=HEARTBEAT_SECONDS)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if task.done():
+        try:
+            return JSONResponse(task.result())
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+
+    async def body() -> AsyncGenerator[str, None]:
+        try:
+            while not task.done():
+                _touch_activity()
+                yield " "
+                await asyncio.wait({task}, timeout=HEARTBEAT_SECONDS)
+            try:
+                out = task.result()
+            except Exception as exc:
+                out = {"failed": 503, "detail": str(exc) or type(exc).__name__}
+            yield json.dumps(out, ensure_ascii=False)
+        finally:
+            task.cancel()
+
+    return StreamingResponse(body(), media_type="application/json", headers=_SSE_HEADERS)
+
+
 @app.post("/api/conversations/{conv_id}/compact/analyze")
 async def api_compact_analyze(conv_id: str, req: CompactAnalyzeReq | None = None):
     _refuse_while_comparing()
     conv = await _conv_or_404(conv_id)
 
     req = req or CompactAnalyzeReq()
-    usage = await _usage(conv, req, req.draft_text, req.draft_attachments)
-    try:
+
+    async def work() -> dict[str, Any]:
+        usage = await _usage(conv, req, req.draft_text, req.draft_attachments)
         analysis = await analyze_conversation_threads(
             usage,
             custom_instructions=req.custom_instructions,
             conv=conv,
         )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-    return {**analysis, "context": usage}
+        return {**analysis, "context": usage}
+
+    return await _patient(work())
 
 
 @app.post("/api/conversations/{conv_id}/compact/preview")
@@ -886,8 +935,8 @@ async def api_compact_preview(conv_id: str, req: CompactPreviewReq):
     _refuse_while_comparing()
     conv = await _conv_or_404(conv_id)
 
-    usage = await _usage(conv, req)
-    try:
+    async def work() -> dict[str, Any]:
+        usage = await _usage(conv, req)
         preview = await generate_compaction_preview(
             usage,
             [t.model_dump() for t in req.threads],
@@ -896,9 +945,9 @@ async def api_compact_preview(conv_id: str, req: CompactPreviewReq):
             custom_instructions=req.custom_instructions,
             conv=conv,
         )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-    return {**preview, "context": usage}
+        return {**preview, "context": usage}
+
+    return await _patient(work())
 
 
 @app.post("/api/conversations/{conv_id}/compact/apply")

@@ -708,8 +708,17 @@ async def _run_entry(entry: dict[str, Any], repeats: int, live: Live) -> None:
         _store_result(result)
 
 
+def _env_to_restore(restore: dict[str, Any]) -> dict[str, str]:
+    env = dict(restore["env"])
+    before = restore.get("choices")
+    if before:
+        now = model_library.server_choices(env["MODEL_REPO"])
+        env.update({key: now[key] for key in now if now[key] != before.get(key)})
+    return env
+
+
 async def _restore(restore: dict[str, Any], restart: bool) -> None:
-    dc.write_env_settings(restore["env"])
+    dc.write_env_settings(_env_to_restore(restore))
     if restart:
         await (dc.restart_llama() if restore["running"] else dc.stop_llama())
     _set_restore(None)
@@ -757,10 +766,14 @@ async def start(entries: list[dict[str, Any]], repeats: int) -> None:
                 "model_file": model_file,
             }
         )
+    env = dc.read_env_settings()
+    restore = {
+        "env": {k: env[k] for k in _ENV_KEYS},
+        "choices": await asyncio.to_thread(model_library.server_choices, env["MODEL_REPO"]),
+        "running": container["running"],
+    }
     if is_running():
         raise ValueError("Compare is already running")
-    env = dc.read_env_settings()
-    restore = {"env": {k: env[k] for k in _ENV_KEYS}, "running": container["running"]}
     _set_restore(restore)
     _restart_after = True
     _progress.clear()
@@ -794,7 +807,14 @@ async def stop(restart: bool = True) -> None:
         await asyncio.wait({_task})
 
 
-async def recover() -> None:
+async def _finish_recovery() -> None:
+    if (await dc.get_container_status())["running"]:
+        await dc.restart_llama()
+    _set_restore(None)
+
+
+def recover() -> None:
+    global _task
     data = _load()
     stale = [r for r in data["results"] if r.get("state") == "running"]
     for result in stale:
@@ -802,8 +822,18 @@ async def recover() -> None:
     if stale:
         _save(data)
     if data["restore"]:
-        running = (await dc.get_container_status())["running"]
-        dc.write_env_settings(data["restore"]["env"])
-        if running:
-            await dc.restart_llama()
-        _set_restore(None)
+        env = _env_to_restore(data["restore"])
+        dc.write_env_settings(env)
+        _progress.clear()
+        _progress.update(
+            phase="restoring",
+            entry=1,
+            entries=1,
+            model=f"{env['MODEL_ALIAS']} {env['MODEL_QUANT']}",
+            task="",
+            task_index=0,
+            tasks=len(ALL_TASKS),
+            run=0,
+            repeats=1,
+        )
+        _task = asyncio.create_task(_finish_recovery())

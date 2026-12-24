@@ -113,7 +113,7 @@ class WorkbenchGitTests(HostGitTests):
 
     def test_planted_programs_never_run_on_host(self) -> None:
         operations = {
-            "status": lambda name, repo: sandbox.get_sandbox_summary(),
+            "status": lambda name, repo: sandbox.get_sandbox_status(),
             "handoff": lambda name, repo: sandbox.sandbox_handoff(name, "s", True, "ok"),
             "diff": lambda name, repo: sandbox.get_handoff_diff(name),
             "merge": lambda name, repo: sandbox.merge_handoff(name, confirm=True),

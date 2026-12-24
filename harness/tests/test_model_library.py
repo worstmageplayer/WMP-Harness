@@ -137,6 +137,18 @@ class ModelLibraryTests(unittest.TestCase):
 
         asyncio.run(go())
 
+    def test_damaged_model_list_falls_back_to_the_copy(self) -> None:
+        path = model_library.PROFILES_FILE
+        path.parent.mkdir(exist_ok=True)
+        for flags in ("--x 1", "--x 2", "--x 3"):
+            model_library.set_extra_args(REPO, flags)
+        path.write_text('{"half', encoding="utf-8")
+        self.assertEqual(model_library.get_profile(REPO)["extra_args"], "--x 2")
+        model_library.set_extra_args(REPO, "--x 4")
+        self.assertEqual(model_library.get_profile(REPO)["extra_args"], "--x 4")
+        self.assertEqual(path.with_name("models.json.damaged").read_text(encoding="utf-8"), '{"half')
+        self.assertEqual(model_library._read_profiles(model_library._backup_file())[model_library._key(REPO)]["extra_args"], "--x 2")
+
     def _row(self, quant: str) -> dict:
         rows = model_library.library_rows(docker_control.get_models_catalog())
         return next(r for r in rows if r["quant"] == quant)

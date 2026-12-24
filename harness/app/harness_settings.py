@@ -499,6 +499,11 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32]
 
 
+def _new_preset_id(name: str, taken: dict[str, Any]) -> str:
+    base = f"custom-{_slug(name) or hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}"
+    return next(pid for pid in (base, *(f"{base}-{n}" for n in range(2, len(taken) + 3))) if pid not in taken)
+
+
 async def save_preset(
     conv_id: str | None,
     name: str,
@@ -519,8 +524,8 @@ async def save_preset(
         if not conv:
             raise SettingError("Chat not found")
         snap = await chat_snapshot(conv)
-    slug = _slug(name) or hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
-    pid = f"custom-{slug}"
+    customs = await custom_presets()
+    pid = next((k for k, p in customs.items() if p["name"].lower() == name.lower()), None) or _new_preset_id(name, customs)
     preset = {
         "id": pid,
         "name": name,
@@ -530,7 +535,6 @@ async def save_preset(
         "default_tools": list(snap["enabled_tools"]),
         "system_prompt": snap["system_prompt"],
     }
-    customs = await custom_presets()
     old = customs.get(pid)
     status = "pending" if source == "model" else "applied"
     change = await db.add_setting_change(
@@ -572,7 +576,28 @@ async def delete_preset(preset_id: str) -> bool:
     customs = await custom_presets()
     if preset_id not in customs:
         return False
-    await _write_presets({preset_id: None})
+    before: dict[str, Any] = {"presets": {preset_id: customs[preset_id]}}
+    after: dict[str, Any] = {"presets": {preset_id: None}}
+    if await db.get_app_setting("default_preset", "thinking") == preset_id:
+        before["harness"], after["harness"] = {"default_preset": preset_id}, {"default_preset": "thinking"}
+    await _write_presets(after["presets"])
+    await db.add_setting_change(
+        conversation_id=None,
+        status="applied",
+        source="user",
+        reason="",
+        items=[{
+            "scope": "harness",
+            "name": "delete_preset",
+            "label": "Delete preset",
+            "old": customs[preset_id]["name"],
+            "new": "",
+            "confirm": False,
+            "note": "",
+        }],
+        before=before,
+        after=after,
+    )
     return True
 
 

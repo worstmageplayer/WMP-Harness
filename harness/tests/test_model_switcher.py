@@ -1,6 +1,8 @@
 import asyncio
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -254,6 +256,18 @@ class ModelSwitcherTests(unittest.TestCase):
             self.assertEqual(prog["current_file"], "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
             self.assertIn("50.0%", prog["summary"])
             self.assertIn("shard 2/2", prog["summary"])
+
+            part = blobs_dir / "oid_shard1.downloadInProgress"
+            for name, skip, age in (("own download", {"oid_shard1"}, 0), ("left over", set(), 600)):
+                with self.subTest(name):
+                    os.utime(part, (time.time() - age,) * 2)
+                    prog = asyncio.run(
+                        docker_control.get_download_progress(
+                            models_dir=self.models_dir, model_repo="unsloth/Qwen4-35B-A3B-GGUF", active_quant="UD-Q4_K_XL", skip_oids=skip
+                        )
+                    )
+                    self.assertFalse(prog["active"])
+            os.utime(part)
 
         # Offline fallback when HF tree API returns None
         docker_control._download_speed_samples.clear()

@@ -309,13 +309,30 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
             await compare.start([self._entry("Q9")], 1)
         self.assertEqual(self.switched, [])
 
+    async def test_flags_and_images_changed_meanwhile_are_kept(self) -> None:
+        before = {"LLAMA_EXTRA_ARGS": "--x 1", "MMPROJ_FILE": ""}
+        restore = {"env": ENV, "choices": before, "running": True}
+        for now, expected in (
+            (before, ENV),
+            ({**before, "LLAMA_EXTRA_ARGS": "--x 2"}, {**ENV, "LLAMA_EXTRA_ARGS": "--x 2"}),
+            ({**before, "MMPROJ_FILE": "eyes.gguf"}, {**ENV, "MMPROJ_FILE": "eyes.gguf"}),
+        ):
+            with self.subTest(now=now), mock.patch.object(compare.model_library, "server_choices", lambda repo: now):
+                self.assertEqual(compare._env_to_restore(restore), expected)
+        self.assertEqual(compare._env_to_restore({"env": ENV, "running": True}), ENV)
+
     async def test_model_is_put_back_after_a_crash(self) -> None:
         compare._save({"results": [{"id": "r", "state": "running"}], "restore": {"env": ENV, "running": True}})
         self.env["MODEL_QUANT"] = "Q2"
-        await compare.recover()
+        compare.recover()
+        self.assertEqual((self.env, self.restarts), (ENV, 0))
+        self.assertTrue(compare.is_running())
+        self.assertEqual(compare.snapshot()["progress"]["phase"], "restoring")
+        await compare._task
         self.assertEqual((self.env, self.restarts), (ENV, 1))
         self.assertEqual(compare.snapshot()["results"][0]["state"], "stopped")
-        await compare.recover()
+        compare.recover()
+        self.assertFalse(compare.is_running())
         self.assertEqual(self.restarts, 1)
 
 

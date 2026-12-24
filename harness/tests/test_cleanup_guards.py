@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 import httpx
 
@@ -34,6 +35,7 @@ class DockerStatusShapeTests(unittest.TestCase):
         self.assertEqual(
             self._status(127, "", "Command not found: docker"),
             {
+                "failed": False,
                 "state": "docker_unavailable",
                 "running": False,
                 "available": False,
@@ -49,6 +51,7 @@ class DockerStatusShapeTests(unittest.TestCase):
         self.assertEqual(
             self._status(1, "", "Error: No such object: wmp-llama-server"),
             {
+                "failed": False,
                 "state": "not_created",
                 "running": False,
                 "available": True,
@@ -64,6 +67,7 @@ class DockerStatusShapeTests(unittest.TestCase):
         self.assertEqual(
             self._status(2, "", ""),
             {
+                "failed": False,
                 "state": "docker_unavailable",
                 "running": False,
                 "available": False,
@@ -79,6 +83,7 @@ class DockerStatusShapeTests(unittest.TestCase):
         self.assertEqual(
             self._status(0, "not json", ""),
             {
+                "failed": False,
                 "state": "docker_unavailable",
                 "running": False,
                 "available": False,
@@ -99,6 +104,7 @@ class DockerStatusShapeTests(unittest.TestCase):
         self.assertEqual(
             self._status(0, json.dumps(payload), ""),
             {
+                "failed": True,
                 "state": "exited",
                 "running": False,
                 "available": True,
@@ -109,6 +115,91 @@ class DockerStatusShapeTests(unittest.TestCase):
                 "started_at": "x",
             },
         )
+
+    def test_only_real_failures_count_as_failed(self):
+        for code, restarts, failed in ((0, 0, False), (1, 0, True), (137, 0, False), (255, 0, False), (137, 3, True)):
+            with self.subTest(code=code, restarts=restarts):
+                payload = {"State": {"Status": "exited", "ExitCode": code}, "RestartCount": restarts}
+                self.assertEqual(self._status(0, json.dumps(payload), "")["failed"], failed)
+
+
+class PatientAnswerTests(unittest.IsolatedAsyncioTestCase):
+    async def _body(self, work) -> tuple[object, str]:
+        with mock.patch.object(main, "HEARTBEAT_SECONDS", 0.02):
+            res = await main._patient(work)
+            chunks = [res.body.decode()] if hasattr(res, "body") else [chunk async for chunk in res.body_iterator]
+        return res, "".join(chunks)
+
+    async def test_quick_answers_and_errors_keep_their_status(self):
+        async def ok():
+            return {"n": 1}
+
+        async def broken():
+            raise RuntimeError("model is off")
+
+        self.assertEqual(json.loads((await self._body(ok()))[1]), {"n": 1})
+        with self.assertRaises(main.HTTPException) as caught:
+            await self._body(broken())
+        self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "model is off"))
+
+    async def test_slow_answers_stay_alive_and_still_parse(self):
+        async def slow(fail: bool):
+            await asyncio.sleep(0.1)
+            if fail:
+                raise RuntimeError("model stopped")
+            return {"n": 1}
+
+        for fail, expected in ((False, {"n": 1}), (True, {"failed": 503, "detail": "model stopped"})):
+            with self.subTest(fail=fail):
+                _, text = await self._body(slow(fail))
+                self.assertTrue(text.startswith("  "))
+                self.assertEqual(json.loads(text), expected)
+
+    async def test_leaving_stops_the_work(self):
+        stopped = asyncio.Event()
+
+        async def endless():
+            try:
+                await asyncio.sleep(60)
+            finally:
+                stopped.set()
+
+        with mock.patch.object(main, "HEARTBEAT_SECONDS", 0.02):
+            res = await main._patient(endless())
+            stream = res.body_iterator
+            await anext(stream)
+            await stream.aclose()
+            await asyncio.wait_for(stopped.wait(), 1)
+
+
+class IdleStopTests(unittest.IsolatedAsyncioTestCase):
+    async def _check(self, usages, idle_for=3600.0) -> int:
+        stop = mock.AsyncMock()
+        with (
+            mock.patch.object(main, "get_runtime_config", lambda: {"idle_stop_minutes": 15}),
+            mock.patch.object(main, "get_llama_usage", mock.AsyncMock(side_effect=usages)),
+            mock.patch.object(main, "get_container_status", mock.AsyncMock(return_value={"running": True})),
+            mock.patch.object(main, "stop_llama", stop),
+            mock.patch.object(main, "_seen_usage", None),
+            mock.patch.object(main, "_active_chats", 0),
+            mock.patch.object(main, "_last_activity_ts", main.time.monotonic()),
+        ):
+            for _ in usages:
+                main._last_activity_ts = main.time.monotonic() - idle_for
+                await main._stop_if_idle()
+        return stop.await_count
+
+    async def test_other_apps_keep_the_model_running(self):
+        quiet = {"busy": False, "tokens": 10}
+        for name, usages, stops in (
+            ("quiet", [quiet], 1),
+            ("answering another app", [{"busy": True, "tokens": 10}], 0),
+            ("used since the last look", [{"busy": True, "tokens": 10}, {"busy": False, "tokens": 90}], 0),
+            ("no metrics", [None], 1),
+        ):
+            with self.subTest(name):
+                self.assertEqual(await self._check(usages), stops)
+        self.assertEqual(await self._check([quiet], idle_for=60.0), 0)
 
 
 class ComposeActionTests(unittest.TestCase):
@@ -369,7 +460,7 @@ class RouteGuardTests(unittest.TestCase):
             restart.assert_not_called()
 
     def test_log_stream_headers(self):
-        async def fake_logs(tail=200):
+        async def fake_logs(tail=200, get_progress=None):
             yield "line one"
 
         with mock.patch.object(main, "stream_llama_logs", fake_logs):
@@ -378,6 +469,16 @@ class RouteGuardTests(unittest.TestCase):
         self.assertEqual(res.headers["x-accel-buffering"], "no")
         self.assertIn('event: log\ndata: {"line": "line one"}', res.text)
         self.assertIn("event: done", res.text)
+
+    def test_export_works_for_every_alphabet(self):
+        for title, ascii_part in (("Plan A", "Plan_A.md"), ("日本語の質問", None), ("Привет", None)):
+            with self.subTest(title=title):
+                cid = self.client.post("/api/conversations", json={"title": title}).json()["id"]
+                res = self.client.get(f"/api/conversations/{cid}/export")
+                self.assertEqual(res.status_code, 200)
+                header = res.headers["content-disposition"]
+                self.assertIn(f'filename="{ascii_part or cid + ".md"}"', header)
+                self.assertIn(f"filename*=UTF-8''{quote(title.replace(' ', '_'))}.md", header)
 
     def test_empty_kill_request_is_400(self):
         res = self.client.post("/api/system/kill", json={"pids": []})

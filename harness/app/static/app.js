@@ -81,6 +81,7 @@ const state = {
     previewing: false,
     applying: false,
     offlineError: null,
+    request: null,
     threads: [],
     questions: [],
     answers: {},
@@ -4806,9 +4807,23 @@ function setCompactFootStatus(id, text, isError = false) {
   if (isError) el.insertAdjacentHTML("afterbegin", iconSvg("circle-alert"));
 }
 
+async function postCompact(step, body, request) {
+  const res = await postJson(`/api/conversations/${state.activeConvId}/compact/${step}`, body, { signal: request.signal });
+  const data = await res.json().catch(() => {
+    throw new Error("The harness stopped answering");
+  });
+  if (res.ok && !data.failed) return data;
+  const err = new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+  err.status = data.failed || res.status;
+  throw err;
+}
+
 async function openCompactModal() {
   if (!state.activeConvId) return;
   const cm = state.compactModal;
+  const request = new AbortController();
+  cm.request?.abort();
+  cm.request = request;
   cm.open = true;
   cm.step = 1;
   cm.fullConvOpen = false;
@@ -4835,6 +4850,7 @@ async function openCompactModal() {
   $("#compact-modal").classList.remove("hidden");
 
   await refreshContextUsage();
+  if (request.signal.aborted) return;
   renderCompactModalHeaderAndBreakdown();
 
   const turns = (state.contextUsage && state.contextUsage.active_turns) || [];
@@ -4853,6 +4869,7 @@ async function openCompactModal() {
 }
 
 function closeCompactModal() {
+  state.compactModal.request?.abort();
   state.compactModal.open = false;
   $("#compact-modal").classList.add("hidden");
 }
@@ -4966,6 +4983,7 @@ function renderCompactStep1() {
 async function runPass1Analyze() {
   if (!state.activeConvId || state.compactModal.analyzing) return;
   const cm = state.compactModal;
+  const request = cm.request;
   cm.analyzing = true;
   cm.offlineError = null;
   setCompactModalStep(1);
@@ -4977,19 +4995,13 @@ async function runPass1Analyze() {
   updateCompactTriageSummary();
 
   try {
-    const res = await postJson(`/api/conversations/${state.activeConvId}/compact/analyze`, {
+    const data = await postCompact("analyze", {
       system_prompt: $("#system-prompt-input")?.value ?? "",
       enabled_tools: [...state.enabledTools],
       draft_text: $("#prompt-input")?.value ?? "",
       draft_attachments: state.attachments || [],
       custom_instructions: $("#compact-custom-instructions")?.value ?? cm.customInstructions ?? "",
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const detail = extractErrorDetail(data, `HTTP ${res.status}`);
-      cm.offlineError = res.status === 503 ? detail : null;
-      throw new Error(detail);
-    }
+    }, request);
 
     if (data.context) {
       state.contextUsage = data.context;
@@ -5007,14 +5019,18 @@ async function runPass1Analyze() {
     $("#compact-step1-content").classList.remove("hidden");
     renderCompactStep1();
   } catch (err) {
+    if (request.signal.aborted) return;
+    cm.offlineError = err.status === 503 ? err.message : null;
     cm.threads = [];
     $("#compact-offline-detail").textContent = cm.offlineError || `Couldn't analyse this chat. ${err.message}`;
     $("#compact-offline-notice").classList.remove("hidden");
   } finally {
-    cm.analyzing = false;
     stopClock();
-    $("#btn-compact-reanalyze").disabled = false;
-    updateCompactTriageSummary();
+    if (cm.request === request) {
+      cm.analyzing = false;
+      $("#btn-compact-reanalyze").disabled = false;
+      updateCompactTriageSummary();
+    }
   }
 }
 
@@ -5087,6 +5103,7 @@ function renderCompactStep2(preview) {
 async function runPass2Preview() {
   const cm = state.compactModal;
   if (!state.activeConvId || cm.previewing || !cm.threads.length) return;
+  const request = cm.request;
 
   cm.previewing = true;
   cm.customInstructions = $("#compact-custom-instructions")?.value ?? "";
@@ -5100,7 +5117,7 @@ async function runPass2Preview() {
   let ok = false;
 
   try {
-    const res = await postJson(`/api/conversations/${state.activeConvId}/compact/preview`, {
+    const data = await postCompact("preview", {
       threads: cm.threads.map((th) => ({
         id: th.id,
         title: th.title,
@@ -5114,11 +5131,7 @@ async function runPass2Preview() {
       custom_instructions: cm.customInstructions || "",
       system_prompt: $("#system-prompt-input")?.value ?? "",
       enabled_tools: [...state.enabledTools],
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
-    }
+    }, request);
 
     cm.preview = data;
     cm.editedSections = (data.sections || []).map((s) => ({ ...s }));
@@ -5126,19 +5139,24 @@ async function runPass2Preview() {
     renderCompactStep2(data);
     ok = true;
   } catch (err) {
+    if (request.signal.aborted) return;
     setCompactModalStep(1);
     setCompactFootStatus("#compact-triage-summary", `Couldn't write the summary. ${err.message}`, true);
   } finally {
-    cm.previewing = false;
     stopClock();
-    $("#btn-compact-back").disabled = false;
-    $("#btn-compact-apply").disabled = !ok;
+    if (cm.request === request) {
+      cm.previewing = false;
+      $("#btn-compact-back").disabled = false;
+      $("#btn-compact-apply").disabled = !ok;
+    }
   }
 }
 
 async function applyCompactionFromModal() {
   const cm = state.compactModal;
   if (!state.activeConvId || cm.applying || !cm.preview) return;
+  const convId = state.activeConvId;
+  const request = cm.request;
 
   cm.applying = true;
   const applyBtn = $("#btn-compact-apply");
@@ -5166,6 +5184,7 @@ async function applyCompactionFromModal() {
       throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
     }
 
+    if (state.activeConvId !== convId) return;
     const conv = data.conversation || {};
     state.activeCompaction = conv.active_compaction || data.compaction || null;
     state.settingChanges = conv.setting_changes || {};
@@ -5177,13 +5196,15 @@ async function applyCompactionFromModal() {
       await refreshContextUsage();
     }
 
-    closeCompactModal();
+    if (cm.request === request) closeCompactModal();
   } catch (err) {
-    setCompactFootStatus("#compact-apply-status", `Couldn't apply it. ${err.message}`, true);
+    if (cm.request === request) setCompactFootStatus("#compact-apply-status", `Couldn't apply it. ${err.message}`, true);
   } finally {
-    cm.applying = false;
-    applyBtn.disabled = false;
-    backBtn.disabled = false;
+    if (cm.request === request) {
+      cm.applying = false;
+      applyBtn.disabled = false;
+      backBtn.disabled = false;
+    }
   }
 }
 

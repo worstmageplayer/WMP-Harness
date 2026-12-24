@@ -132,6 +132,25 @@ async def get_llama_status() -> dict[str, Any]:
     return info
 
 
+_BUSY = "llamacpp:requests_processing"
+_TOKENS = ("llamacpp:prompt_tokens_total", "llamacpp:tokens_predicted_total")
+
+
+async def get_llama_usage() -> dict[str, Any] | None:
+    base_url = get_runtime_config()["llama_base_url"]
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            resp = await client.get(f"{base_url}/metrics")
+        values = {
+            parts[0]: float(parts[1]) for parts in map(str.split, resp.text.splitlines()) if len(parts) == 2 and parts[0] in (_BUSY, *_TOKENS)
+        }
+    except (httpx.HTTPError, ValueError):
+        return None
+    if resp.status_code != 200 or not values:
+        return None
+    return {"busy": values.get(_BUSY, 0) > 0, "tokens": int(sum(values.get(name, 0) for name in _TOKENS))}
+
+
 async def stream_chat_completion(
     messages: list[dict[str, Any]],
     *,
@@ -391,6 +410,7 @@ async def chat_completion_once(
     temperature: float = 0.2,
     max_tokens: int = 4096,
     enable_thinking: bool = False,
+    wait_seconds: float = 300.0,
 ) -> str:
     """
     Run a single non-streaming completion against llama-server /v1/chat/completions.
@@ -408,12 +428,14 @@ async def chat_completion_once(
         "chat_template_kwargs": {"enable_thinking": enable_thinking},
     }
 
-    timeout = httpx.Timeout(connect=5.0, read=300.0, write=30.0, pool=10.0)
+    timeout = httpx.Timeout(connect=5.0, read=wait_seconds, write=30.0, pool=10.0)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(f"{llama_base_url}/v1/chat/completions", json=payload)
+    except httpx.ReadTimeout as exc:
+        raise RuntimeError(f"The model didn't finish within {wait_seconds / 60:.0f} minutes") from exc
     except httpx.RequestError as exc:
-        raise RuntimeError(f"llama-server is unreachable: {exc}") from exc
+        raise RuntimeError(f"llama-server is unreachable: {str(exc) or type(exc).__name__}") from exc
 
     if resp.status_code != 200:
         raise RuntimeError(f"llama-server error ({resp.status_code}): {resp.text[:500]}")
