@@ -15,8 +15,9 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import chat_titles, database as db, llm_client, main
+from app import activity, agent, chat_titles, database as db, llm_client
 from app.main import app
+from app.routes import chats
 
 
 class CleanTitleTests(unittest.TestCase):
@@ -135,7 +136,7 @@ class AutoTitleFlowTests(_DbCase):
         return conv
 
     def _auto_title(self, conv_id, gen):
-        with mock.patch.object(main, "generate_title", gen):
+        with mock.patch.object(chats, "generate_title", gen):
             res = self.client.post(f"/api/conversations/{conv_id}/auto-title")
         self.assertEqual(res.status_code, 200, res.text)
         return res.json()
@@ -195,7 +196,7 @@ class AutoTitleFlowTests(_DbCase):
     def test_skips_while_a_reply_is_streaming(self):
         conv = self._conv_with_exchange()
         gen = mock.AsyncMock(return_value="x")
-        with mock.patch.object(main, "_active_chats", 1):
+        with mock.patch.object(activity, "_running_chats", 1):
             self.assertFalse(self._auto_title(conv["id"], gen)["generated"])
         gen.assert_not_awaited()
 
@@ -218,7 +219,7 @@ class AutoTitleFlowTests(_DbCase):
                 "raw_thinking": "", "finish_reason": "stop", "tool_calls": [], "metrics": {},
             }
 
-        with mock.patch.object(main, "stream_chat_completion", fake_stream):
+        with mock.patch.object(agent, "stream_chat_completion", fake_stream):
             res = self.client.post(
                 f"/api/conversations/{conv['id']}/chat",
                 json={"message": "Explain   rust lifetimes", "preset": "thinking"},

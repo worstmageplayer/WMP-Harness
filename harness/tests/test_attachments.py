@@ -14,8 +14,9 @@ if str(HARNESS_DIR) not in sys.path:
 from fastapi.testclient import TestClient
 
 from app import database as db
-from app import file_extract, main, tools
+from app import agent, file_extract, tools
 from app.main import app
+from app.routes import workspace
 
 
 def _make_pdf(pages: list[str]) -> bytes:
@@ -177,7 +178,7 @@ class AttachmentEndpointTests(unittest.TestCase):
         self.assertIn("Quarterly revenue summary", data["content"])
 
     def test_extract_endpoint_rejects_oversized_file(self):
-        with mock.patch.object(main, "MAX_UPLOAD_BYTES", 64):
+        with mock.patch.object(workspace, "MAX_UPLOAD_BYTES", 64):
             resp = self.client.post(
                 "/api/attachments/extract",
                 files={"file": ("huge.txt", b"x" * 100, "text/plain")},
@@ -208,7 +209,7 @@ class AttachmentEndpointTests(unittest.TestCase):
                 "metrics": {"completion_tokens": 2, "prompt_tokens": 10},
             }
 
-        with mock.patch.object(main, "stream_chat_completion", side_effect=fake_stream):
+        with mock.patch.object(agent, "stream_chat_completion", side_effect=fake_stream):
             resp = self.client.post(
                 f"/api/conversations/{conv['id']}/chat",
                 json={

@@ -17,7 +17,10 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
 - `docker-compose.yml` defines the `llama-server` service, plus an optional `harness-web` service under the `docker-web` profile.
 - `.env.example` holds the settings: model repo and quant, context size, ports and extra llama-server args. The Model tab rewrites the model keys when another model is started; per-model flags and paused downloads live in `data/models.json` (`model_library.py`).
 - `harness/app/`:
-  - `main.py` has every FastAPI route and the chat agent loop.
+  - `main.py` only builds the app: startup, shutdown and the page files. uvicorn loads `app.main:app`.
+  - `routes/` has the FastAPI routes, one file per part of the app, each with its request models. `common.py` holds what several of them need, such as `errors_as`, which turns exceptions into HTTP errors. A new file goes into `ROUTERS` in `routes/__init__.py`.
+  - `agent.py` runs one reply: the model steps, the tool calls and the saving. `AgentTurn` holds the state of that reply.
+  - `activity.py` notes when the model was last used and stops it when it is idle for too long.
   - `runs.py` keeps replies running in the background, one per chat, and lets pages follow them over SSE.
   - `history.py` builds the messages sent to the model, including earlier tool work, and trims them to fit the context.
   - `trash.py` holds deleted chats and files for a short while so Undo can bring them back.

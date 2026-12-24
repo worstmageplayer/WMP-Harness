@@ -12,7 +12,8 @@ HARNESS_DIR = Path(__file__).resolve().parents[1]
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
-from app import compare, database as db, main, runs
+from app import agent, compare, database as db, main, runs
+from app.routes import replies
 
 CALL = {"id": "c1", "type": "function", "function": {"name": "run_python", "arguments": '{"code": "1"}'}}
 
@@ -53,8 +54,8 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self._tmp.name)
         for attr, value in (("DATA_DIR", root), ("WORKSPACE_DIR", root / "workspace"), ("DB_PATH", root / "t.db")):
             self._patch(db, attr, value)
-        self._patch(main, "get_llama_status", mock.AsyncMock(return_value={"state": "ready", "n_ctx": 32768}))
-        self.tool = self._patch(main, "execute_tool", mock.AsyncMock(return_value="42"))
+        self._patch(replies, "get_llama_status", mock.AsyncMock(return_value={"state": "ready", "n_ctx": 32768}))
+        self.tool = self._patch(agent, "execute_tool", mock.AsyncMock(return_value="42"))
         await db.init_db()
         self.conv_id = (await db.create_conversation(title="t", preset="thinking"))["id"]
         self.base = f"/api/conversations/{self.conv_id}"
@@ -68,7 +69,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         return patcher.start()
 
     def _llama(self, *steps: dict) -> GatedLlama:
-        return self._patch(main, "stream_chat_completion", GatedLlama(list(steps)))
+        return self._patch(agent, "stream_chat_completion", GatedLlama(list(steps)))
 
     def _send(self) -> asyncio.Task:
         return asyncio.create_task(self.http.post(f"{self.base}/chat", json={"message": "hi"}))
@@ -113,7 +114,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get(f"{self.base}/stream")).status_code, 404)
 
     async def test_running_reply_is_saved_while_it_is_written(self) -> None:
-        self._patch(main, "CHECKPOINT_SECONDS", 0.0)
+        self._patch(agent, "CHECKPOINT_SECONDS", 0.0)
         llama = self._llama({"thinking": ["hm"], "content": ["Hel", "lo"], "hold": True})
         page = self._send()
         await llama.waiting.wait()
@@ -183,7 +184,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         await self.http.post(f"{self.base}/stop")
         await page
         reply = await self._reply()
-        self.assertEqual(reply["tool_events"][0]["result"], main.TOOL_CALL_STOPPED)
+        self.assertEqual(reply["tool_events"][0]["result"], agent.TOOL_CALL_STOPPED)
         self.assertEqual((await self._continue())["content"], "ok")
 
     async def test_next_turn_sees_earlier_tool_work(self) -> None:
@@ -209,7 +210,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runs.active_ids(), [])
 
     async def test_thinking_level_uses_the_nearest_supported_one(self) -> None:
-        main.get_llama_status.return_value = {"state": "ready", "n_ctx": 32768, "thinking_levels": ["low", "high", "xhigh"]}
+        replies.get_llama_status.return_value = {"state": "ready", "n_ctx": 32768, "thinking_levels": ["low", "high", "xhigh"]}
         seen = []
 
         async def fake(messages, **kwargs):
@@ -219,7 +220,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
                 "tool_calls": [], "metrics": {},
             }
 
-        self._patch(main, "stream_chat_completion", fake)
+        self._patch(agent, "stream_chat_completion", fake)
         for body in ({"reasoning_effort": "medium"}, {"reasoning_effort": "low"}, {"enable_thinking": False}):
             await self.http.post(f"{self.base}/chat", json={"message": "hi", **body})
         self.assertEqual(seen, ["high", "low", None])
@@ -229,7 +230,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_image_goes_to_a_vision_model_only(self) -> None:
         image = {"name": "a.jpg", "kind": "image", "data": "data:image/jpeg;base64,AAAA", "width": 32, "height": 32}
         for vision, expected in ((True, list), (False, str)):
-            main.get_llama_status.return_value = {"state": "ready", "n_ctx": 32768, "vision": vision}
+            replies.get_llama_status.return_value = {"state": "ready", "n_ctx": 32768, "vision": vision}
             llama = self._llama({"content": ["ok"]})
             await self.http.post(f"{self.base}/chat", json={"message": "what?", "attachments": [image]})
             self.assertIsInstance(llama.calls[0][-1]["content"], expected)

@@ -15,7 +15,7 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import database as db, llm_client, main
+from app import agent, database as db, llm_client
 from app.config import PRESETS
 from app.main import app
 
@@ -168,8 +168,8 @@ class ContinuationFlowTests(unittest.TestCase):
         self._tmp_dir.cleanup()
 
     def _post(self, path: str, body: dict, fake: FakeLlama) -> list[tuple[str, dict]]:
-        with mock.patch.object(main, "stream_chat_completion", fake), mock.patch.object(
-            main, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
+        with mock.patch.object(agent, "stream_chat_completion", fake), mock.patch.object(
+            agent, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
         ):
             res = self.client.post(path, json=body)
         self.assertEqual(res.status_code, 200, res.text)
@@ -256,8 +256,8 @@ class ContinuationFlowTests(unittest.TestCase):
         fake = FakeLlama(
             [{"thinking_deltas": ["write it"], "content_deltas": ["Writing gen.py:"], "tool_calls": [cut], "finish_reason": "length"}]
         )
-        with mock.patch.object(main, "stream_chat_completion", fake), mock.patch.object(
-            main, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
+        with mock.patch.object(agent, "stream_chat_completion", fake), mock.patch.object(
+            agent, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
         ) as tool:
             res = self.client.post(f"/api/conversations/{self.conv['id']}/chat", json={"message": "go"})
         events = _parse_sse(res.text)
@@ -265,7 +265,7 @@ class ContinuationFlowTests(unittest.TestCase):
         done = dict(events)["done"]
         self.assertTrue(done["truncated"])
         self.assertEqual(done["stop_reason"], "length")
-        self.assertEqual(dict(events)["tool_result"]["result"], main.TOOL_CALL_CUT_OFF)
+        self.assertEqual(dict(events)["tool_result"]["result"], agent.TOOL_CALL_CUT_OFF)
 
         msg = self._messages()[-1]
         self.assertEqual(msg["tool_events"][0]["arguments"], {})
@@ -277,7 +277,7 @@ class ContinuationFlowTests(unittest.TestCase):
         sent = fake2.calls[0]["messages"]
         self.assertFalse(fake2.calls[0]["continue_final_message"])
         self.assertEqual(sent[-2]["tool_calls"][0]["function"], {"name": "workspace_write", "arguments": "{}"})
-        self.assertEqual(sent[-1], {"role": "tool", "tool_call_id": "call_big", "content": main.TOOL_CALL_CUT_OFF})
+        self.assertEqual(sent[-1], {"role": "tool", "tool_call_id": "call_big", "content": agent.TOOL_CALL_CUT_OFF})
         final = self._messages()[-1]
         self.assertEqual(final["content"], "Splitting it up.")
         self.assertFalse(final["truncated"])
@@ -290,12 +290,12 @@ class ContinuationFlowTests(unittest.TestCase):
                 {"content_deltas": ["ok"]},
             ]
         )
-        with mock.patch.object(main, "stream_chat_completion", fake), mock.patch.object(
-            main, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
+        with mock.patch.object(agent, "stream_chat_completion", fake), mock.patch.object(
+            agent, "execute_tool", mock.AsyncMock(return_value="TOOL RESULT")
         ) as tool:
             res = self.client.post(f"/api/conversations/{self.conv['id']}/chat", json={"message": "go"})
         tool.assert_not_called()
-        self.assertEqual(dict(_parse_sse(res.text))["tool_result"]["result"], main.TOOL_ARGS_INVALID)
+        self.assertEqual(dict(_parse_sse(res.text))["tool_result"]["result"], agent.TOOL_ARGS_INVALID)
 
     def test_continue_can_be_truncated_again(self):
         fake = FakeLlama([{"thinking_deltas": ["a "], "finish_reason": "length"}])

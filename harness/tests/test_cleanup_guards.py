@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,10 +15,12 @@ HARNESS_DIR = Path(__file__).resolve().parents[1]
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app import config, database as db, docker_control, history, llm_client, main, sandbox, system_monitor, tools, trash
+from app import activity, config, database as db, docker_control, history, llm_client, sandbox, system_monitor, tools, trash
 from app.main import app
+from app.routes import common, server, workspace
 
 REPO_ROOT = HARNESS_DIR.parent
 
@@ -125,8 +128,8 @@ class DockerStatusShapeTests(unittest.TestCase):
 
 class PatientAnswerTests(unittest.IsolatedAsyncioTestCase):
     async def _body(self, work) -> tuple[object, str]:
-        with mock.patch.object(main, "HEARTBEAT_SECONDS", 0.02):
-            res = await main._patient(work)
+        with mock.patch.object(common, "HEARTBEAT_SECONDS", 0.02):
+            res = await common.patient(work)
             chunks = [res.body.decode()] if hasattr(res, "body") else [chunk async for chunk in res.body_iterator]
         return res, "".join(chunks)
 
@@ -138,7 +141,7 @@ class PatientAnswerTests(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("model is off")
 
         self.assertEqual(json.loads((await self._body(ok()))[1]), {"n": 1})
-        with self.assertRaises(main.HTTPException) as caught:
+        with self.assertRaises(HTTPException) as caught:
             await self._body(broken())
         self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "model is off"))
 
@@ -164,8 +167,8 @@ class PatientAnswerTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 stopped.set()
 
-        with mock.patch.object(main, "HEARTBEAT_SECONDS", 0.02):
-            res = await main._patient(endless())
+        with mock.patch.object(common, "HEARTBEAT_SECONDS", 0.02):
+            res = await common.patient(endless())
             stream = res.body_iterator
             await anext(stream)
             await stream.aclose()
@@ -176,17 +179,17 @@ class IdleStopTests(unittest.IsolatedAsyncioTestCase):
     async def _check(self, usages, idle_for=3600.0) -> int:
         stop = mock.AsyncMock()
         with (
-            mock.patch.object(main, "get_runtime_config", lambda: {"idle_stop_minutes": 15}),
-            mock.patch.object(main, "get_llama_usage", mock.AsyncMock(side_effect=usages)),
-            mock.patch.object(main, "get_container_status", mock.AsyncMock(return_value={"running": True})),
-            mock.patch.object(main, "stop_llama", stop),
-            mock.patch.object(main, "_seen_usage", None),
-            mock.patch.object(main, "_active_chats", 0),
-            mock.patch.object(main, "_last_activity_ts", main.time.monotonic()),
+            mock.patch.object(activity, "get_runtime_config", lambda: {"idle_stop_minutes": 15}),
+            mock.patch.object(activity, "get_llama_usage", mock.AsyncMock(side_effect=usages)),
+            mock.patch.object(activity, "get_container_status", mock.AsyncMock(return_value={"running": True})),
+            mock.patch.object(activity, "stop_llama", stop),
+            mock.patch.object(activity, "_seen_tokens", None),
+            mock.patch.object(activity, "_running_chats", 0),
+            mock.patch.object(activity, "_last_used", time.monotonic()),
         ):
             for _ in usages:
-                main._last_activity_ts = main.time.monotonic() - idle_for
-                await main._stop_if_idle()
+                activity._last_used = time.monotonic() - idle_for
+                await activity.stop_if_idle()
         return stop.await_count
 
     async def test_other_apps_keep_the_model_running(self):
@@ -420,7 +423,7 @@ class RouteGuardTests(unittest.TestCase):
         self.assertTrue((Path(self.tmpdir.name) / "outside.txt").exists())
 
     def test_upload_size_limit(self):
-        with mock.patch.object(main, "MAX_UPLOAD_BYTES", 8):
+        with mock.patch.object(workspace, "MAX_UPLOAD_BYTES", 8):
             for url in ("/api/attachments/extract", "/api/workspace/upload"):
                 with self.subTest(url=url):
                     res = self.client.post(url, files={"file": ("big.txt", b"x" * 9, "text/plain")})
@@ -465,7 +468,7 @@ class RouteGuardTests(unittest.TestCase):
         async def fake_logs(tail=200, get_progress=None):
             yield "line one"
 
-        with mock.patch.object(main, "stream_llama_logs", fake_logs):
+        with mock.patch.object(server, "stream_llama_logs", fake_logs):
             res = self.client.get("/api/docker/logs?tail=5")
         self.assertEqual(res.headers["cache-control"], "no-cache")
         self.assertEqual(res.headers["x-accel-buffering"], "no")

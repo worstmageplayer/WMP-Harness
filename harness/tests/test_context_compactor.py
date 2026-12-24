@@ -468,7 +468,7 @@ class CompactorEndpointsTests(_TempDbMixin, unittest.TestCase):
         with (
             mock.patch.object(context_compactor, "get_llama_status", side_effect=_offline_status),
             mock.patch.object(context_compactor, "tokenize_texts", side_effect=_offline_tok),
-            mock.patch("app.main.tokenize_texts", side_effect=_offline_tok),
+            mock.patch("app.routes.compaction.tokenize_texts", side_effect=_offline_tok),
             TestClient(app) as client,
         ):
             # 1. Root page works
