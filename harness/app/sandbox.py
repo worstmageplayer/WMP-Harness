@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -110,6 +111,21 @@ _GIT_CREDENTIAL_URL_RE = re.compile(
     r"https?://[^/\s:@]+(?::[^/\s@]*)?@|^\s*(?:password|token)\s*=",
     re.IGNORECASE | re.MULTILINE,
 )
+
+_SAFE_GIT_FLAGS: tuple[str, ...] = (
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    f"core.hooksPath={os.devnull}",
+    "-c",
+    "safe.bareRepository=explicit",
+)
+_COMMIT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_OWN_FILES_SCRIPT = (
+    "find . -type f -links +1 -exec sh -c "
+    "'for f; do cp -p \"$f\" \"$f.wmp-own\" && mv -f \"$f.wmp-own\" \"$f\" || exit 1; done' sh {} +"
+)
+_own_files_lock = threading.Lock()
 
 _MAX_SECRET_OVERLAYS = 500
 _MAX_SHELL_STDOUT = 16000
@@ -798,21 +814,9 @@ def build_python_bwrap_cmd(
     ]
 
 
-def build_shell_bwrap_cmd(
-    workbench_repo_dir: Path,
-    command: str,
-    timeout: int = 60,
-    allowed_dirs: list[str] | None = None,
-) -> list[str]:
-    """Build fail-closed bwrap command for sandbox_shell (RO allowed_dirs with secret masks + RW workbench repo)."""
-    bwrap_bin = _require_bwrap_binary()
-    wb_repo = workbench_repo_dir.resolve(strict=False)
-    if not wb_repo.is_dir():
-        raise FileNotFoundError(f"Workbench repository directory does not exist: {wb_repo}")
-
-    dirs_list = allowed_dirs if allowed_dirs is not None else load_policy().get("allowed_dirs", [])
+def _readonly_mount_args(dirs: list[Path]) -> list[str]:
     existing_allowed = sorted(
-        {Path(d).expanduser().resolve(strict=False) for d in dirs_list if Path(d).expanduser().is_dir()},
+        {d.expanduser().resolve(strict=False) for d in dirs if d.expanduser().is_dir()},
         key=lambda p: len(p.parts),
     )
 
@@ -843,6 +847,23 @@ def build_shell_bwrap_cmd(
                 if sensitive_sub.is_dir() and sensitive_sub not in masked_dirs:
                     masked_dirs.add(sensitive_sub)
                     mount_args.extend(["--tmpfs", str(sensitive_sub)])
+    return mount_args
+
+
+def build_shell_bwrap_cmd(
+    workbench_repo_dir: Path,
+    command: str,
+    timeout: int = 60,
+    allowed_dirs: list[str] | None = None,
+) -> list[str]:
+    """Build fail-closed bwrap command for sandbox_shell (RO allowed_dirs with secret masks + RW workbench repo)."""
+    bwrap_bin = _require_bwrap_binary()
+    wb_repo = workbench_repo_dir.resolve(strict=False)
+    if not wb_repo.is_dir():
+        raise FileNotFoundError(f"Workbench repository directory does not exist: {wb_repo}")
+
+    dirs_list = allowed_dirs if allowed_dirs is not None else load_policy().get("allowed_dirs", [])
+    mount_args = _readonly_mount_args([Path(d) for d in dirs_list])
 
     # Bind ONLY the target workbench repository read-write
     mount_args.extend(["--bind", str(wb_repo), str(wb_repo)])
@@ -1152,6 +1173,7 @@ async def sandbox_shell(repo_name: str, command: str, timeout: int = 60) -> dict
 
     clamped_timeout = max(5, min(int(timeout or 60), 90))
     validate_shell_command(command, workbench_repo_dir=wb_repo)
+    await asyncio.to_thread(_ensure_own_files, wb_repo)
     cmd = build_shell_bwrap_cmd(wb_repo, command, timeout=clamped_timeout)
 
     returncode, stdout, stderr = await _run_sandboxed(
@@ -1167,21 +1189,130 @@ async def sandbox_shell(repo_name: str, command: str, timeout: int = 60) -> dict
     }
 
 
-def _git_env(home: Path) -> dict[str, str]:
+def _git_env() -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(home),
+        "HOME": "/nonexistent",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_TERMINAL_PROMPT": "0",
     }
 
 
-def _git_run(repo_dir: Path, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+def _source_mount_args(source_repo: Path) -> list[str]:
+    mounts = _readonly_mount_args([source_repo])
+    res = _git_run(source_repo, "rev-parse", "--git-common-dir")
+    if res.returncode != 0:
+        return mounts
+    common = (source_repo / res.stdout.strip()).resolve(strict=False)
+    if not _is_within(common, source_repo.resolve(strict=False)):
+        mounts.extend(["--ro-bind", str(common), str(common)])
+    cfg = common / "config"
+    if _git_config_has_credentials(cfg):
+        blank = _meta_dir() / "blank"
+        blank.parent.mkdir(parents=True, exist_ok=True)
+        blank.touch()
+        mounts.extend(["--ro-bind", str(blank), str(cfg)])
+    alternates = common / "objects" / "info" / "alternates"
+    if alternates.is_file():
+        for line in alternates.read_text(encoding="utf-8", errors="replace").splitlines():
+            objects = (common / "objects" / line).resolve(strict=False)
+            if line and not line.startswith("#") and objects.is_dir():
+                mounts.extend(["--ro-bind", str(objects), str(objects)])
+    return mounts
+
+
+def _run_in_workbench(
+    repo_dir: Path,
+    argv: list[str],
+    source_repo: Path | None = None,
+    timeout: float = 30.0,
+    stdout: Any = subprocess.PIPE,
+) -> subprocess.CompletedProcess[str]:
+    env = {**_git_env(), "PATH": "/usr/bin:/bin"}
+    cmd = [
+        _require_bwrap_binary(),
+        "--unshare-all",
+        "--new-session",
+        "--die-with-parent",
+        "--clearenv",
+        *_rootfs_mount_args(),
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        *(_source_mount_args(source_repo) if source_repo else []),
+        "--bind",
+        str(repo_dir),
+        str(repo_dir),
+        *(part for key, value in env.items() for part in ("--setenv", key, value)),
+        "--chdir",
+        str(repo_dir),
+        "--",
+        *argv,
+    ]
+    res = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=stdout,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        timeout=timeout,
+        env={},
+        check=False,
+    )
+    if _is_bwrap_startup_failure(res.returncode, res.stderr):
+        raise SandboxUnavailableError(
+            f"Kernel sandbox (bwrap) failed to initialize: {res.stderr.strip()}. Refusing unsandboxed execution."
+        )
+    return res
+
+
+def _ensure_own_files(wb_repo: Path) -> None:
+    with _own_files_lock:
+        meta = _load_meta(wb_repo.name)
+        if meta and meta.get("own_files"):
+            return
+        res = _run_in_workbench(wb_repo, ["/bin/sh", "-c", _OWN_FILES_SCRIPT], timeout=600.0)
+        if res.returncode != 0:
+            raise SandboxUnavailableError(
+                f"Workbench '{wb_repo.name}' still shares files with the source repository and could not be separated. "
+                "Delete it in the Sandbox tab and set it up again."
+            )
+        if meta:
+            meta["own_files"] = True
+            _atomic_write_json(_meta_path(wb_repo.name), meta)
+
+
+def _git_run(
+    repo_dir: Path,
+    *args: str,
+    timeout: float = 30.0,
+    source_repo: Path | None = None,
+    stdout: Any = subprocess.PIPE,
+) -> subprocess.CompletedProcess[str]:
+    resolved = repo_dir.resolve(strict=False)
+    wb_root = _workbench_dir().resolve(strict=False)
+    if _is_within(resolved, wb_root):
+        if resolved.parent == wb_root:
+            _ensure_own_files(resolved)
+        return _run_in_workbench(
+            resolved,
+            ["git", *_SAFE_GIT_FLAGS, *args],
+            source_repo=source_repo,
+            timeout=timeout,
+            stdout=stdout,
+        )
     return subprocess.run(
-        ["git", "-C", str(repo_dir), *args],
-        capture_output=True,
+        ["git", *_SAFE_GIT_FLAGS, "-C", str(repo_dir), *args],
+        stdout=stdout,
+        stderr=subprocess.PIPE,
         text=True,
         timeout=timeout,
-        env=_git_env(repo_dir),
+        env=_git_env(),
         check=False,
     )
 
@@ -1197,11 +1328,11 @@ def _git_dirty(repo_dir: Path) -> bool:
 
 def _git_clone_local(source_repo: Path, dest_dir: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "clone", "--local", str(source_repo), str(dest_dir)],
+        ["git", *_SAFE_GIT_FLAGS, "clone", "--no-hardlinks", "--no-checkout", str(source_repo), str(dest_dir)],
         capture_output=True,
         text=True,
-        timeout=60.0,
-        env=_git_env(dest_dir.parent),
+        timeout=300.0,
+        env=_git_env(),
         check=False,
     )
 
@@ -1263,6 +1394,7 @@ def _save_meta(
     source_repo: str,
     target_branch: str,
     agent_branch: str,
+    own_files: bool = False,
 ) -> dict[str, Any]:
     existing = _load_meta(wb_name) or {}
     now = _now_iso()
@@ -1273,6 +1405,7 @@ def _save_meta(
         "agent_branch": agent_branch,
         "created_at": existing.get("created_at") or now,
         "updated_at": now,
+        "own_files": own_files or bool(existing.get("own_files")),
     }
     _atomic_write_json(_meta_path(wb_name), meta)
     return meta
@@ -1428,21 +1561,21 @@ def list_workbenches() -> list[dict[str, Any]]:
         dirty = False
         commits_ahead = 0
         if (child / ".git").exists():
-            dirty = _git_dirty(child)
-            if not agent_branch:
-                agent_branch = _git_branch(child, "")
-            if target_branch and agent_branch:
-                cnt_res = _git_run(
-                    child,
-                    "rev-list",
-                    "--count",
-                    f"origin/{target_branch}..{agent_branch}",
-                )
-                if cnt_res.returncode == 0:
-                    try:
+            try:
+                dirty = _git_dirty(child)
+                if not agent_branch:
+                    agent_branch = _git_branch(child, "")
+                if target_branch and agent_branch:
+                    cnt_res = _git_run(
+                        child,
+                        "rev-list",
+                        "--count",
+                        f"origin/{target_branch}..{agent_branch}",
+                    )
+                    if cnt_res.returncode == 0:
                         commits_ahead = int(cnt_res.stdout.strip())
-                    except ValueError:
-                        commits_ahead = 0
+            except (SandboxUnavailableError, subprocess.TimeoutExpired, ValueError):
+                pass
 
         updated_at = meta.get("updated_at")
         stale = False
@@ -1498,6 +1631,7 @@ def _ensure_source_repo_whitelisted(repo_path: Path) -> Path:
 
 def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
     """Create or sync an isolated NVMe workbench clone for a whitelisted git repository."""
+    _require_bwrap_binary()
     src = _ensure_source_repo_whitelisted(Path(repo_path))
 
     head_res = _git_run(src, "rev-parse", "--verify", "HEAD")
@@ -1548,7 +1682,7 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
         dirty_output = _git_run(wb_path, "status", "--porcelain").stdout.strip()
         if dirty_output:
             _git_run(wb_path, "remote", "set-url", "origin", str(src))
-            _git_run(wb_path, "fetch", "origin", target_branch)
+            _git_run(wb_path, "fetch", "origin", target_branch, source_repo=src)
             cur_branch = _git_branch(wb_path, "DETACHED")
             _save_meta(wb_name, str(src), target_branch, cur_branch)
             return {
@@ -1569,7 +1703,7 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
 
         # Clean existing workbench: fetch latest from source and merge (NEVER rebase!)
         _git_run(wb_path, "remote", "set-url", "origin", str(src))
-        fetch_res = _git_run(wb_path, "fetch", "origin")
+        fetch_res = _git_run(wb_path, "fetch", "origin", source_repo=src)
         if fetch_res.returncode != 0:
             return {
                 "status": "error",
@@ -1644,29 +1778,29 @@ def setup_workbench(repo_path: str, task_slug: str) -> dict[str, Any]:
         }
 
     _workbench_dir().mkdir(parents=True, exist_ok=True)
-    clone_res = _git_clone_local(src, wb_path)
-    if clone_res.returncode != 0:
-        shutil.rmtree(wb_path, ignore_errors=True)
-        return {
-            "status": "error",
-            "message": f"git clone --local failed: {clone_res.stderr.strip()}",
-        }
+    _meta_dir().mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="clone-", dir=_meta_dir()) as staging_dir:
+        staged = Path(staging_dir) / wb_name
+        clone_res = _git_clone_local(src, staged)
+        if clone_res.returncode != 0:
+            return {
+                "status": "error",
+                "message": f"git clone failed: {clone_res.stderr.strip()}",
+            }
 
-    _git_run(wb_path, "config", "user.name", "WMP Harness Sandbox")
-    _git_run(wb_path, "config", "user.email", "sandbox@local")
-    _git_run(wb_path, "config", "commit.gpgsign", "false")
+        _git_run(staged, "config", "user.name", "WMP Harness Sandbox")
+        _git_run(staged, "config", "user.email", "sandbox@local")
+        _git_run(staged, "config", "commit.gpgsign", "false")
 
-    co_res = _git_run(wb_path, "checkout", "-b", agent_branch, f"origin/{target_branch}")
-    if co_res.returncode != 0:
-        co_res = _git_run(wb_path, "checkout", "-b", agent_branch)
-    if co_res.returncode != 0:
-        shutil.rmtree(wb_path, ignore_errors=True)
-        return {
-            "status": "error",
-            "message": f"Failed to create branch '{agent_branch}': {co_res.stderr.strip()}",
-        }
+        co_res = _git_run(staged, "checkout", "-f", "-b", agent_branch, f"origin/{target_branch}", timeout=300.0)
+        if co_res.returncode != 0:
+            return {
+                "status": "error",
+                "message": f"Failed to create branch '{agent_branch}': {co_res.stderr.strip()}",
+            }
+        staged.rename(wb_path)
 
-    _save_meta(wb_name, str(src), target_branch, agent_branch)
+    _save_meta(wb_name, str(src), target_branch, agent_branch, own_files=True)
     return {
         "status": "ready",
         "reused": False,
@@ -1893,7 +2027,7 @@ def _collect_handoff_git_data(
 
     # Safely refresh workbench origin refs from source_repo (never mutates source_repo)
     _git_run(wb_path, "remote", "set-url", "origin", str(source_repo))
-    _git_run(wb_path, "fetch", "origin", target_branch)
+    _git_run(wb_path, "fetch", "origin", target_branch, source_repo=source_repo)
 
     wb_dirty = _git_dirty(wb_path)
 
@@ -1910,13 +2044,13 @@ def _collect_handoff_git_data(
                 sha, subj = line.split("\x00", 1)
                 commits.append({"sha": sha.strip(), "subject": subj.strip()})
 
-    stat_res = _git_run(wb_path, "diff", "--stat", f"origin/{target_branch}...{agent_branch}")
+    stat_res = _git_run(wb_path, "diff", "--no-ext-diff", "--no-textconv", "--stat", f"origin/{target_branch}...{agent_branch}")
     diff_stat = stat_res.stdout.strip() if stat_res.returncode == 0 else ""
 
     diff_text = ""
     diff_truncated = False
     if include_full_diff:
-        diff_res = _git_run(wb_path, "diff", f"origin/{target_branch}...{agent_branch}")
+        diff_res = _git_run(wb_path, "diff", "--no-ext-diff", "--no-textconv", f"origin/{target_branch}...{agent_branch}")
         raw_diff = diff_res.stdout if diff_res.returncode == 0 else ""
         if len(raw_diff) > _MAX_DIFF_CHARS:
             diff_text = raw_diff[:_MAX_DIFF_CHARS] + "\n\n[...diff truncated...]"
@@ -2009,6 +2143,43 @@ def get_handoff_diff(repo_name: str) -> dict[str, Any]:
     return _collect_handoff_git_data(wb_path, source_repo, meta, include_full_diff=True)
 
 
+def _import_agent_branch(
+    wb_path: Path,
+    source_repo: Path,
+    target_branch: str,
+    agent_branch: str,
+) -> tuple[str, str]:
+    ref = f"refs/heads/{agent_branch}"
+    tip_res = _git_run(wb_path, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    commit_id = tip_res.stdout.strip()
+    if tip_res.returncode != 0 or not _COMMIT_ID_RE.fullmatch(commit_id):
+        return "", tip_res.stderr.strip() or "the branch does not exist."
+    if _git_run(source_repo, "cat-file", "-e", f"{commit_id}^{{commit}}").returncode == 0:
+        return commit_id, ""
+
+    _git_run(wb_path, "remote", "set-url", "origin", str(source_repo))
+    _git_run(wb_path, "fetch", "origin", target_branch, source_repo=source_repo)
+    with tempfile.TemporaryDirectory(prefix="merge-", dir=_meta_dir()) as tmp_dir:
+        bundle = Path(tmp_dir) / "branch.bundle"
+        with bundle.open("wb") as fh:
+            bundle_res = _git_run(
+                wb_path,
+                "bundle",
+                "create",
+                "-",
+                ref,
+                f"^refs/remotes/origin/{target_branch}",
+                timeout=300.0,
+                stdout=fh,
+            )
+        if bundle_res.returncode != 0:
+            return "", bundle_res.stderr.strip() or "git bundle failed."
+        fetch_res = _git_run(source_repo, "fetch", "--no-tags", str(bundle), ref, timeout=300.0)
+        if fetch_res.returncode != 0:
+            return "", fetch_res.stderr.strip() or "git fetch failed."
+    return commit_id, ""
+
+
 def merge_handoff(
     repo_name: str,
     confirm: bool = False,
@@ -2063,16 +2234,17 @@ def merge_handoff(
             ),
         }
 
-    fetch_res = _git_run(source_repo, "fetch", str(wb_path), agent_branch)
-    if fetch_res.returncode != 0:
+    commit_id, fetch_error = _import_agent_branch(wb_path, source_repo, target_branch, agent_branch)
+    if fetch_error:
         return {
             "status_code": 409,
             "merged": False,
             "conflict": False,
-            "message": f"Failed to fetch '{agent_branch}' from workbench: {fetch_res.stderr.strip()}",
+            "message": f"Failed to fetch '{agent_branch}' from workbench: {fetch_error}",
         }
 
-    merge_res = _git_run(source_repo, "merge", "--no-edit", "FETCH_HEAD")
+    merge_msg = f"Merge branch '{agent_branch}' of {wb_path}"
+    merge_res = _git_run(source_repo, "merge", "--no-edit", "-m", merge_msg, commit_id)
     if merge_res.returncode != 0:
         conflict_output = "\n".join(
             part for part in (merge_res.stdout.strip(), merge_res.stderr.strip()) if part

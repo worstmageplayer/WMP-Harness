@@ -94,8 +94,8 @@ The Sandbox view lets the model read your git repos and propose changes without 
 - Secret files such as `.env`, SSH keys, certificates and token files are hidden from the sandbox ("Masked files"). The sandbox has no network.
 - Repositories: git repos found inside the readable folders.
 - Workbenches: the model copies a repo into `./data/workbench/<repo>` and works on a branch named `wmp/<task>`. All edits, tests and commits happen there. Push, rebase and history rewrites are blocked. Stale workbenches can be pruned with Prune stale, and there's a disk cap; `harness_status` part `sandbox` shows both limits.
-- Review: when the model calls handoff, open Review Diff (Sandbox view or the Workbench tab) to see commits and the diff. Merge merges the branch into your real repo only when you press it. If the merge conflicts it is aborted and your repo is unchanged; "Send conflict to chat" asks the model to fix it.
-- Needs `bwrap` (bubblewrap) installed; the badge at the top shows whether it is available.
+- Review: when the model calls handoff, open Review Diff (Sandbox view or the Workbench tab) to see commits and the diff. Merge merges the branch into your real repo only when you press it. If the merge conflicts it is aborted and your repo is unchanged; "Send conflict to chat" asks the model to fix it. Your repo's own git hooks don't run when the harness merges.
+- Needs `bwrap` (bubblewrap) installed; the badge at the top shows whether it is available. Without it, workbenches can't be set up, reviewed or merged.
 Use the Repo preset for this work.
 
 ## Files

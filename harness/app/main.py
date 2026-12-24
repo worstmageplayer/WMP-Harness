@@ -1040,7 +1040,7 @@ async def api_sandbox_workbench_prune(req: WorkbenchPruneReq):
     return {"removed": removed, "status": status}
 
 
-_HANDOFF_ERRORS = (FileNotFoundError, sandbox.SandboxPolicyError, ValueError)
+_HANDOFF_ERRORS = (FileNotFoundError, sandbox.SandboxPolicyError, sandbox.SandboxUnavailableError, ValueError)
 
 
 def _handoff_error(exc: Exception) -> HTTPException:
@@ -1048,6 +1048,8 @@ def _handoff_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, sandbox.SandboxPolicyError):
         return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, sandbox.SandboxUnavailableError):
+        return HTTPException(status_code=503, detail=str(exc))
     return HTTPException(status_code=400, detail=str(exc))
 
 

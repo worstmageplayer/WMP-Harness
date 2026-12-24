@@ -56,6 +56,8 @@ For frontend-only work you can run uvicorn without Docker or a GPU: `cd harness 
 
 The app binds to `127.0.0.1` only and has **no authentication**, by design. It runs Docker, Python and git, and can kill processes. Never bind it to `0.0.0.0` or add LAN exposure without an authenticated proxy. Don't weaken the sandbox (bwrap isolation, path whitelists, secret masking, guarded process kill) to make a feature easier.
 
+The model can write anything inside a workbench, including `.git`, so git must never run on a workbench outside bwrap. Always go through `_git_run` in `sandbox.py`, which picks bwrap for workbenches and turns off hooks everywhere. Bring commits into the user's repo as a bundle, as `_import_agent_branch` does.
+
 ## UI rules
 
 These are the owner's standing rules for every change to the web UI.
