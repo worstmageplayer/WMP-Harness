@@ -34,15 +34,16 @@ const state = {
   activeQuant: "",
   library: [],
   libSelected: null,
-  libSig: "",
   llamaState: "offline",
   libStatus: "",
   libBusy: false,
+  libPending: null,
   libPollTimer: null,
   libConfirm: null,
   libConfirmTimer: null,
   addModel: { result: null, selected: null, busy: false },
   switchingModel: null,
+  switchingKey: null,
   logsEventSource: null,
   tmGrouped: true,
   tmIncludeSystem: false,
@@ -423,32 +424,97 @@ function selectedLibRow() {
   return state.library.find((r) => libKey(r) === state.libSelected) || null;
 }
 
-function libRowStateHtml(r) {
-  if (r.state === "downloading") return `<span class="mspeed">${formatSpeed(r.speed_bps)}</span><span class="mpct">${Math.floor(Number(r.percent || 0))}%</span>`;
-  if (r.state === "queued") return "Queued";
-  if (r.state === "partial") {
-    if (r.error) return "Failed";
-    return escapeHtml(r.percent == null ? "Partial" : `Partial ${Math.floor(Number(r.percent))}%`);
-  }
-  if (r.active) {
-    const [dot, word] = { ready: ["ready", "Running"], loading: ["loading", "Loading"] }[state.llamaState] || ["offline", "Stopped"];
-    return `<span class="status-dot ${dot}" aria-hidden="true"></span>${word}`;
-  }
-  if (r.state === "missing") return "Not downloaded";
-  return "Ready";
+const MODEL_ACTION_ICONS = {
+  Start: '<svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
+  Stop: '<svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  Pause: '<svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
+  Resume: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg>',
+};
+
+function libRowAction(r) {
+  if (r.active && state.dockerRunning && !state.switchingKey) return "Stop";
+  if (r.state === "downloading" || r.state === "queued") return "Pause";
+  if (r.state === "partial" && !(r.active && r.percent == null)) return "Resume";
+  return "Start";
 }
 
-function libRowSubHtml(r) {
-  const parts = [r.quant];
-  if (r.state === "downloading" || r.state === "queued" || (r.state === "partial" && r.percent != null)) {
-    parts.push(`${(Number(r.done_bytes || 0) / 1073741824).toFixed(1)} / ${formatGb(r.size_bytes)}`);
-  } else if (Number(r.size_bytes) > 0) {
-    parts.push(formatGb(r.size_bytes));
+function libRowRunHtml(r) {
+  let live = null;
+  if (state.switchingKey) live = libKey(r) === state.switchingKey ? "loading" : null;
+  else if (r.active && state.dockerRunning) live = state.llamaState;
+  if (live !== "ready" && live !== "loading") return "";
+  return `<span class="mrun"><span class="status-dot ${live}" aria-hidden="true"></span>${live === "ready" ? "Running" : "Loading"}</span>`;
+}
+
+function libRowDownloadHtml(r) {
+  if (!["downloading", "queued", "partial"].includes(r.state)) return "";
+  const pct = r.percent == null ? null : Math.min(100, Math.max(0, Number(r.percent)));
+  const word = { downloading: formatSpeed(r.speed_bps), queued: "Queued" }[r.state] || (r.error ? "Failed" : pct == null ? "Partial" : "Paused");
+  const eta = r.state === "downloading" && r.eta_seconds != null ? formatEta(r.eta_seconds) : "";
+  const meter = pct == null ? "" : `<span class="meter"><span class="meter-fill bar-download" style="width:${pct}%"></span></span>`;
+  return `${meter}<span class="mdl"><span>${pct == null ? "" : `${Math.floor(pct)}%`}</span><span>${word}</span><span>${eta}</span></span>`;
+}
+
+function libRowHtml(r) {
+  const sub = [r.quant];
+  if (Number(r.size_bytes) > 0) sub.push(formatGb(r.size_bytes));
+  if (r.state === "missing") sub.push("Not downloaded");
+  return `<svg class="icon chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span class="mname">${escapeHtml(r.alias)}</span><span class="msub">${escapeHtml(sub.join(" · "))}${libRowRunHtml(r)}</span>${libRowDownloadHtml(r)}`;
+}
+
+function renderModelRows() {
+  const list = $("#model-list");
+  const fold = $("#model-fold");
+  const rows = state.library;
+  const busy = state.dockerActionBusy || state.comparing;
+  const items = new Map([...list.querySelectorAll(".mitem")].map((el) => [el.dataset.key, el]));
+  const keys = new Set(rows.map(libKey));
+
+  if (!keys.has(state.libSelected)) {
+    state.libSelected = null;
+    state.libStatus = "";
+    fold.classList.add("hidden");
+    list.after(fold);
   }
-  const text = escapeHtml(parts.join(" · "));
-  if (r.state !== "downloading") return text;
-  const eta = r.eta_seconds == null ? "" : formatEta(r.eta_seconds);
-  return `<span class="msub-text">${text}</span><span class="mtime">${eta}</span>`;
+  for (const [key, el] of items) if (!keys.has(key)) el.remove();
+  const empty = list.querySelector(".mlist-empty");
+  if (rows.length && empty) empty.remove();
+  if (!rows.length && !empty) list.innerHTML = `<p class="mlist-empty">No models</p>`;
+
+  rows.forEach((r, i) => {
+    const key = libKey(r);
+    let el = items.get(key);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "mitem";
+      el.dataset.key = key;
+      el.innerHTML = `<div class="mline"><button type="button" class="mpick" aria-expanded="false"></button><button type="button" class="btn btn-sq mgo"></button></div>`;
+    }
+    if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+
+    const open = key === state.libSelected;
+    const pick = el.querySelector(".mpick");
+    const html = libRowHtml(r);
+    if (el.rowHtml !== html) {
+      el.rowHtml = html;
+      pick.innerHTML = html;
+    }
+    pick.title = r.error || r.repo;
+    pick.setAttribute("aria-expanded", String(open));
+    el.classList.toggle("open", open);
+    if (open && fold.parentElement !== el) el.append(fold);
+
+    const go = el.querySelector(".mgo");
+    const action = libRowAction(r);
+    if (go.dataset.action !== action) {
+      go.dataset.action = action;
+      go.title = action;
+      go.innerHTML = MODEL_ACTION_ICONS[action];
+    }
+    go.setAttribute("aria-label", `${action} ${r.alias} ${r.quant}`);
+    go.disabled = busy || (!state.dockerAvailable && (action === "Start" || action === "Stop"));
+  });
+  fold.classList.toggle("hidden", !state.libSelected);
 }
 
 function postJson(url, body, options = {}) {
@@ -469,34 +535,6 @@ function renderModelLibrary(models) {
   if (models.model_alias) state.activeAlias = models.model_alias;
 
   const rows = state.library;
-  if (!rows.some((r) => libKey(r) === state.libSelected)) {
-    const active = rows.find((r) => r.active) || rows[0];
-    state.libSelected = active ? libKey(active) : null;
-    state.libStatus = "";
-  }
-
-  const list = $("#model-list");
-  const sig = JSON.stringify([state.libSelected, state.llamaState, rows]);
-  if (list && sig !== state.libSig) {
-    state.libSig = sig;
-    const focusedKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    list.innerHTML = rows.length
-      ? rows
-          .map((r) => {
-            const key = libKey(r);
-            const meter =
-              r.state === "downloading" || r.state === "queued"
-                ? `<span class="meter"><span class="meter-fill bar-download" style="width:${Math.min(100, Math.max(0, Number(r.percent || 0)))}%"></span></span>`
-                : "";
-            return `<button type="button" class="mrow" role="radio" aria-checked="${key === state.libSelected}" data-key="${escapeHtml(key)}" title="${escapeHtml(r.repo)}"><span class="mname">${escapeHtml(r.alias)}</span><span class="mstate">${libRowStateHtml(r)}</span><span class="msub">${libRowSubHtml(r)}</span>${meter}</button>`;
-          })
-          .join("")
-      : `<p class="mlist-empty">No models</p>`;
-    if (focusedKey) {
-      const again = [...list.querySelectorAll(".mrow")].find((b) => b.dataset.key === focusedKey);
-      if (again) again.focus();
-    }
-  }
   updateModelControls();
   renderCompare();
 
@@ -515,6 +553,7 @@ async function refreshModelLibrary() {
 }
 
 function updateModelControls() {
+  renderModelRows();
   const r = selectedLibRow();
   const busy = state.dockerActionBusy || state.libBusy;
   const flags = $("#model-flags");
@@ -532,18 +571,11 @@ function updateModelControls() {
 
   const delBtn = $("#btn-model-delete");
   delBtn.disabled = !r || r.active || r.state === "missing" || busy;
+  delBtn.title = r && r.active ? "Start another model to delete this one" : "";
   renderModelDeleteConfirm();
 
-  const pauseBtn = $("#btn-model-pause");
-  const fetching = r && (r.state === "downloading" || r.state === "queued");
-  pauseBtn.textContent = fetching ? "Pause" : "Resume";
-  pauseBtn.classList.toggle("invisible", !(fetching || (r && r.state === "partial")));
-  pauseBtn.disabled = busy;
-
-  $("#btn-quant-switch").disabled = !r || r.active || r.state !== "ready" || busy;
-
-  const status = $("#quant-switch-status");
-  const text = state.switchingModel ? `Switching to ${state.switchingModel}…` : state.libStatus || (r && r.error) || vision.error || "";
+  const status = $("#model-fold-status");
+  const text = state.libStatus || (r && r.error) || vision.error || (r && r.active && !state.dockerRunning ? "Current model" : "");
   status.textContent = text;
   status.title = text;
 }
@@ -585,7 +617,13 @@ function armModelDelete() {
   renderModelDeleteConfirm();
 }
 
-async function libraryAction(url, body, doneText = "") {
+function libraryAction(url, body, doneText = "") {
+  state.libPending = runLibraryAction(url, body, doneText);
+  return state.libPending;
+}
+
+async function runLibraryAction(url, body, doneText) {
+  let failed = true;
   state.libBusy = true;
   state.libStatus = "";
   updateModelControls();
@@ -598,12 +636,17 @@ async function libraryAction(url, body, doneText = "") {
     }
     if (data.models) renderModelLibrary(data.models);
     state.libStatus = doneText;
+    failed = false;
     return data;
   } catch (err) {
     state.libStatus = err.message;
     return null;
   } finally {
     state.libBusy = false;
+    if (state.libStatus && libKey(body) !== state.libSelected && body.quant) {
+      showToast(state.libStatus, failed ? "err" : "ok", 5000);
+      state.libStatus = "";
+    }
     updateModelControls();
   }
 }
@@ -616,13 +659,19 @@ async function deleteSelectedModel() {
   await libraryAction("/api/models/delete", { repo: r.repo, quant: r.quant }, `Deleted ${r.quant} · ${formatGb(freed)} freed`);
 }
 
-async function pauseOrResumeModel() {
-  const r = selectedLibRow();
-  if (!r) return;
-  if (r.state === "downloading" || r.state === "queued") {
+async function runModelAction(r) {
+  await state.libPending;
+  const action = libRowAction(r);
+  if (action === "Pause") {
     await libraryAction("/api/models/pause", { repo: r.repo, quant: r.quant });
-  } else {
+  } else if (action === "Resume") {
     await libraryAction("/api/models/download", { repo: r.repo, quant: r.quant });
+  } else if (action === "Stop") {
+    await runDockerAction("/api/docker/stop", "Stopping llama-server");
+  } else if (r.active) {
+    await runDockerAction("/api/docker/start", "Starting llama-server");
+  } else {
+    await switchModel(r);
   }
 }
 
@@ -631,7 +680,7 @@ async function saveModelFlags() {
   const value = $("#model-flags").value.trim();
   if (!r || value === r.extra_args) return;
   const data = await libraryAction("/api/models/flags", { repo: r.repo, extra_args: value });
-  if (data) {
+  if (data && selectedLibRow()?.repo === r.repo) {
     state.libStatus = data.active ? "Saved. Restart to apply" : "Saved";
     updateModelControls();
   }
@@ -641,19 +690,19 @@ async function saveModelVision() {
   const r = selectedLibRow();
   if (!r) return;
   const data = await libraryAction("/api/models/vision", { repo: r.repo, enabled: $("#chk-model-vision").checked });
-  if (data && data.active) {
+  if (data && data.active && selectedLibRow()?.repo === r.repo) {
     state.libStatus = "Restart to apply";
     updateModelControls();
   }
 }
 
-async function switchModelQuant() {
-  const r = selectedLibRow();
-  if (!r || r.active || r.state !== "ready" || state.dockerActionBusy) return;
+async function switchModel(r) {
+  if (r.active || r.state !== "ready" || state.dockerActionBusy) return;
 
   const label = `${r.alias} (${r.quant})`;
   state.dockerActionBusy = true;
   state.switchingModel = label;
+  state.switchingKey = libKey(r);
   state.libStatus = "";
   updateDockerPowerButtons({ running: state.dockerRunning, available: state.dockerAvailable }, null);
 
@@ -679,6 +728,7 @@ async function switchModelQuant() {
   } finally {
     state.dockerActionBusy = false;
     state.switchingModel = null;
+    state.switchingKey = null;
     await fetchStatus();
   }
 }
@@ -772,8 +822,6 @@ async function downloadAddedModel() {
       status.textContent = extractErrorDetail(data, `HTTP ${res.status}`);
       return;
     }
-    state.libSelected = `${am.result.repo.toLowerCase()}|${am.selected}`;
-    state.libStatus = "";
     if (data.models) renderModelLibrary(data.models);
     closeAddModelModal();
   } catch (err) {
@@ -788,23 +836,12 @@ function updateDockerPowerButtons(docker, llama) {
   const running = Boolean((docker && docker.running) || (llama && llama.state === "ready"));
   state.dockerRunning = running;
 
-  const toggleBtn = $("#btn-docker-toggle");
   const restartBtn = $("#btn-docker-restart");
   const dockerAvail = docker ? docker.available !== false : true;
   state.dockerAvailable = dockerAvail;
 
-  toggleBtn.disabled = state.dockerActionBusy || !dockerAvail;
   restartBtn.disabled = state.dockerActionBusy || !dockerAvail || !running;
   updateModelControls();
-
-  toggleBtn.setAttribute("aria-busy", state.dockerActionBusy ? "true" : "false");
-  if (state.dockerActionBusy) return;
-
-  const label = running ? "Stop llama-server" : "Start llama-server";
-  toggleBtn.className = running ? "btn btn-sq" : "btn btn-primary btn-sq";
-  toggleBtn.setAttribute("aria-label", label);
-  toggleBtn.querySelector(".i-start").classList.toggle("hidden", running);
-  toggleBtn.querySelector(".i-stop").classList.toggle("hidden", !running);
 }
 
 async function syncRunningChats(ids, askedAt) {
@@ -892,8 +929,6 @@ async function fetchStatus() {
     $("#status-model").textContent = llama.model || cfg.model_alias || "Model";
     $("#status-label").textContent = labelMap[llama.state] || "Unknown";
     $("#status-detail").textContent = llama.detail || docker.status_text || "";
-    $("#model-badge-sub").textContent = cfg.model_quant || "GGUF";
-    $("#status-model-name").textContent = llama.model || cfg.model_alias || "—";
     const promptInp = $("#prompt-input");
     if (promptInp) {
       promptInp.placeholder = `Message ${getActiveModelLabel()}`;
@@ -5164,21 +5199,21 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-hm-apply-merge").onclick = applyHandoffMerge;
   $("#btn-hm-send-conflict").onclick = sendConflictToAssistant;
 
-  $("#btn-docker-toggle").onclick = () => {
-    if (state.dockerRunning) {
-      runDockerAction("/api/docker/stop", "Stopping llama-server");
-    } else {
-      runDockerAction("/api/docker/start", "Starting llama-server");
-    }
-  };
   $("#btn-docker-restart").onclick = () => runDockerAction("/api/docker/restart", "Restarting llama-server");
   $("#model-list").addEventListener("click", (ev) => {
-    const row = ev.target.closest(".mrow");
-    if (!row || row.dataset.key === state.libSelected) return;
-    state.libSelected = row.dataset.key;
+    const btn = ev.target.closest(".mpick, .mgo");
+    if (!btn) return;
+    const key = btn.closest(".mitem").dataset.key;
+    if (btn.classList.contains("mgo")) {
+      const r = state.library.find((x) => libKey(x) === key);
+      if (r) runModelAction(r);
+      return;
+    }
+    if (document.activeElement === $("#model-flags")) $("#model-flags").blur();
+    state.libSelected = key === state.libSelected ? null : key;
     state.libStatus = "";
     cancelModelDeleteConfirm();
-    renderModelLibrary(state.modelsCatalog);
+    updateModelControls();
   });
   $("#model-flags").addEventListener("change", saveModelFlags);
   $("#chk-model-vision").onchange = saveModelVision;
@@ -5186,7 +5221,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     if (ev.key === "Enter") ev.target.blur();
   });
   $("#btn-model-delete").onclick = armModelDelete;
-  $("#btn-model-pause").onclick = pauseOrResumeModel;
   $("#btn-add-model").onclick = openAddModelModal;
   $("#btn-add-model-close").onclick = closeAddModelModal;
   $("#add-model-modal").onclick = (ev) => {
@@ -5204,7 +5238,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     updateAddModelControls();
   });
   $("#btn-model-download").onclick = downloadAddedModel;
-  $("#btn-quant-switch").onclick = switchModelQuant;
   $("#btn-open-logs").onclick = openLogsModal;
   $("#btn-banner-logs").onclick = openLogsModal;
   $("#btn-open-settings").onclick = openSettingsModal;

@@ -34,7 +34,6 @@ BUTTON_IDS = (
     "tab-btn-controls",
     "tab-btn-workbench",
     "tab-btn-workspace",
-    "btn-quant-switch",
     "btn-add-model",
     "btn-model-lookup",
     "btn-model-download",

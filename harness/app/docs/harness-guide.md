@@ -69,15 +69,15 @@ Compaction never deletes messages. They stay visible in the chat, the summary is
 
 ## Model
 The Model tab controls `llama-server` and shows its state.
-- Start/stop and Restart buttons control the container. The status line explains what is happening, including download progress.
+- Each model in the list has its own button. Start (play) loads that model and replaces the running one; the running model shows Stop. Restart, at the top, reloads the running model. The status line explains what is happening, including download progress.
 - Logs opens a live log of the server, useful on first run while the model downloads and loads. Settings opens Settings.
-- The list shows the model name, quant, context size, idle stop and API address. RAM and VRAM bars show memory use.
-- Models lists every model and quant in `./models`. The server's model shows a dot and Running, Loading or Stopped, like the header. The others show Ready, a progress bar with the download speed and time left while downloading, Queued, or Partial with the percent saved. Select a row to act on it.
+- RAM and VRAM bars show memory use. Below them are the context size, idle stop and API address.
+- Models lists every model and quant in `./models` with its size. The loaded model shows a dot and Running or Loading. A download shows a progress bar with the percent, speed and time left, or Queued, Paused or Failed. Click a model to open its own settings: flags, Images and Delete.
 - Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads. Downloads run one at a time and later ones wait as Queued. A download refuses to start if the disk is too full, counting the ones already queued. Gated repos need `HF_TOKEN` in `.env`.
-- Pause stops a download or takes it out of the queue, and Resume carries on from where it stopped, also after a restart of the harness. Delete turns into Confirm delete for 5 seconds; press it again to remove the selected quant's files, or press Esc or click elsewhere to cancel. It also stops a download in progress. It can't delete the server's model.
-- Extra llama-server flags belong to the selected model, so each model keeps its own. Changes save when you leave the field. For the active model they apply on the next restart.
-- Images lets the selected model see attached images. Turning it on downloads the repo's vision file (mmproj) if it has one, with progress and speed next to the switch. It applies on the next restart or Switch and uses some extra memory. It is on and can't be changed for the active model when llama-server fetched the model itself, because it then loads the vision file on its own.
-- Switch loads the selected model: it writes the model, quant and that model's flags to `.env` and restarts the server. If the server then fails to start, for example because the model rejects a flag, the status line shows the error from its log. Clear the flag and Switch again.
+- While a model downloads its button is Pause, which stops a download or takes it out of the queue, and then Resume, which carries on from where it stopped, also after a restart of the harness. Delete turns into Confirm delete for 5 seconds; press it again to remove that quant's files, or press Esc or click elsewhere to cancel. It also stops a download in progress. It can't delete the current model, the one that is running or was started last; start another one first.
+- Extra llama-server flags belong to the model you opened, so each model keeps its own. Changes save when you leave the field. For the running model they apply on the next restart.
+- Images lets that model see attached images. Turning it on downloads the repo's vision file (mmproj) if it has one, with progress and speed next to the switch. It applies on the next start or restart and uses some extra memory. It is on and can't be changed for the active model when llama-server fetched the model itself, because it then loads the vision file on its own.
+- Starting another model writes its name, quant and flags to `.env` and restarts the server. If the server then fails to start, for example because the model rejects a flag, the status line shows the error from its log. Clear the flag and press Start again.
 - A quant is a compression level for model weights. Lower (Q2, IQ2) uses less memory but is less accurate; higher (Q4, Q5, Q8) is more accurate and uses more memory.
 - Other apps (IDEs, CLIs) can use the model through the API address shown in the Model tab, like any OpenAI-compatible API.
 
@@ -118,7 +118,7 @@ The Compare view runs the same set of short tasks on each model, quant or set of
 - Runs per task repeats every task, which evens out luck. Run starts the comparison and Stop ends it.
 - The tasks cover fixing and writing code, renaming across files, searching a log, a CSV, arithmetic, a puzzle, exact JSON, remembering a file and finding facts in long text. Each is checked automatically and has a time limit; running out of time counts as failed. Model code runs in the Python sandbox, so bubblewrap must be installed.
 - Results shows the share of tasks passed, writing and prompt speed, VRAM, RAM and load time. Tasks shows a tick or cross and the average time for each task.
-- llama-server restarts for every row, and chats, Switch and server buttons wait until it is done. Afterwards your own model and flags are loaded again, also if the harness was closed in the middle.
+- llama-server restarts for every row, and chats and the Start, Stop and Restart buttons wait until it is done. Afterwards your own model and flags are loaded again, also if the harness was closed in the middle.
 
 ## Running
 - Start: `./launch.sh` or the desktop shortcut (installed by `./install-desktop.sh`), or `./start.sh`. The UI opens in your browser.
@@ -128,7 +128,7 @@ The Compare view runs the same set of short tasks on each model, quant or set of
 - Requirements: Linux, NVIDIA GPU with the NVIDIA Container Toolkit, Docker with Compose v2, Python 3.12, git, and optionally bubblewrap for the sandbox.
 
 ## Troubleshooting
-- Status says Offline: llama-server isn't running. Press Start in the Model tab.
+- Status says Offline: llama-server isn't running. Press Start next to a model in the Model tab.
 - Stuck on Loading: the model is downloading or loading; open Logs.
 - Out of memory or the server keeps restarting: lower Context size, pick a smaller quant, or raise VRAM headroom.
 - Replies stop mid-sentence or mid-task: Max output or Tool steps was reached, or something failed; the row under the reply says which. Press Continue (or send "continue"), clear Max output, or raise Tool steps.

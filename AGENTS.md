@@ -15,7 +15,7 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `start.sh` and `stop.sh` start and stop the stack.
   - `install-desktop.sh` and `uninstall.sh` add and remove the desktop launcher.
 - `docker-compose.yml` defines the `llama-server` service, plus an optional `harness-web` service under the `docker-web` profile.
-- `.env.example` holds the settings: model repo and quant, context size, ports and extra llama-server args. The Model tab rewrites the model keys on Switch; per-model flags and paused downloads live in `data/models.json` (`model_library.py`).
+- `.env.example` holds the settings: model repo and quant, context size, ports and extra llama-server args. The Model tab rewrites the model keys when another model is started; per-model flags and paused downloads live in `data/models.json` (`model_library.py`).
 - `harness/app/`:
   - `main.py` has every FastAPI route and the chat agent loop.
   - `runs.py` keeps replies running in the background, one per chat, and lets pages follow them over SSE.

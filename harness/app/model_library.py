@@ -556,7 +556,7 @@ async def delete_quant(repo: str, quant: str) -> dict[str, Any]:
     quant = dc.validate_quant_name(quant)
     env = dc.read_env_settings()
     if _key(str(env.get("MODEL_REPO") or "")) == _key(repo) and env.get("MODEL_QUANT") == quant:
-        raise LibraryError("That's the active model. Switch to another one first")
+        raise LibraryError("That's the active model. Start another one first")
     await pause_download(repo, quant)
 
     models_dir = dc.resolve_models_dir().resolve()

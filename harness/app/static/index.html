@@ -109,25 +109,39 @@
       <div class="panel hidden" id="tab-panel-model">
         <div class="group" id="status-card">
           <div class="server-bar">
-            <button type="button" id="btn-docker-toggle" class="btn btn-sq" aria-label="Start llama-server"><svg class="icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path class="i-start" d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/><rect class="i-stop hidden" x="6" y="6" width="12" height="12" rx="2"/></svg></button>
-            <button type="button" id="btn-docker-restart" class="btn btn-sq" aria-label="Restart llama-server" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
+            <p class="status-detail" id="status-detail" role="status">Checking llama-server</p>
             <span class="server-bar-end">
+              <button type="button" id="btn-docker-restart" class="btn-icon" aria-label="Restart llama-server" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
               <button type="button" id="btn-open-logs" class="btn-icon" aria-label="Server logs"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg></button>
               <button type="button" id="btn-open-settings" class="btn-icon" aria-label="Server settings"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.3 9.9 21.3 14.1 18.7 14.5 18.6 15 20 17.1 17.1 20 15 18.6 14.5 18.7 14.1 21.3 9.9 21.3 9.5 18.7 9 18.6 6.9 20 4 17.1 5.4 15 5.3 14.5 2.7 14.1 2.7 9.9 5.3 9.5 5.4 9 4 6.9 6.9 4 9 5.4 9.5 5.3 9.9 2.7 14.1 2.7 14.5 5.3 15 5.4 17.1 4 20 6.9 18.6 9 18.7 9.5z"/><circle cx="12" cy="12" r="3"/></svg></button>
             </span>
           </div>
-          <p class="status-detail" id="status-detail" role="status">Checking llama-server</p>
           <div class="download-progress hidden" id="download-progress-wrap">
             <span class="meter"><span class="meter-fill bar-download" id="download-progress-bar" style="width:0%"></span></span>
             <span class="muted download-progress-meta" id="download-progress-meta"></span>
           </div>
-          <dl class="kv">
-            <dt>Model</dt><dd id="status-model-name">—</dd>
-            <dt>Quant</dt><dd id="model-badge-sub">—</dd>
-            <dt>Context</dt><dd id="status-ctx">—</dd>
-            <dt>Idle stop</dt><dd id="status-idle">—</dd>
-            <dt>API</dt><dd><code id="openai-api-hint">127.0.0.1:8080/v1</code></dd>
-          </dl>
+        </div>
+
+        <div class="group">
+          <div class="group-head">
+            <h3 class="group-title">Models</h3>
+            <button type="button" id="btn-add-model" class="btn">Add model</button>
+          </div>
+          <div class="mlist" id="model-list" role="group" aria-label="Models"></div>
+          <div class="mfold hidden" id="model-fold">
+            <label class="field">
+              <span class="label">Extra llama-server flags</span>
+              <input type="text" id="model-flags" class="input mono" placeholder="None" spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="switch-row">
+              <span>Images <span class="muted" id="model-vision-state"></span></span>
+              <input type="checkbox" class="switch" id="chk-model-vision" />
+            </label>
+            <div class="mfold-end">
+              <p class="lib-status" id="model-fold-status" role="status" aria-live="polite"></p>
+              <span class="action-group" id="model-delete-group"><button type="button" id="btn-model-delete" class="btn-del">Delete</button></span>
+            </div>
+          </div>
         </div>
 
         <div class="group">
@@ -142,28 +156,11 @@
         </div>
 
         <div class="group">
-          <div class="group-head">
-            <h3 class="group-title">Models</h3>
-            <button type="button" id="btn-add-model" class="btn">Add model</button>
-          </div>
-          <div class="mlist" id="model-list" role="radiogroup" aria-label="Models"></div>
-        </div>
-
-        <div class="group">
-          <label class="field">
-            <span class="label">Extra llama-server flags</span>
-            <input type="text" id="model-flags" class="input mono" placeholder="None" spellcheck="false" autocomplete="off" />
-          </label>
-          <label class="switch-row">
-            <span>Images <span class="muted" id="model-vision-state"></span></span>
-            <input type="checkbox" class="switch" id="chk-model-vision" />
-          </label>
-          <div class="switch-row model-actions">
-            <span class="action-group" id="model-delete-group"><button type="button" id="btn-model-delete" class="btn-del">Delete</button></span>
-            <button type="button" id="btn-model-pause" class="btn invisible">Pause</button>
-            <button type="button" id="btn-quant-switch" class="btn" disabled>Switch</button>
-          </div>
-          <p class="lib-status" id="quant-switch-status" role="status" aria-live="polite"></p>
+          <dl class="kv">
+            <dt>Context</dt><dd id="status-ctx">—</dd>
+            <dt>Idle stop</dt><dd id="status-idle">—</dd>
+            <dt>API</dt><dd><code id="openai-api-hint">127.0.0.1:8080/v1</code></dd>
+          </dl>
         </div>
 
       </div>

@@ -126,7 +126,7 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 **Using any other GGUF model:**
 1. In the Model tab, press **Add model**, paste the Hugging Face link and press **Look up**.
 2. Pick a quant, add flags only if that model supports them, and press **Download**.
-3. When it shows Ready, select it and press **Switch**.
+3. When the download finishes, press the model's Start (play) button.
 
 ---
 
