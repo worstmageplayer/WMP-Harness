@@ -66,7 +66,7 @@ class SourceRepoGitTests(HostGitTests):
             encoding="utf-8",
         )
         (hidden / "HEAD").write_text(_git(repo, "rev-parse", "HEAD") + "\n", encoding="utf-8")
-        with mock.patch.object(sandbox, "_require_bwrap_binary", return_value="bwrap"):
+        with mock.patch.object(sandbox.clone, "require_bwrap", return_value="bwrap"):
             with self.assertRaises(ValueError):
                 sandbox.setup_workbench(str(hidden), "task")
         self.assertFalse(self.marker.exists())
@@ -168,13 +168,13 @@ class WorkbenchGitTests(HostGitTests):
         wb = self.workbench_dir / "app"
         wb.parent.mkdir(parents=True)
         subprocess.run(["git", "clone", "--local", str(repo), str(wb)], check=True, capture_output=True)
-        sandbox._save_meta("app", str(repo), "main", "main")
+        sandbox.meta.save_meta("app", str(repo), "main", "main")
         self.assertTrue(self._shared(wb))
         return wb
 
     def test_old_workbench_is_separated_before_git_runs(self) -> None:
         wb = self._old_workbench()
-        self.assertEqual(sandbox._git_run(wb, "status", "--porcelain").returncode, 0)
+        self.assertEqual(sandbox.git.git_run(wb, "status", "--porcelain").returncode, 0)
         self.assertEqual(self._shared(wb), [])
 
     def test_old_workbench_is_separated_before_the_shell_runs(self) -> None:
@@ -183,7 +183,7 @@ class WorkbenchGitTests(HostGitTests):
         self.assertEqual(out["exit_code"], 0, out)
         self.assertEqual(out["stdout"].strip(), "")
         self.assertEqual(self._shared(wb), [])
-        self.assertTrue(sandbox._load_meta("app")["own_files"])
+        self.assertTrue(sandbox.meta.load_meta("app")["own_files"])
 
     def _round_trip(self, repo: Path) -> None:
         name, wb = self._setup(repo)
@@ -253,7 +253,7 @@ class WorkbenchGitTests(HostGitTests):
         repo = self._source()
         name, wb = self._setup(repo)
         self._plant(wb)
-        with mock.patch.object(sandbox.shutil, "which", return_value=None):
+        with mock.patch.object(sandbox.bwrap.shutil, "which", return_value=None):
             self.assertEqual(sandbox.get_sandbox_summary()["workbench_count"], 1)
             for call in (
                 lambda: sandbox.get_handoff_diff(name),

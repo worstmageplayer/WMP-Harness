@@ -14,11 +14,11 @@ from app import sandbox, tools
 
 class ClipTests(unittest.TestCase):
     def test_short_output_is_unchanged(self):
-        self.assertEqual(sandbox._clip("hello", 10), "hello")
+        self.assertEqual(sandbox.runner.clip("hello", 10), "hello")
 
     def test_long_output_keeps_start_and_end_and_says_code_ran(self):
         text = "START" + "x" * 50_000 + "ValueError: the real error"
-        out = sandbox._clip(text, 1000)
+        out = sandbox.runner.clip(text, 1000)
         self.assertTrue(out.startswith("START"))
         self.assertTrue(out.endswith("ValueError: the real error"))
         self.assertIn(f"{len(text) - 1000:,} characters of output omitted", out)

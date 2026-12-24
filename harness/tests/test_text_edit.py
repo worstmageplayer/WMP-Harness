@@ -10,7 +10,7 @@ HARNESS_DIR = Path(__file__).resolve().parents[1]
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
-from app import sandbox, tools
+from app import config, tools
 
 
 class TextEditTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class TextEditTests(unittest.TestCase):
         (repo / "a.py").write_text("x = 1\n")
         outside = self.root / "outside.py"
         outside.write_text("x = 1\n")
-        with mock.patch.object(sandbox, "_workbench_dir", lambda: self.root / "workbench"):
+        with mock.patch.object(config, "WORKBENCH_DIR", self.root / "workbench"):
             args = {"old_text": "x = 1", "new_text": "x = 2"}
             done = json.loads(asyncio.run(tools.execute_tool("sandbox_edit_file", {"path": str(repo / "a.py"), **args})))
             refused = asyncio.run(tools.execute_tool("sandbox_edit_file", {"path": str(outside), **args}))

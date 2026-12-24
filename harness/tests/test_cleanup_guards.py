@@ -593,8 +593,8 @@ class SandboxRunTests(unittest.TestCase):
             out = _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir, timeout=30))
         self.assertEqual(exec_mock.call_args.kwargs["env"], {})
         self.assertEqual(out["exit_code"], 0)
-        self.assertEqual(out["stdout"], sandbox._clip("o" * 10001, 10000))
-        self.assertEqual(out["stderr"], sandbox._clip("e" * 4001, 4000))
+        self.assertEqual(out["stdout"], sandbox.runner.clip("o" * 10001, 10000))
+        self.assertEqual(out["stderr"], sandbox.runner.clip("e" * 4001, 4000))
         self.assertEqual(list(self.ws_dir.glob("*.py")), [])
 
     def test_python_bwrap_failure_is_fail_closed(self):
@@ -617,7 +617,7 @@ class SandboxRunTests(unittest.TestCase):
             out = _run(sandbox.sandbox_shell("r1", "ls", timeout=500))
         self.assertEqual(exec_mock.call_args.kwargs["env"], {})
         self.assertEqual(out["repo_name"], "r1")
-        self.assertEqual(out["stdout"], sandbox._clip("s" * 16001, 16000))
+        self.assertEqual(out["stdout"], sandbox.runner.clip("s" * 16001, 16000))
         self.assertEqual(out["stderr"], "")
 
         proc = self._proc([asyncio.TimeoutError(), (b"", b"")])

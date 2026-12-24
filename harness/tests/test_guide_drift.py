@@ -10,7 +10,7 @@ if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
 from app import harness_help, harness_settings, tools
-from app.config import PRESETS
+from app.config import PRESETS, TOOL_GROUPS
 
 INDEX_HTML = HARNESS_DIR / "app" / "static" / "index.html"
 COMPOSE = REPO_DIR / "docker-compose.yml"
@@ -208,7 +208,7 @@ class GuideMatchesCodeTests(unittest.TestCase):
 
     def test_every_tool_group_is_in_tools_section(self) -> None:
         body = section("tools")
-        for group in tools.TOOL_GROUPS:
+        for group in TOOL_GROUPS:
             self.assertIn(group["name"], body)
             for schema in tools.get_enabled_tool_schemas([group["id"]]):
                 name = schema["function"]["name"]

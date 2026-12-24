@@ -5,11 +5,10 @@ import psutil
 from fastapi import APIRouter
 
 from .. import activity, compare, harness_settings, model_library, runs, sandbox
-from ..config import get_runtime_config
+from ..config import TOOL_GROUPS, get_runtime_config
 from ..docker_control import get_container_status, get_models_catalog, image_download, last_start_error
 from ..llm_client import get_llama_status
 from ..system_monitor import get_gpu_telemetry
-from ..tools import TOOL_GROUPS
 from .common import presets_list
 from .server import server_download
 

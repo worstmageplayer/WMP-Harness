@@ -10,7 +10,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from . import harness_help, harness_settings, sandbox
-from .config import TOOL_GROUPS, WORKSPACE_DIR
+from .config import WORKSPACE_DIR
 from .file_extract import extract_text_from_bytes
 from .text_edit import replace_in_file
 

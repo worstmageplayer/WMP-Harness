@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from .. import database as db
 from .. import harness_settings
-from ..tools import TOOL_GROUPS
+from ..config import TOOL_GROUPS
 from .common import EFFORT_PATTERN, conv_or_404, errors_as, presets_list
 
 router = APIRouter()

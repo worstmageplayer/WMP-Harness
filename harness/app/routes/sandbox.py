@@ -53,7 +53,7 @@ async def api_sandbox_whitelist_add(req: WhitelistAddReq):
         res = await asyncio.to_thread(sandbox.add_allowed_dir, req.path, req.confirm_risky)
 
     if res.get("ok"):
-        return res["status"]
+        return await asyncio.to_thread(sandbox.get_sandbox_status)
 
     status_code = int(res.pop("status_code", 400))
     res.pop("ok", None)

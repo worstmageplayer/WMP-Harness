@@ -67,7 +67,7 @@ def _can_run_live_bwrap() -> bool:
         "--new-session",
         "--die-with-parent",
         "--clearenv",
-        *sandbox._rootfs_mount_args(),
+        *sandbox.bwrap.rootfs_mount_args(),
         "--dev",
         "/dev",
         "--proc",
@@ -344,7 +344,7 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
         ]
         for cmd in blocked_cmds:
             with self.assertRaises(sandbox.SandboxCommandError, msg=cmd):
-                sandbox.validate_shell_command(cmd, workbench_repo_dir=wb_repo)
+                sandbox.shell_rules.validate_shell_command(cmd, workbench_repo_dir=wb_repo)
 
         allowed_cmds = [
             "pytest -q",
@@ -362,7 +362,7 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
             "CI=1 pytest -q && npm test",
         ]
         for cmd in allowed_cmds:
-            sandbox.validate_shell_command(cmd, workbench_repo_dir=wb_repo)
+            sandbox.shell_rules.validate_shell_command(cmd, workbench_repo_dir=wb_repo)
 
     def test_bwrap_args_and_secret_overlays(self) -> None:
         allowed = self.root / "allowed_proj"
@@ -381,7 +381,7 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
         script.write_text("print(1)\n", encoding="utf-8")
 
         with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
-            py_cmd = sandbox.build_python_bwrap_cmd(script, workspace_dir=self.workspace_dir, timeout=30)
+            py_cmd = sandbox.runner.build_python_bwrap_cmd(script, workspace_dir=self.workspace_dir, timeout=30)
             self.assertIn("--unshare-all", py_cmd)
             self.assertNotIn("--share-net", py_cmd)
             self.assertIn("--clearenv", py_cmd)
@@ -390,7 +390,7 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
             self.assertIn(str(self.workspace_dir.resolve()), py_cmd)
             self.assertNotIn(str(allowed), py_cmd)
 
-            sh_cmd = sandbox.build_shell_bwrap_cmd(
+            sh_cmd = sandbox.runner.build_shell_bwrap_cmd(
                 wb_repo, "pytest -q", timeout=60, allowed_dirs=[str(allowed)]
             )
             self.assertIn("--unshare-all", sh_cmd)
