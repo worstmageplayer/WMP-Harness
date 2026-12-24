@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
@@ -38,6 +39,15 @@ def _fake_gpu(
 
 
 class MaxContextEstimatorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        empty = Path(tmp.name)
+        for name, value in (("ENV_FILE", empty / ".env"), ("resolve_models_dir", lambda models_dir=None: models_dir or empty)):
+            patch = mock.patch.object(docker_control, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def test_monotonic_across_quants_and_headroom(self):
         async def _gpu():
             return _fake_gpu(True, "NVIDIA GeForce RTX GPU", 8188.0)

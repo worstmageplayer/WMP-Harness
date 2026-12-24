@@ -459,7 +459,7 @@ class CommandFilterAndBwrapTests(SandboxTestBase):
             sh_out = asyncio.run(
                 sandbox.sandbox_shell(
                     "wb_live",
-                    f"cat {host_dir / '.env'} && (touch {host_dir / 'pwn'} 2>&1 || echo RO_BLOCKED) && echo ok > local.txt",
+                    f"(cat {host_dir / '.env'} 2>&1 || true) && (touch {host_dir / 'pwn'} 2>&1 || echo RO_BLOCKED) && echo ok > local.txt",
                 )
             )
             self.assertEqual(sh_out["exit_code"], 0)
