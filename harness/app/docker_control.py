@@ -241,13 +241,81 @@ async def _action_result(action: str, rc: int, stdout: str, stderr: str) -> dict
     }
 
 
-async def start_llama() -> dict[str, Any]:
+_image_task: asyncio.Task[None] | None = None
+_image_error = ""
+
+
+def image_download() -> dict[str, Any]:
+    return {"active": _image_task is not None and not _image_task.done(), "error": _image_error}
+
+
+async def cancel_image_download() -> None:
+    global _image_error
+    _image_error = ""
+    if _image_task is not None and not _image_task.done():
+        _image_task.cancel()
+        await asyncio.wait({_image_task})
+
+
+async def _image_missing() -> bool:
+    rc, stdout, _ = await _run_cmd("docker", "compose", "config", "--images", timeout=15.0)
+    image = next(iter(stdout.split()), "")
+    if rc != 0 or not image:
+        return False
+    rc, _, stderr = await _run_cmd("docker", "image", "inspect", "--format", "{{.Id}}", image, timeout=15.0)
+    return rc != 0 and "no such image" in stderr.lower()
+
+
+async def _pull_image() -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "docker",
+        "compose",
+        "pull",
+        SERVICE_NAME,
+        cwd=str(PROJECT_ROOT),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, stderr_b = await proc.communicate()
+    except asyncio.CancelledError:
+        proc.terminate()
+        await proc.wait()
+        raise
+    return int(proc.returncode or 0), stderr_b.decode("utf-8", errors="replace").strip()
+
+
+async def _download_image_then_start() -> None:
+    global _image_error
+    try:
+        rc, stderr = await _pull_image()
+        if rc == 0:
+            rc, _, stderr = await _run_cmd("docker", "compose", "up", "-d", SERVICE_NAME, timeout=120.0)
+    except OSError as exc:
+        rc, stderr = 1, str(exc)
+    if rc != 0:
+        _image_error = (stderr.splitlines() or ["the Docker image could not be downloaded"])[-1][:300]
+
+
+async def _up(action: str, *flags: str) -> dict[str, Any]:
+    global _image_task, _image_error
     (PROJECT_ROOT / "models").mkdir(parents=True, exist_ok=True)
-    rc, stdout, stderr = await _run_cmd("docker", "compose", "up", "-d", SERVICE_NAME, timeout=120.0)
-    return await _action_result("start", rc, stdout, stderr)
+    if not image_download()["active"]:
+        _image_error = ""
+        if not await _image_missing():
+            rc, stdout, stderr = await _run_cmd("docker", "compose", "up", "-d", *flags, SERVICE_NAME, timeout=120.0)
+            return await _action_result(action, rc, stdout, stderr)
+        if not image_download()["active"]:
+            _image_task = asyncio.create_task(_download_image_then_start())
+    return {**await _action_result(action, 0, "", ""), "downloading_image": True}
+
+
+async def start_llama() -> dict[str, Any]:
+    return await _up("start")
 
 
 async def stop_llama() -> dict[str, Any]:
+    await cancel_image_download()
     # rm -sf stops and removes only llama-server, guaranteeing immediate GPU VRAM release
     rc, stdout, stderr = await _run_cmd("docker", "compose", "rm", "-sf", SERVICE_NAME, timeout=45.0)
     if rc != 0 and not _is_docker_unavailable(rc, stderr):
@@ -256,9 +324,7 @@ async def stop_llama() -> dict[str, Any]:
 
 
 async def restart_llama() -> dict[str, Any]:
-    (PROJECT_ROOT / "models").mkdir(parents=True, exist_ok=True)
-    rc, stdout, stderr = await _run_cmd("docker", "compose", "up", "-d", "--force-recreate", SERVICE_NAME, timeout=120.0)
-    return await _action_result("restart", rc, stdout, stderr)
+    return await _up("restart", "--force-recreate")
 
 
 async def stream_llama_logs(tail: int = 200) -> AsyncGenerator[str, None]:

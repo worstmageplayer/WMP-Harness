@@ -64,13 +64,13 @@ The context window is how many tokens the model can see at once: the system prom
 - When a chat gets long, Compact replaces older turns with a summary so there is room again.
 Compact has two steps:
 1. Analyse: the model groups the conversation into topics and suggests a level for each: Preserve intent (keep the details), Standard (summary), Vague (brief mention) or Discard. Change any level, or use Suggested, Keep all or Summarise all. Extra instructions guide the summary.
-2. Preview: the model writes the summary, which can be edited before Apply.
+2. Preview: the model writes the summary from the messages, attachments and tool results, which can be edited before Apply.
 Compaction never deletes messages. They stay visible in the chat, the summary is sent to the model in their place, and Undo restores the original turns. The model must be running to compact.
 
 ## Model
 The Model tab controls `llama-server` and shows its state.
 - Each model in the list has its own button. Start (play) loads that model and replaces the running one; the running model shows Stop. Restart, at the top, reloads the running model. The status line explains what is happening, including download progress.
-- Logs opens a live log of the server, useful on first run while the model downloads and loads. Settings opens Settings.
+- Logs opens a live log of the server, useful on first run while the model downloads and loads. The very first start also downloads the Docker image, and the status line says so. Settings opens Settings.
 - RAM and VRAM bars show memory use. Below them are the context size, idle stop and API address.
 - Models lists every model and quant in `./models` with its size. The loaded model shows a dot and Running or Loading. A download shows a progress bar with the percent, speed and time left, or Queued, Paused or Failed. Click a model to open its own settings: flags, Images and Delete.
 - Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads. Downloads run one at a time and later ones wait as Queued. A download refuses to start if the disk is too full, counting the ones already queued. Gated repos need `HF_TOKEN` in `.env`.

@@ -113,6 +113,11 @@ class DockerStatusShapeTests(unittest.TestCase):
 
 class ComposeActionTests(unittest.TestCase):
     STATUS = {"state": "running", "running": True}
+    HAS_IMAGE = [(0, "repo/llama:cuda", ""), (0, "sha256:1", "")]
+    IMAGE_CHECK = [
+        (("docker", "compose", "config", "--images"), 15.0),
+        (("docker", "image", "inspect", "--format", "{{.Id}}", "repo/llama:cuda"), 15.0),
+    ]
 
     def _call(self, fn, results):
         calls = []
@@ -129,22 +134,45 @@ class ComposeActionTests(unittest.TestCase):
             return _run(fn()), calls
 
     def test_start(self):
-        out, calls = self._call(docker_control.start_llama, [(0, "up", "")])
-        self.assertEqual(calls, [(("docker", "compose", "up", "-d", "llama-server"), 120.0)])
+        out, calls = self._call(docker_control.start_llama, [*self.HAS_IMAGE, (0, "up", "")])
+        self.assertEqual(calls, [*self.IMAGE_CHECK, (("docker", "compose", "up", "-d", "llama-server"), 120.0)])
         self.assertEqual(
             out,
             {"ok": True, "action": "start", "exit_code": 0, "stdout": "up", "stderr": "", "status": self.STATUS},
         )
 
     def test_restart(self):
-        out, calls = self._call(docker_control.restart_llama, [(1, "", "boom")])
+        out, calls = self._call(docker_control.restart_llama, [*self.HAS_IMAGE, (1, "", "boom")])
         self.assertEqual(
-            calls, [(("docker", "compose", "up", "-d", "--force-recreate", "llama-server"), 120.0)]
+            calls, [*self.IMAGE_CHECK, (("docker", "compose", "up", "-d", "--force-recreate", "llama-server"), 120.0)]
         )
         self.assertEqual(
             out,
             {"ok": False, "action": "restart", "exit_code": 1, "stdout": "", "stderr": "boom", "status": self.STATUS},
         )
+
+    def _first_start(self, pull, results):
+        async def start_and_wait():
+            out = await docker_control.start_llama()
+            active = docker_control.image_download()["active"]
+            await asyncio.wait({docker_control._image_task})
+            return out, active, docker_control.image_download()
+
+        missing = [(0, "repo/llama:cuda", ""), (1, "", "Error response from daemon: No such image: repo/llama:cuda")]
+        self.addCleanup(setattr, docker_control, "_image_error", "")
+        with mock.patch.object(docker_control, "_pull_image", mock.AsyncMock(return_value=pull)):
+            return self._call(start_and_wait, [*missing, *results])
+
+    def test_first_start_downloads_the_image_in_the_background(self):
+        (out, active, after), calls = self._first_start((0, ""), [(0, "up", "")])
+        self.assertTrue(out["ok"] and out["downloading_image"] and active)
+        self.assertEqual(calls[-1][0], ("docker", "compose", "up", "-d", "llama-server"))
+        self.assertEqual(after, {"active": False, "error": ""})
+
+    def test_failed_image_download_keeps_the_reason(self):
+        (_, _, after), calls = self._first_start((1, "Pulling\nno space left on device"), [])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(after, {"active": False, "error": "no space left on device"})
 
     def test_stop_falls_back_to_compose_stop(self):
         out, calls = self._call(docker_control.stop_llama, [(1, "", "weird"), (0, "stopped", "")])

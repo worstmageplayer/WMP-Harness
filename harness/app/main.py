@@ -25,10 +25,12 @@ from .context_compactor import (
     normalize_fidelity_level,
 )
 from .docker_control import (
+    cancel_image_download,
     estimate_max_context,
     get_container_status,
     get_download_progress,
     get_models_catalog,
+    image_download,
     last_start_error,
     read_env_settings,
     restart_llama,
@@ -58,6 +60,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 _last_activity_ts: float = time.monotonic()
 _active_chats: int = 0
+CHECKPOINT_SECONDS = 5.0
 _idle_monitor_task: asyncio.Task[None] | None = None
 
 
@@ -97,8 +100,9 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
-        await compare.stop()
         await runs.stop_all()
+        await compare.stop()
+        await cancel_image_download()
         if _idle_monitor_task is not None:
             _idle_monitor_task.cancel()
             try:
@@ -333,16 +337,20 @@ async def api_status():
     download: dict[str, Any] | None = None
     if llama.get("state") != "ready":
         d_state = docker.get("state")
+        image = image_download()
         failed = d_state == "restarting" or (
             d_state == "exited" and docker.get("status_text") not in ("Exited", "Exited (0)")
         )
-        if failed:
+        if image["active"]:
+            llama["state"] = "loading"
+            llama["detail"] = "Downloading the Docker image for llama-server. It is several GB and only needed once."
+        elif failed:
             llama["state"] = "offline"
             err = await last_start_error()
             llama["detail"] = f"llama-server failed to start: {err}" if err else "llama-server failed to start. Open the logs."
         elif d_state in ("exited", "not_created", "created"):
             llama["state"] = "offline"
-            llama["detail"] = "llama-server is stopped."
+            llama["detail"] = f"llama-server failed to start: {image['error']}" if image["error"] else "llama-server is stopped."
         elif d_state == "docker_unavailable" and llama.get("state") == "loading":
             llama["state"] = "offline"
             llama["detail"] = "llama-server unreachable (Docker daemon unavailable)."
@@ -1264,6 +1272,9 @@ async def _run_agent_turn(
         error: str = "",
     ) -> dict[str, Any]:
         totals["wall_sec"] = wall_before + time.monotonic() - run_started
+        now_sec, now_tokens, now_gen = unsaved_stats()
+        run_stats = {**totals, "tokens": totals["tokens"] + now_tokens, "gen_sec": totals["gen_sec"] + now_gen}
+        think_total = thinking_sec + now_sec
         shown_thinking, shown_content, shown_steps = list(thinking_parts), list(content_parts), list(steps)
         if partial:
             if partial["thinking"].strip():
@@ -1281,22 +1292,22 @@ async def _run_agent_turn(
                 "tool_events": recorded_tool_events,
                 "partial": partial,
                 "step": next_step,
-                "thinking_sec": thinking_sec,
+                "thinking_sec": think_total,
                 "untrusted_input": bool(tool_context.get("untrusted_input")),
                 "steps": steps,
-                "run": dict(totals),
+                "run": run_stats,
             }
         metrics = {**last_metrics, "truncated": bool(reason)}
-        if thinking_sec:
-            metrics["thinking_sec"] = round(thinking_sec, 1)
+        if think_total:
+            metrics["thinking_sec"] = round(think_total, 1)
         if reason:
             metrics["stop_reason"] = reason
         if error:
             metrics["error"] = error
         metrics["run"] = {
-            "tokens": totals["tokens"],
-            "gen_sec": round(totals["gen_sec"], 2),
-            "wall_sec": round(totals["wall_sec"], 1),
+            "tokens": run_stats["tokens"],
+            "gen_sec": round(run_stats["gen_sec"], 2),
+            "wall_sec": round(run_stats["wall_sec"], 1),
         }
         metrics["steps"] = [st for st in shown_steps if _step_has_content(st)]
         fields = {
@@ -1331,16 +1342,17 @@ async def _run_agent_turn(
         turn_messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
         return record
 
+    def unsaved_stats() -> tuple[float, int, float]:
+        if not streaming:
+            return 0.0, 0, 0.0
+        thought = think_end - think_start if think_start is not None else 0.0
+        return thought, pieces, time.monotonic() - gen_start if pieces else 0.0
+
     def partial_now() -> dict[str, Any] | None:
-        nonlocal thinking_sec
         if not streaming:
             return prefill
         before = prefill or {}
-        spent = think_end - think_start if think_start is not None else 0.0
-        thinking_sec += spent
-        totals["tokens"] += pieces
-        if pieces:
-            totals["gen_sec"] += time.monotonic() - gen_start
+        spent = unsaved_stats()[0]
         merged = {
             "thinking": (before.get("thinking") or "") + raw_thinking,
             "content": (before.get("content") or "") + raw_content,
@@ -1386,6 +1398,7 @@ async def _run_agent_turn(
             think_end = gen_start = 0.0
             pieces = 0
             streaming = True
+            saved_at = time.monotonic()
 
             async for ev in stream_chat_completion(
                 request_messages,
@@ -1417,6 +1430,9 @@ async def _run_agent_turn(
                     finish_reason = ev.get("finish_reason")
                     step_tool_calls = ev["tool_calls"]
                     last_metrics = {**last_metrics, **ev["metrics"]}
+                if etype != "completion_end" and time.monotonic() - saved_at >= CHECKPOINT_SECONDS:
+                    await save("interrupted", step, partial_now())
+                    saved_at = time.monotonic()
             streaming = False
             totals["tokens"] += int(last_metrics.get("completion_tokens") or 0)
             totals["gen_sec"] += float(last_metrics.get("gen_sec") or 0.0)

@@ -266,91 +266,92 @@ def _trim_text_middle(text: str, max_chars: int) -> str:
     return text[:head].rstrip() + marker + (text[-tail:].lstrip() if tail > 0 else "")
 
 
-def _format_turn_raw(
-    turn: dict[str, Any],
-    msg_att_map: dict[str, list[dict[str, Any]]] | None = None,
-) -> str:
+CHARS_PER_TOKEN = 3.2
+DETAIL_SHARE = 0.4
+TOPIC_DETAIL_CHARS = 1500
+
+Piece = tuple[bool, str, str]
+
+
+def _assistant_pieces(m: dict[str, Any]) -> list[Piece]:
+    pieces: list[Piece] = []
+    for msg in replay_assistant(m):
+        text = str(msg.get("content") or "").strip()
+        if msg["role"] == "tool":
+            pieces.append((True, "[Tool result]\n", text or "(empty)"))
+            continue
+        if text:
+            pieces.append((False, "", text))
+        for call in msg.get("tool_calls") or []:
+            pieces.append((True, f"[Tool call: {call['function']['name']}] ", call["function"]["arguments"]))
+    return pieces
+
+
+def _turn_pieces(turn: dict[str, Any], messages: dict[str, dict[str, Any]]) -> list[Piece]:
     role = turn.get("role", "user")
-    if role == "memory":
-        role_label = "PRIOR COMPACTED MEMORY"
-    elif role == "assistant":
-        role_label = "ASSISTANT"
-    else:
-        role_label = "USER"
-
-    header = f"[Turn {turn['turn_index']} | {role_label} | {turn.get('tokens', 0)} tok]"
-    parts: list[str] = []
-    raw_atts = (msg_att_map or {}).get(str(turn.get("message_id") or "")) if msg_att_map else None
+    label = {"memory": "PRIOR COMPACTED MEMORY", "assistant": "ASSISTANT"}.get(role, "USER")
+    message = messages.get(str(turn.get("message_id") or "")) or {}
+    pieces: list[Piece] = [(False, f"[Turn {turn['turn_index']} | {label} | {turn.get('tokens', 0)} tok]", "")]
+    raw_atts = message.get("attachments") or []
     for idx, att in enumerate(turn.get("attachments") or []):
-        att_body = ""
-        if raw_atts and idx < len(raw_atts):
-            att_body = (raw_atts[idx].get("content") or "")[:12000]
-        if not att_body:
-            att_body = att.get("content") or att.get("preview", "") or "(image)"
-        parts.append(
-            f"[Attachment: {att.get('name', 'file')} ({att.get('tokens', 0)} tok)]\n{att_body}"
-        )
+        raw = raw_atts[idx].get("content") if idx < len(raw_atts) else ""
+        body = raw or att.get("content") or att.get("preview", "") or "(image)"
+        pieces.append((True, f"[Attachment: {att.get('name', 'file')} ({att.get('tokens', 0)} tok)]\n", body))
+    said = _assistant_pieces(message) if role == "assistant" and message else []
     content = (turn.get("content") or "").strip()
-    if content:
-        parts.append(content)
-    body = "\n\n".join(parts) if parts else "(empty)"
-    return f"{header}\n{body}"
+    if not said and content:
+        said = [(False, "", content)]
+    pieces.extend(said)
+    return pieces if len(pieces) > 1 else [*pieces, (False, "", "(empty)")]
 
 
-def _build_msg_att_map(conv: dict[str, Any] | None) -> dict[str, list[dict[str, Any]]]:
-    if not conv:
-        return {}
-    out: dict[str, list[dict[str, Any]]] = {}
-    for m in conv.get("messages") or []:
-        mid = m.get("id")
-        if mid and m.get("attachments"):
-            out[str(mid)] = list(m["attachments"])
-    return out
+def _even_cap(sizes: list[int], budget: int) -> int:
+    if sum(sizes) <= budget:
+        return max(sizes, default=0)
+    left = budget
+    ordered = sorted(sizes)
+    for idx, size in enumerate(ordered):
+        share = left // (len(ordered) - idx)
+        if size > share:
+            return share
+        left -= size
+    return ordered[-1]
 
 
-def _format_bounded_transcript(
+def _format_transcript(
+    turns: list[dict[str, Any]],
+    char_budget: int,
+    conv: dict[str, Any] | None = None,
+    detail_chars: int | None = None,
+) -> str:
+    messages = {str(m["id"]): m for m in (conv or {}).get("messages") or [] if m.get("id")}
+    blocks = [_turn_pieces(t, messages) for t in turns]
+    pieces = [p for block in blocks for p in block]
+    budget = max(400, char_budget) - sum(len(head) + 2 for _, head, _ in pieces) - 5 * len(blocks)
+    budget = max(budget, 40 * len(pieces))
+    limit = detail_chars if detail_chars is not None else budget
+    detail = [min(len(text), limit) for is_detail, _, text in pieces if is_detail]
+    talk = [len(text) for is_detail, _, text in pieces if not is_detail]
+    detail_budget = min(sum(detail), max(budget - sum(talk), int(budget * DETAIL_SHARE)))
+    caps = {True: _even_cap(detail, detail_budget), False: _even_cap(talk, budget - detail_budget)}
+    return "\n\n---\n\n".join(
+        "\n\n".join(head + _trim_text_middle(text, caps[is_detail]) for is_detail, head, text in block) for block in blocks
+    )
+
+
+async def _fit_transcript(
     turns: list[dict[str, Any]],
     token_budget: int,
-    *,
     conv: dict[str, Any] | None = None,
+    detail_chars: int | None = None,
 ) -> str:
-    """
-    Format numbered turns into a transcript bounded safely within token_budget.
-    Uses water-filling so short turns remain untouched while oversized turns/attachments trim gracefully.
-    """
-    if not turns:
-        return ""
-
-    msg_att_map = _build_msg_att_map(conv)
-    char_budget = max(400, int(token_budget * 3.2))
-    raw_blocks = [_format_turn_raw(t, msg_att_map) for t in turns]
-    sep = "\n\n---\n\n"
-    sep_total = sep.join([""] * len(raw_blocks))
-    if sum(len(b) for b in raw_blocks) + len(sep_total) <= char_budget:
-        return sep.join(raw_blocks)
-
-    avail = max(len(raw_blocks) * 80, char_budget - len(sep_total))
-
-    # Binary search for per-turn cap C so sum(min(len(b), C)) <= avail
-    lo = 60
-    hi = max(len(b) for b in raw_blocks)
-    best = lo
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        total = sum(min(len(b), mid) for b in raw_blocks)
-        if total <= avail:
-            best = mid
-            lo = mid + 1
-        else:
-            hi = mid - 1
-
-    # If even floor `60 * N` exceeds avail, split proportionally
-    if sum(min(len(b), best) for b in raw_blocks) > avail:
-        per = max(40, avail // len(raw_blocks))
-        trimmed = [_trim_text_middle(b, per) for b in raw_blocks]
-    else:
-        trimmed = [_trim_text_middle(b, best) for b in raw_blocks]
-    return sep.join(trimmed)
+    char_budget = int(token_budget * CHARS_PER_TOKEN)
+    transcript = _format_transcript(turns, char_budget, conv, detail_chars)
+    counts, _ = await tokenize_texts([transcript])
+    if counts[0] > token_budget:
+        char_budget = int(min(char_budget, len(transcript)) * token_budget / counts[0] * 0.95)
+        transcript = _format_transcript(turns, char_budget, conv, detail_chars)
+    return transcript
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
@@ -457,7 +458,7 @@ async def analyze_conversation_threads(
     max_prompt_tokens = max(256, int(n_ctx * 0.72))
     prompt_overhead = 520 if max_prompt_tokens > 900 else int(max_prompt_tokens * 0.3)
     transcript_budget = max(200, max_prompt_tokens - prompt_overhead)
-    transcript = _format_bounded_transcript(active_turns, transcript_budget, conv=conv)
+    transcript = await _fit_transcript(active_turns, transcript_budget, conv, TOPIC_DETAIL_CHARS)
 
     extra_note = (
         f"\nUser focus instructions:\n{custom_instructions.strip()}\n"
@@ -709,7 +710,7 @@ async def generate_compaction_preview(
     max_prompt_tokens = max(256, int(n_ctx * 0.65))
     prompt_overhead = 700 if max_prompt_tokens > 1100 else int(max_prompt_tokens * 0.35)
     transcript_budget = max(200, max_prompt_tokens - prompt_overhead)
-    transcript = _format_bounded_transcript(kept_turns, transcript_budget, conv=conv)
+    transcript = await _fit_transcript(kept_turns, transcript_budget, conv)
 
     q_lookup: dict[str, str] = {}
     for q in questions or []:
@@ -741,6 +742,8 @@ async def generate_compaction_preview(
         "file paths, symbol/API names, commands, edge cases, and user preferences; strip only conversational filler.\n"
         '- "standard": Balanced summary of key points, decisions, and concrete outcomes.\n'
         '- "vague": Brief 1-2 sentence high-level gist only.\n'
+        "Turns include attachments, tool calls and tool results. Keep the facts, paths, numbers and errors from them "
+        "that the kept topics still depend on, because the originals will no longer be sent.\n"
         "CRITICAL: Any topic listed under Discarded Topics MUST BE COMPLETELY EXCLUDED, even if mentioned inside a shared turn.\n"
         'Return ONLY valid JSON: {"sections": [{"id": "...", "title": "...", "level": "...", "content": "..."}]}.'
     )

@@ -6,19 +6,34 @@ cd "$SCRIPT_DIR"
 
 PID_FILE="$SCRIPT_DIR/.harness.pid"
 
+if [[ -z "${WEB_PORT:-}" ]]; then
+  WEB_PORT="$(grep -E '^[[:space:]]*WEB_PORT=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true)"
+fi
+SHUTDOWN_URL="http://127.0.0.1:${WEB_PORT:-3000}/api/harness/shutdown"
+
+request_shutdown() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 40 -X POST "$SHUTDOWN_URL" >/dev/null 2>&1
+  else
+    "$SCRIPT_DIR/.venv/bin/python" -c "import urllib.request; urllib.request.urlopen(urllib.request.Request('${SHUTDOWN_URL}', method='POST'), timeout=40)" >/dev/null 2>&1
+  fi
+}
+
+wait_for_exit() {
+  for _ in $(seq 1 "$1"); do
+    kill -0 "$HARNESS_PID" 2>/dev/null || return 0
+    sleep 0.15
+  done
+  return 1
+}
+
 if [[ -f "$PID_FILE" ]]; then
   HARNESS_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
   if [[ -n "$HARNESS_PID" ]] && kill -0 "$HARNESS_PID" 2>/dev/null; then
     echo "Stopping host WMP Harness (PID ${HARNESS_PID})..."
-    kill -TERM "$HARNESS_PID" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-      if ! kill -0 "$HARNESS_PID" 2>/dev/null; then
-        break
-      fi
-      sleep 0.15
-    done
-    if kill -0 "$HARNESS_PID" 2>/dev/null; then
-      kill -KILL "$HARNESS_PID" 2>/dev/null || true
+    if ! request_shutdown || ! wait_for_exit 70; then
+      kill -TERM "$HARNESS_PID" 2>/dev/null || true
+      wait_for_exit 100 || kill -KILL "$HARNESS_PID" 2>/dev/null || true
     fi
   fi
   rm -f "$PID_FILE"

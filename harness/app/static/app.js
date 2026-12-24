@@ -232,6 +232,14 @@ function configureMarked() {
   markedConfigured = true;
 }
 
+function isSafeLink(link) {
+  try {
+    return ["http:", "https:", "mailto:"].includes(new URL(link, location.href).protocol);
+  } catch {
+    return false;
+  }
+}
+
 function renderMarkdown(md) {
   if (!md) return document.createDocumentFragment();
   if (window.marked) {
@@ -241,7 +249,7 @@ function renderMarkdown(md) {
     wrap.innerHTML = rawHtml;
     wrap.querySelectorAll("a[href], img[src]").forEach((el) => {
       const attr = el.tagName === "A" ? "href" : "src";
-      if (!["http:", "https:", "mailto:"].includes(new URL(el.getAttribute(attr), location.href).protocol)) el.removeAttribute(attr);
+      if (!isSafeLink(el.getAttribute(attr))) el.removeAttribute(attr);
     });
     wrap.querySelectorAll("pre").forEach((pre) => {
       const code = pre.querySelector("code");
@@ -1050,7 +1058,7 @@ async function runDockerAction(endpoint, label) {
     if (!res.ok || data.ok === false) {
       showToast(`${label} failed: ${data.stderr || data.detail || "unknown error"}`, "err", 6000);
     } else {
-      showToast(`${label} complete.`, "ok", 3500);
+      showToast(data.downloading_image ? "Downloading the Docker image first" : `${label} complete.`, "ok", 3500);
     }
   } catch (err) {
     showToast(`${label} error: ${err.message}`, "err", 5000);
@@ -5574,6 +5582,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   await fetchStatus();
-  await Promise.all([loadConversations(), loadWorkspaceFiles(), fetchSandboxStatus({ silent: true })]);
   setInterval(fetchStatus, 5000);
+  await Promise.all([loadConversations(), loadWorkspaceFiles(), fetchSandboxStatus({ silent: true })]);
 });

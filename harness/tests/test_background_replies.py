@@ -112,6 +112,25 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         await page
         self.assertEqual((await self.http.get(f"{self.base}/stream")).status_code, 404)
 
+    async def test_running_reply_is_saved_while_it_is_written(self) -> None:
+        self._patch(main, "CHECKPOINT_SECONDS", 0.0)
+        llama = self._llama({"thinking": ["hm"], "content": ["Hel", "lo"], "hold": True})
+        page = self._send()
+        await llama.waiting.wait()
+        saved = await self._reply()
+        self.assertEqual((saved["content"], saved["thinking"]), ("Hello", "hm"))
+        self.assertEqual(saved["metrics"]["stop_reason"], "interrupted")
+        self.assertEqual(saved["metrics"]["run"]["tokens"], 3)
+        resume = await db.get_message_continuation(self.conv_id, saved["id"])
+        self.assertEqual(resume["partial"]["content"], "Hello")
+        self.assertEqual(resume["thinking_parts"], [])
+        llama.gate.set()
+        await page
+        reply = await self._reply()
+        self.assertEqual(reply["id"], saved["id"])
+        self.assertFalse(reply["metrics"]["truncated"])
+        self.assertEqual(reply["metrics"]["run"]["tokens"], 3)
+
     async def test_one_reply_at_a_time(self) -> None:
         llama = self._llama({"content": ["a"], "hold": True})
         page = self._send()

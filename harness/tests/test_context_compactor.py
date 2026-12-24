@@ -245,6 +245,52 @@ class TokenizationAndBreakdownTests(unittest.TestCase):
         self.assertEqual(usage["active_turns"][1]["attachments"][0]["name"], "a.py")
 
 
+class TranscriptTests(unittest.TestCase):
+    def _conv(self, result, attachment="def f(): pass"):
+        event = {"id": "c1", "name": "fetch_url", "arguments": {"url": "http://x"}, "result": result}
+        steps = [{"thinking": "secret plan", "note": "Looking it up", "tools": ["c1"]}, {"thinking": "", "note": "", "tools": []}]
+        return {
+            "messages": [
+                {"id": "m1", "role": "user", "content": "Check the port", "attachments": [{"name": "a.py", "content": attachment}]},
+                {"id": "m2", "role": "assistant", "content": "It is open.", "tool_events": [event], "metrics": {"steps": steps}},
+            ]
+        }
+
+    TURNS = [
+        {"turn_index": 1, "message_id": "m1", "role": "user", "content": "Check the port", "tokens": 9, "attachments": [{"name": "a.py", "tokens": 5, "preview": "def"}]},
+        {"turn_index": 2, "message_id": "m2", "role": "assistant", "content": "It is open.", "tokens": 9, "attachments": []},
+    ]
+
+    def _fit(self, conv, budget, tok=lambda t: len(t) // 4, **kwargs):
+        fake = mock.AsyncMock(side_effect=lambda texts: ([tok(t) for t in texts], True))
+        with mock.patch.object(context_compactor, "tokenize_texts", fake):
+            return asyncio.run(context_compactor._fit_transcript(self.TURNS, budget, conv, **kwargs))
+
+    def test_tool_work_is_part_of_the_transcript(self):
+        text = self._fit(self._conv("port 8471 is open"), 4000)
+        for part in ("Check the port", "def f(): pass", "Looking it up", "fetch_url", "http://x", "port 8471 is open", "It is open."):
+            self.assertIn(part, text)
+        self.assertNotIn("secret plan", text)
+
+    def test_long_attachments_are_whole_when_they_fit(self):
+        text = self._fit(self._conv("ok", "x" * 30000 + "END"), 20000)
+        self.assertIn("x" * 30000 + "END", text)
+
+    def test_big_tool_results_never_push_out_the_messages(self):
+        text = self._fit(self._conv("A" * 90000 + "TAIL"), 1000)
+        self.assertLessEqual(len(text), 3200)
+        for part in ("Check the port", "Looking it up", "It is open.", "trimmed for context budget", "TAIL"):
+            self.assertIn(part, text)
+
+    def test_dense_text_is_cut_until_it_fits(self):
+        text = self._fit(self._conv("7" * 90000), 1000, tok=len)
+        self.assertLessEqual(len(text), 1000)
+
+    def test_topic_pass_clips_details(self):
+        text = self._fit(self._conv("A" * 9000), 20000, detail_chars=500)
+        self.assertLess(text.count("A"), 520)
+
+
 class TwoPassCompactorTests(unittest.TestCase):
     def _sample_usage(self):
         return {

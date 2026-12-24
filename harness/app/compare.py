@@ -630,6 +630,10 @@ async def _wait_ready() -> int:
         status = await get_llama_status()
         if status["state"] == "ready":
             return int(status.get("n_ctx") or 0)
+        if dc.image_download()["active"]:
+            deadline = time.monotonic() + LOAD_SECONDS
+            await asyncio.sleep(1)
+            continue
         state = (await dc.get_container_status())["state"]
         if state in _FAILED_STATES:
             raise RuntimeError(await dc.last_start_error() or "llama-server didn't start")

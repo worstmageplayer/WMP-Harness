@@ -80,7 +80,7 @@ if ! is_alive; then
   echo "Starting WMP Harness UI on ${URL}..."
   (
     cd "$SCRIPT_DIR/harness"
-    nohup "$VENV_DIR/bin/uvicorn" app.main:app --host 127.0.0.1 --port "$WEB_PORT" > "$LOG_FILE" 2>&1 < /dev/null &
+    nohup "$VENV_DIR/bin/uvicorn" app.main:app --host 127.0.0.1 --port "$WEB_PORT" --timeout-graceful-shutdown 3 > "$LOG_FILE" 2>&1 < /dev/null &
     echo $! > "$PID_FILE"
   )
 
