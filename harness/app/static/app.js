@@ -67,6 +67,7 @@ const state = {
     diffData: null,
     conflictOutput: null,
     busy: false,
+    merged: false,
   },
   maxContextEstimate: null,
   maxContextDebounceTimer: null,
@@ -1321,11 +1322,11 @@ function renderSandboxView() {
           ${dirtyBadge}
         </div>
         <div class="sb-wb-actions">
-          <button type="button" class="btn-ghost btn-sm" data-act="diff">Review Diff</button>
+          <button type="button" class="btn-ghost btn-sm" data-act="diff">Review</button>
           <button type="button" class="btn-danger-ghost btn-sm" data-act="delete">Delete Clone</button>
         </div>
       `;
-      card.querySelector('[data-act="diff"]').onclick = () => openHandoffModal(wbName, false);
+      card.querySelector('[data-act="diff"]').onclick = () => openHandoffModal(wbName);
       card.querySelector('[data-act="delete"]').onclick = () => pruneWorkbenches({ all: false, repoName: wbName });
       wbListEl.appendChild(card);
     });
@@ -1370,11 +1371,11 @@ function renderDrawerWorkbench() {
         ${dirtyBadge}
       </div>
       <div class="wb-mini-actions">
-        <button type="button" class="btn-tiny" data-act="diff">Review Diff</button>
+        <button type="button" class="btn-tiny" data-act="diff">Review</button>
         <button type="button" class="btn-tiny" data-act="remove">Remove</button>
       </div>
     `;
-    item.querySelector('[data-act="diff"]').onclick = () => openHandoffModal(wbName, false);
+    item.querySelector('[data-act="diff"]').onclick = () => openHandoffModal(wbName);
     item.querySelector('[data-act="remove"]').onclick = () => pruneWorkbenches({ all: false, repoName: wbName });
     listEl.appendChild(item);
   });
@@ -1746,218 +1747,195 @@ function parseHandoffPayload(ev) {
   return null;
 }
 
+function handoffStat(diffStat) {
+  const last = String(diffStat || "").trim().split("\n").pop();
+  const num = (re) => Number((last.match(re) || [])[1] || 0);
+  return { files: num(/(\d+) files? changed/), added: num(/(\d+) insertion/), removed: num(/(\d+) deletion/) };
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function lineCounts(added, removed) {
+  const add = added ? `<span class="mg-add">+${added}</span>` : "";
+  const del = removed ? `<span class="mg-del">−${removed}</span>` : "";
+  return `<span class="mg-counts">${add}${del}</span>`;
+}
+
 function createHandoffCard(handoff) {
   const card = document.createElement("div");
-  card.className = "handoff-card";
-
+  card.className = "handoff-card mg-card";
   const repoName = handoff.repo_name || "repository";
-  const agentBranch = handoff.agent_branch || "wmp/proposal";
-  const targetBranch = handoff.target_branch || "main";
+  const commits = Array.isArray(handoff.commits) ? handoff.commits.length : 0;
+  const stat = handoffStat(handoff.diff_stat);
   const testsRan = handoff.tests_ran === true;
-  const testBadgeClass = testsRan ? "test-badge verified" : "test-badge unverified";
-  const testBadgeIcon = testsRan ? "check" : "alert-triangle";
-  const testBadgeLabel = testsRan ? "Tests Verified" : "No Tests / Unverified";
-
-  const warnings = Array.isArray(handoff.warnings) ? [...handoff.warnings] : [];
-  if (handoff.source_dirty && !warnings.some((w) => w.toLowerCase().includes("dirty") || w.toLowerCase().includes("uncommitted"))) {
-    warnings.push("Source repository currently has uncommitted changes.");
-  }
-  if (handoff.branch_matches === false && !warnings.some((w) => w.toLowerCase().includes("branch"))) {
-    warnings.push(`Source repository is on '${handoff.current_source_branch || "unknown"}' instead of '${targetBranch}'.`);
-  }
-
-  const commits = Array.isArray(handoff.commits) ? handoff.commits : [];
-  const commitsHtml = commits.length
-    ? `<ul class="handoff-commits">${commits
-        .map((c) => {
-          const sha = typeof c === "object" ? (c.sha || c.hash || "") : "";
-          const subject = typeof c === "object" ? (c.subject || c.message || "") : String(c);
-          return `<li class="handoff-commit-item"><span class="commit-sha">${escapeHtml(String(sha).slice(0, 8) || "commit")}</span><span>${escapeHtml(subject)}</span></li>`;
-        })
-        .join("")}</ul>`
-    : "";
-
-  const warningsHtml = warnings.length
-    ? `<div class="handoff-warnings">${warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("")}</div>`
-    : "";
-
-  const commandsText = handoff.commands || "";
-  const commandsHtml = commandsText
-    ? `
-      <div class="handoff-cmd-wrap">
-        <div class="handoff-cmd-head">
-          <span>Git Review &amp; Merge Commands</span>
-          <button type="button" class="btn-tiny" data-act="copy-cmds">${iconSvg("copy")}<span>Copy Commands</span></button>
-        </div>
-        <pre class="tool-pre">${escapeHtml(commandsText)}</pre>
-      </div>
-    `
-    : "";
-
   card.innerHTML = `
-    <div class="handoff-header">
-      <div class="handoff-title-group">
-        ${iconSvg("git-merge")}
-        <span class="handoff-repo-name">${escapeHtml(repoName)}</span>
-        <span class="handoff-branch-pill mono">${escapeHtml(agentBranch)} -&gt; ${escapeHtml(targetBranch)}</span>
-      </div>
-      <span class="${testBadgeClass}">${iconSvg(testBadgeIcon)}<span>${testBadgeLabel}</span></span>
+    <div class="mg-card-head">
+      ${iconSvg("git-merge")}
+      <strong>${escapeHtml(repoName)}</strong>
+      <span class="mg-branch mono">${escapeHtml(handoff.agent_branch || "wmp/proposal")} → ${escapeHtml(handoff.target_branch || "main")}</span>
     </div>
-    ${handoff.summary ? `<div class="handoff-summary">${escapeHtml(handoff.summary)}</div>` : ""}
-    ${handoff.test_notes ? `<div class="handoff-test-notes"><strong>Test Notes:</strong> ${escapeHtml(handoff.test_notes)}</div>` : ""}
-    ${warningsHtml}
-    ${commitsHtml}
-    ${commandsHtml}
-    <div class="handoff-actions">
-      <button type="button" class="btn-ghost" data-act="review-diff">${iconSvg("file-diff")}<span>Review Diff</span></button>
-      <button type="button" class="btn-emerald" data-act="apply-merge">Apply Merge</button>
+    ${handoff.summary ? `<p class="mg-summary">${escapeHtml(handoff.summary)}</p>` : ""}
+    <div class="mg-claim">
+      <span class="mg-claim-label${testsRan ? "" : " warn"}">${iconSvg(testsRan ? "terminal" : "alert-triangle")}<span>Model says ${testsRan ? "tests ran" : "no tests ran"}</span></span>
+      ${handoff.test_notes ? `<span class="mg-claim-notes">${escapeHtml(handoff.test_notes)}</span>` : ""}
+    </div>
+    <div class="mg-card-foot">
+      <span class="mg-card-stat">${plural(commits, "commit")} · ${plural(stat.files, "file")}${lineCounts(stat.added, stat.removed)}</span>
+      <button type="button" class="btn">Review</button>
     </div>
   `;
-
-  const copyBtn = card.querySelector('[data-act="copy-cmds"]');
-  if (copyBtn) {
-    copyBtn.onclick = () => {
-      navigator.clipboard.writeText(commandsText);
-      copyBtn.innerHTML = `${iconSvg("check")}<span>Copied</span>`;
-      setTimeout(() => {
-        copyBtn.innerHTML = `${iconSvg("copy")}<span>Copy Commands</span>`;
-      }, 1500);
-    };
-  }
-
-  card.querySelector('[data-act="review-diff"]').onclick = () => openHandoffModal(repoName, false);
-  card.querySelector('[data-act="apply-merge"]').onclick = () => openHandoffModal(repoName, true);
+  card.querySelector("button").onclick = () => openHandoffModal(repoName);
   return card;
 }
 
-function renderColoredDiff(diffText) {
-  const container = $("#hm-diff-view");
-  if (!diffText || !diffText.trim()) {
-    container.innerHTML = `<div class="diff-line diff-meta">No diff lines returned.</div>`;
-    return;
-  }
-  const lines = String(diffText).split("\n");
-  container.innerHTML = lines
-    .map((line) => {
-      let cls = "diff-ctx";
-      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ")) {
-        cls = "diff-meta";
-      } else if (line.startsWith("@@")) {
-        cls = "diff-hunk";
-      } else if (line.startsWith("+")) {
-        cls = "diff-add";
-      } else if (line.startsWith("-")) {
-        cls = "diff-del";
-      }
-      return `<div class="diff-line ${cls}">${escapeHtml(line || " ")}</div>`;
-    })
-    .join("");
-}
-
-function resetHandoffModalState() {
-  $("#hm-error").classList.add("hidden");
-  $("#hm-branch-mismatch").classList.add("hidden");
-  $("#hm-source-dirty-box").classList.add("hidden");
-  $("#hm-warnings").classList.add("hidden");
-  $("#hm-merge-success-box").classList.add("hidden");
-  $("#hm-conflict-box").classList.add("hidden");
-  $("#chk-hm-allow-dirty").checked = false;
-  state.handoffModal.conflictOutput = null;
-}
-
-async function openHandoffModal(repoName, focusMerge = false) {
-  state.handoffModal.repoName = repoName;
-  state.handoffModal.diffData = null;
-  resetHandoffModalState();
-
-  $("#handoff-modal-title").textContent = `Diff & Merge · ${repoName}`;
-  $("#hm-branch-pill").textContent = "Loading...";
-  $("#hm-loading").classList.remove("hidden");
-  $("#hm-content").classList.add("hidden");
-  $("#btn-hm-apply-merge").disabled = true;
-  $("#handoff-modal").classList.remove("hidden");
-
-  await loadHandoffDiff(repoName, focusMerge);
-}
-
-async function loadHandoffDiff(repoName, focusMerge = false) {
-  const load = {};
-  state.handoffModal.load = load;
-  resetHandoffModalState();
-  $("#btn-hm-apply-merge").disabled = true;
-  $("#hm-loading").classList.remove("hidden");
-  $("#hm-content").classList.add("hidden");
-
-  try {
-    const res = await fetch(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/diff`);
-    const data = await res.json().catch(() => ({}));
-    if (state.handoffModal.load !== load) return;
-    $("#hm-loading").classList.add("hidden");
-
-    if (!res.ok) {
-      $("#hm-error").textContent = extractErrorDetail(data, `Failed to load diff (HTTP ${res.status})`);
-      $("#hm-error").classList.remove("hidden");
+function parseDiff(text) {
+  const files = [];
+  let file = null;
+  let inHunk = false;
+  let oldNo = 0;
+  let newNo = 0;
+  const pathOf = (raw) => raw.replace(/\t$/, "").replace(/^"(.*)"$/, "$1").replace(/^[ab]\//, "");
+  String(text || "").replace(/\n$/, "").split("\n").forEach((line) => {
+    if (line.startsWith("diff --git ")) {
+      const same = line.match(/^diff --git "?a\/(.+?)"? "?b\/\1"?$/);
+      file = { path: same ? same[1] : line.slice(11), from: "", note: "", added: 0, removed: 0, lines: [] };
+      files.push(file);
+      inHunk = false;
       return;
     }
-
-    state.handoffModal.diffData = data;
-    $("#hm-content").classList.remove("hidden");
-
-    const agentBranch = data.agent_branch || "wmp/proposal";
-    const targetBranch = data.target_branch || "main";
-    const currentBranch = data.current_source_branch || targetBranch;
-    const branchMatches = data.branch_matches !== undefined ? Boolean(data.branch_matches) : currentBranch === targetBranch;
-
-    $("#hm-branch-pill").textContent = `${agentBranch} -> ${targetBranch}`;
-    $("#hm-source-repo").textContent = data.source_repo || "—";
-    $("#hm-branch-status").textContent = `target: ${targetBranch} · current: ${currentBranch}`;
-
-    if (!branchMatches) {
-      const mm = $("#hm-branch-mismatch");
-      mm.innerHTML = `<strong>Branch Mismatch:</strong> Source repository is currently on <code>${escapeHtml(currentBranch)}</code>, expected <code>${escapeHtml(targetBranch)}</code>. Switch back to <code>${escapeHtml(targetBranch)}</code> and click Refresh before merging.`;
-      mm.classList.remove("hidden");
+    if (!file) return;
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/);
+    if (hunk) {
+      inHunk = true;
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[2]);
+      if (hunk[3] || file.lines.length) file.lines.push({ kind: "hunk", text: hunk[3] });
+    } else if (!inHunk) {
+      if (line.startsWith("new file")) file.note = "New";
+      else if (line.startsWith("deleted file")) file.note = "Deleted";
+      else if (line.startsWith("rename from ")) file.from = pathOf(line.slice(12));
+      else if (line.startsWith("rename to ")) {
+        file.path = pathOf(line.slice(10));
+        file.note = "Renamed";
+      } else if (line.startsWith("new mode ")) file.note = "Mode changed";
+      else if (line.startsWith("Binary files ")) file.lines.push({ kind: "info", text: "Binary file" });
+    } else if (line.startsWith("+")) {
+      file.added += 1;
+      file.lines.push({ kind: "add", now: newNo++, text: line });
+    } else if (line.startsWith("-")) {
+      file.removed += 1;
+      file.lines.push({ kind: "del", old: oldNo++, text: line });
+    } else if (line.startsWith("\\")) {
+      file.lines.push({ kind: "info", text: line.slice(2) });
+    } else if (line.startsWith(" ")) {
+      file.lines.push({ kind: "ctx", old: oldNo++, now: newNo++, text: line });
     }
+  });
+  return files;
+}
 
-    if (data.source_dirty) {
-      $("#hm-source-dirty-box").classList.remove("hidden");
-    }
+function renderHandoffDiff(data) {
+  const files = parseDiff(data.diff);
+  const view = $("#hm-diff-view");
+  view.innerHTML = files
+    .map((f) => {
+      const lines = f.lines
+        .map((l) => `<div class="mg-line ${l.kind}"><i>${l.old || ""}</i><i>${l.now || ""}</i><span>${escapeHtml(l.text) || " "}</span></div>`)
+        .join("");
+      return `<details class="mg-file" open>
+        <summary><span class="mg-path">${f.from ? `${escapeHtml(f.from)} → ` : ""}${escapeHtml(f.path)}</span>${f.note ? `<span class="mg-note">${f.note}</span>` : ""}${lineCounts(f.added, f.removed)}</summary>
+        <div class="mg-lines"><div>${lines}</div></div>
+      </details>`;
+    })
+    .join("");
+  const list = $("#hm-files");
+  list.innerHTML = files
+    .map((f) => `<li><button type="button"><span class="mg-path"><bdi>${escapeHtml(f.path)}</bdi></span>${lineCounts(f.added, f.removed)}</button></li>`)
+    .join("");
+  list.querySelectorAll("button").forEach((btn, i) => {
+    btn.onclick = () => {
+      view.children[i].open = true;
+      view.children[i].scrollIntoView({ block: "start" });
+    };
+  });
+  $("#hm-files-count").textContent = String(files.length);
+  $("#hm-truncated").classList.toggle("hidden", !data.diff_truncated);
+}
 
-    const extraWarnings = Array.isArray(data.warnings) ? data.warnings : [];
-    if (extraWarnings.length) {
-      const warnBox = $("#hm-warnings");
-      warnBox.innerHTML = extraWarnings.map((w) => `<div>${escapeHtml(w)}</div>`).join("");
-      warnBox.classList.remove("hidden");
-    }
+function setHandoffStatus(text, kind = "") {
+  const el = $("#hm-status");
+  el.className = `mg-status ${kind}`;
+  el.innerHTML = text ? `${kind ? iconSvg(kind === "ok" ? "check" : "circle-alert") : ""}<span>${escapeHtml(text)}</span>` : "";
+}
 
-    const commits = Array.isArray(data.commits) ? data.commits : [];
-    const commitsEl = $("#hm-commits");
-    commitsEl.innerHTML = commits.length
-      ? commits
-          .map((c) => {
-            const sha = typeof c === "object" ? (c.sha || c.hash || "") : "";
-            const subject = typeof c === "object" ? (c.subject || c.message || "") : String(c);
-            return `<li class="handoff-commit-item"><span class="commit-sha">${escapeHtml(String(sha).slice(0, 8) || "commit")}</span><span>${escapeHtml(subject)}</span></li>`;
-          })
-          .join("")
-      : `<li class="empty-muted">No commits listed.</li>`;
+function updateHandoffMerge() {
+  const { diffData: data, busy, merged } = state.handoffModal;
+  const blocked =
+    !data ||
+    data.branch_matches === false ||
+    data.workbench_dirty ||
+    !(data.commits || []).length ||
+    (data.source_dirty && !$("#chk-hm-allow-dirty").checked);
+  $("#btn-hm-apply-merge").disabled = busy || merged || blocked;
+  $("#btn-hm-refresh").disabled = busy;
+}
 
-    $("#hm-diff-stat").textContent = data.diff_stat || "";
-    renderColoredDiff(data.diff || data.patch || data.diff_text || "");
-    $("#hm-commands-block").textContent = data.commands || "";
+async function openHandoffModal(repoName) {
+  state.handoffModal.repoName = repoName;
+  $("#handoff-modal-title").textContent = `Review ${repoName}`;
+  $("#btn-hm-apply-merge").textContent = "Merge";
+  $("#handoff-modal").classList.remove("hidden");
+  await loadHandoffDiff(repoName);
+}
 
-    const applyBtn = $("#btn-hm-apply-merge");
-    applyBtn.textContent = `Confirm & Apply Merge into ${targetBranch}`;
-    applyBtn.disabled = !branchMatches;
+async function loadHandoffDiff(repoName) {
+  const load = {};
+  Object.assign(state.handoffModal, { load, diffData: null, conflictOutput: null, merged: false });
+  ["#hm-error", "#hm-branch-mismatch", "#hm-source-dirty-box", "#hm-workbench-dirty", "#hm-conflict-box", "#hm-content"].forEach((sel) =>
+    $(sel).classList.add("hidden")
+  );
+  $("#chk-hm-allow-dirty").checked = false;
+  $("#hm-loading").classList.remove("hidden");
+  setHandoffStatus("");
+  updateHandoffMerge();
 
-    if (focusMerge && branchMatches) {
-      applyBtn.focus();
-    }
+  let data = null;
+  let error = "";
+  try {
+    const res = await fetch(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/diff`);
+    data = await res.json().catch(() => null);
+    if (!res.ok || !data) error = extractErrorDetail(data, `HTTP ${res.status}`);
   } catch (err) {
-    if (state.handoffModal.load !== load) return;
-    $("#hm-loading").classList.add("hidden");
-    $("#hm-error").textContent = `Failed to load handoff diff: ${err.message}`;
-    $("#hm-error").classList.remove("hidden");
+    error = err.message;
   }
+  if (state.handoffModal.load !== load) return;
+  $("#hm-loading").classList.add("hidden");
+  if (error) {
+    $("#hm-error-text").textContent = error;
+    $("#hm-error").classList.remove("hidden");
+    return;
+  }
+
+  state.handoffModal.diffData = data;
+  const commits = data.commits || [];
+  $("#hm-branch-pill").textContent = data.agent_branch;
+  $("#hm-target-branch").textContent = data.target_branch;
+  $("#hm-source-repo").textContent = data.source_repo;
+  $("#btn-hm-apply-merge").textContent = `Merge into ${data.target_branch}`;
+  $("#hm-mismatch-text").textContent = `Your repo is on ${data.current_source_branch}. Switch it to ${data.target_branch} to merge.`;
+  $("#hm-branch-mismatch").classList.toggle("hidden", data.branch_matches !== false);
+  $("#hm-source-dirty-box").classList.toggle("hidden", !data.source_dirty);
+  $("#hm-workbench-dirty").classList.toggle("hidden", !data.workbench_dirty);
+  $("#hm-commits-count").textContent = String(commits.length);
+  $("#hm-commits").innerHTML = commits.map((c) => `<li><code>${escapeHtml(c.sha)}</code><span>${escapeHtml(c.subject)}</span></li>`).join("");
+  $("#hm-commands-block").textContent = data.commands || "";
+  renderHandoffDiff(data);
+  $("#hm-content").classList.remove("hidden");
+  $("#hm-diff-view").scrollTop = 0;
+  if (!commits.length) setHandoffStatus("Nothing to merge");
+  updateHandoffMerge();
 }
 
 function closeHandoffModal() {
@@ -1966,66 +1944,44 @@ function closeHandoffModal() {
 }
 
 async function applyHandoffMerge() {
-  const repoName = state.handoffModal.repoName;
-  if (!repoName || state.handoffModal.busy) return;
-
-  const load = state.handoffModal.load;
+  const { repoName, load, busy } = state.handoffModal;
+  if (!repoName || busy) return;
   const stillOpen = () => state.handoffModal.load === load;
-  const allowDirty = Boolean($("#chk-hm-allow-dirty").checked);
-  const applyBtn = $("#btn-hm-apply-merge");
+  const report = (text, kind) => {
+    if (stillOpen()) setHandoffStatus(text, kind);
+    else showToast(`${repoName}: ${text}`, kind, 6000);
+  };
+  const allowDirty = $("#chk-hm-allow-dirty").checked;
   state.handoffModal.busy = true;
-  applyBtn.disabled = true;
-  applyBtn.textContent = "Applying Merge...";
-  $("#hm-error").classList.add("hidden");
   $("#hm-conflict-box").classList.add("hidden");
+  setHandoffStatus("Merging…");
+  updateHandoffMerge();
 
   try {
-    const res = await postJson(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/merge`, {
-      confirm: true,
-      allow_dirty: allowDirty,
-    });
+    const res = await postJson(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/merge`, { confirm: true, allow_dirty: allowDirty });
     const data = await res.json().catch(() => ({}));
     const obj = extractPayloadObj(data);
-
-    if (res.status === 409 && obj.conflict) {
-      showToast("Merge conflicted and was safely aborted — repo untouched.", "warn", 5500);
-      if (!stillOpen()) return;
-      const conflictText = obj.conflict_output || obj.message || "Merge conflict detected.";
-      state.handoffModal.conflictOutput = conflictText;
-      $("#hm-conflict-output").textContent = conflictText;
-      $("#hm-conflict-box").classList.remove("hidden");
+    if (obj.conflict || obj.output) {
+      if (stillOpen()) {
+        state.handoffModal.conflictOutput = obj.conflict_output || obj.output || obj.message || "";
+        $("#hm-conflict-output").textContent = state.handoffModal.conflictOutput;
+        $("#hm-conflict-text").textContent = obj.conflict ? "The changes conflict. Your repo is unchanged." : obj.message;
+        $("#btn-hm-send-conflict").classList.toggle("hidden", !obj.conflict);
+        $("#hm-conflict-box").classList.remove("hidden");
+      }
+      report("Not merged", "err");
       return;
     }
-
-    if (!res.ok || obj.merged === false) {
-      throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
-    }
-
-    if (stillOpen()) {
-      const okBox = $("#hm-merge-success-box");
-      const shaStr = obj.commit ? ` (${String(obj.commit).slice(0, 8)})` : "";
-      okBox.innerHTML = `<strong>Merged into ${escapeHtml(obj.target_branch || "target branch")}${escapeHtml(shaStr)}.</strong> ${escapeHtml(obj.message || "")}`;
-      okBox.classList.remove("hidden");
-    }
-    showToast(`Merged ${repoName} into ${obj.target_branch || "target branch"}.`, "ok", 5000);
-    await fetchSandboxStatus({ silent: true });
-    await fetchStatus();
+    if (!res.ok || obj.merged === false) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+    if (stillOpen()) state.handoffModal.merged = true;
+    report(`Merged into ${obj.target_branch}${obj.commit ? ` (${obj.commit})` : ""}`, "ok");
+    fetchSandboxStatus({ silent: true });
+    fetchStatus();
   } catch (err) {
-    if (stillOpen()) {
-      $("#hm-error").textContent = `Merge failed: ${err.message}`;
-      $("#hm-error").classList.remove("hidden");
-    } else {
-      showToast(`Merging ${repoName} failed: ${err.message}`, "err", 6000);
-    }
+    report(err.message, "err");
   } finally {
     state.handoffModal.busy = false;
-    if (!stillOpen()) return;
-    const diffData = state.handoffModal.diffData;
-    const targetBranch = (diffData && diffData.target_branch) || "target";
-    applyBtn.textContent = `Confirm & Apply Merge into ${targetBranch}`;
-    const mergedDone = !$("#hm-merge-success-box").classList.contains("hidden");
-    const mismatch = !$("#hm-branch-mismatch").classList.contains("hidden");
-    applyBtn.disabled = mergedDone || mismatch;
+    updateHandoffMerge();
   }
 }
 
@@ -5413,14 +5369,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   };
 
   $("#btn-handoff-close").onclick = closeHandoffModal;
-  $("#btn-hm-cancel").onclick = closeHandoffModal;
   $("#handoff-modal").onclick = (ev) => {
     if (ev.target.id === "handoff-modal") closeHandoffModal();
   };
   $("#btn-hm-refresh").onclick = () => {
-    if (state.handoffModal.repoName) {
-      loadHandoffDiff(state.handoffModal.repoName, false);
-    }
+    loadHandoffDiff(state.handoffModal.repoName);
   };
   $("#btn-hm-copy-commands").onclick = () => {
     const text = $("#hm-commands-block").textContent || "";
@@ -5428,8 +5381,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     navigator.clipboard.writeText(text);
     const btn = $("#btn-hm-copy-commands");
     btn.textContent = "Copied";
-    setTimeout(() => (btn.textContent = "Copy Commands"), 1400);
+    setTimeout(() => (btn.textContent = "Copy"), 1400);
   };
+  $("#chk-hm-allow-dirty").onchange = updateHandoffMerge;
   $("#btn-hm-apply-merge").onclick = applyHandoffMerge;
   $("#btn-hm-send-conflict").onclick = sendConflictToAssistant;
 

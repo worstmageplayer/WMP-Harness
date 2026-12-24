@@ -33,6 +33,13 @@ class CompactStylesTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.assert_styled(f"ctx-{part}")
 
+    def test_every_merge_window_class_has_a_rule(self):
+        used = set(re.findall(r"(?<![\w-])mg-[a-z-]*[a-z]", HTML + JS))
+        self.assertGreater(len(used), 20)
+        for name in sorted(used):
+            with self.subTest(name=name):
+                self.assert_styled(name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -423,47 +423,56 @@
   </div>
 
   <div class="modal-backdrop hidden" id="handoff-modal" role="dialog" aria-modal="true" aria-labelledby="handoff-modal-title">
-    <div class="modal wide">
+    <div class="modal wide mg">
       <div class="modal-head">
-        <h2 id="handoff-modal-title">Review changes</h2>
-        <code id="hm-branch-pill">—</code>
+        <h2 id="handoff-modal-title">Review</h2>
         <div class="bar-spacer"></div>
         <button type="button" id="btn-hm-refresh" class="btn-quiet">Refresh</button>
-        <button type="button" id="btn-handoff-close" class="btn-quiet" aria-label="Close">Close</button>
+        <button type="button" id="btn-handoff-close" class="btn-quiet">Close</button>
       </div>
       <div class="modal-body">
-        <p class="muted hidden" id="hm-loading">Loading diff</p>
-        <div class="notice error hidden" id="hm-error" role="alert"></div>
-        <div id="hm-content">
-          <dl class="kv">
-            <dt>Source</dt><dd><code id="hm-source-repo">—</code></dd>
-            <dt>Branch</dt><dd id="hm-branch-status">—</dd>
-          </dl>
-          <div class="notice error hidden" id="hm-branch-mismatch" role="alert"></div>
-          <div class="notice warn hidden" id="hm-source-dirty-box">
-            <span>Source has uncommitted changes.</span>
-            <label class="check-row"><input type="checkbox" id="chk-hm-allow-dirty" /><span>Merge anyway</span></label>
+        <p class="mg-center muted hidden" id="hm-loading">Loading changes</p>
+        <div class="notice error hidden" id="hm-error" role="alert"><span class="notice-mark" aria-hidden="true">!</span><span id="hm-error-text"></span></div>
+        <div class="notice error hidden" id="hm-branch-mismatch" role="alert"><span class="notice-mark" aria-hidden="true">!</span><span id="hm-mismatch-text"></span></div>
+        <div class="notice error hidden" id="hm-workbench-dirty" role="alert"><span class="notice-mark" aria-hidden="true">!</span><span>The model has changes it hasn't committed yet.</span></div>
+        <div class="notice warn hidden" id="hm-source-dirty-box">
+          <span class="notice-mark" aria-hidden="true">!</span>
+          <span>Your repo has uncommitted changes.</span>
+          <label class="check-row"><input type="checkbox" id="chk-hm-allow-dirty" />Merge anyway</label>
+        </div>
+        <div class="mg-conflict hidden" id="hm-conflict-box" role="alert">
+          <div class="notice error"><span class="notice-mark" aria-hidden="true">!</span><span id="hm-conflict-text"></span><button type="button" id="btn-hm-send-conflict" class="btn">Send conflict to chat</button></div>
+          <pre class="pre" id="hm-conflict-output"></pre>
+        </div>
+        <div class="mg-cols hidden" id="hm-content">
+          <div class="mg-side">
+            <dl class="kv">
+              <dt>From</dt><dd><code id="hm-branch-pill"></code></dd>
+              <dt>Into</dt><dd><code id="hm-target-branch"></code></dd>
+              <dt>Repo</dt><dd><code id="hm-source-repo"></code></dd>
+            </dl>
+            <section>
+              <h3>Files <span class="muted" id="hm-files-count"></span></h3>
+              <ul class="mg-files" id="hm-files"></ul>
+            </section>
+            <section>
+              <h3>Commits <span class="muted" id="hm-commits-count"></span></h3>
+              <ul class="mg-commits" id="hm-commits"></ul>
+            </section>
+            <details class="disclosure">
+              <summary>Git commands</summary>
+              <button type="button" id="btn-hm-copy-commands" class="btn">Copy</button>
+              <pre class="pre" id="hm-commands-block"></pre>
+            </details>
           </div>
-          <div class="notice warn hidden" id="hm-warnings"></div>
-          <div class="notice ok hidden" id="hm-merge-success-box"></div>
-          <div class="notice error hidden" id="hm-conflict-box" role="alert">
-            <strong>Merge conflicted and was aborted. Your repo is unchanged.</strong>
-            <button type="button" id="btn-hm-send-conflict" class="btn">Send conflict to chat</button>
-            <pre class="pre" id="hm-conflict-output"></pre>
+          <div class="mg-main">
+            <div class="notice warn hidden" id="hm-truncated"><span class="notice-mark" aria-hidden="true">!</span><span>Too long to show in full. The rest is not shown here.</span></div>
+            <div class="mg-diff" id="hm-diff-view"></div>
           </div>
-          <h3>Commits <span class="muted" id="hm-diff-stat"></span></h3>
-          <ul class="handoff-commits" id="hm-commits"></ul>
-          <h3>Diff</h3>
-          <div class="diff-viewer" id="hm-diff-view"></div>
-          <details class="disclosure">
-            <summary>Git commands</summary>
-            <button type="button" id="btn-hm-copy-commands" class="btn-link">Copy</button>
-            <pre class="pre" id="hm-commands-block"></pre>
-          </details>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" id="btn-hm-cancel" class="btn">Close</button>
+        <span class="mg-status" id="hm-status" role="status"></span>
         <button type="button" id="btn-hm-apply-merge" class="btn btn-primary">Merge</button>
       </div>
     </div>

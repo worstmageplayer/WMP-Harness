@@ -1317,6 +1317,25 @@ def _git_run(
     )
 
 
+def _identity_args(repo_dir: Path) -> list[str]:
+    args: list[str] = []
+    for key in ("user.name", "user.email"):
+        if _git_run(repo_dir, "config", "--get", key).returncode == 0:
+            continue
+        res = subprocess.run(
+            ["git", "config", "--global", "--includes", "--get", key],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            cwd="/",
+            check=False,
+        )
+        value = res.stdout.strip()
+        if res.returncode == 0 and value:
+            args.extend(["-c", f"{key}={value}"])
+    return args
+
+
 def _git_branch(repo_dir: Path, default: str) -> str:
     res = _git_run(repo_dir, "symbolic-ref", "--short", "HEAD")
     return res.stdout.strip() if res.returncode == 0 else default
@@ -2244,13 +2263,22 @@ def merge_handoff(
         }
 
     merge_msg = f"Merge branch '{agent_branch}' of {wb_path}"
-    merge_res = _git_run(source_repo, "merge", "--no-edit", "-m", merge_msg, commit_id)
+    merge_res = _git_run(source_repo, *_identity_args(source_repo), "merge", "--no-edit", "-m", merge_msg, commit_id)
     if merge_res.returncode != 0:
         conflict_output = "\n".join(
             part for part in (merge_res.stdout.strip(), merge_res.stderr.strip()) if part
         )
+        conflicted = bool(_git_run(source_repo, "ls-files", "--unmerged").stdout.strip())
         # Immediately abort merge so user repo stays untouched!
         _git_run(source_repo, "merge", "--abort")
+        if not conflicted:
+            return {
+                "status_code": 409,
+                "merged": False,
+                "conflict": False,
+                "output": conflict_output,
+                "message": "Git couldn't merge the changes. Your repo is unchanged.",
+            }
         return {
             "status_code": 409,
             "merged": False,
