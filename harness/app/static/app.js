@@ -3571,10 +3571,16 @@ function contextSeverityClass(pct) {
 }
 
 const COMPACT_LEVEL_LABELS = {
-  preserve_intent: "Preserve Intent",
+  preserve_intent: "Preserve intent",
   standard: "Standard",
   vague: "Vague",
   discard: "Discard",
+};
+
+const COMPACT_BULK_LEVELS = {
+  "#btn-bulk-model-picks": (th) => th.recommended_level || "standard",
+  "#btn-bulk-all-preserve": () => "preserve_intent",
+  "#btn-bulk-all-standard": () => "standard",
 };
 
 const COMPACT_BREAKDOWN_META = [
@@ -3585,6 +3591,53 @@ const COMPACT_BREAKDOWN_META = [
   { key: "attachments", label: "Attachments" },
   { key: "draft", label: "Draft" },
 ];
+
+function tokText(n) {
+  return `${Number(n || 0).toLocaleString()} tok`;
+}
+
+function compactLevelTag(level) {
+  const lvl = COMPACT_LEVEL_LABELS[level] ? level : "standard";
+  return `<span class="cx-tag lv-${lvl}">${COMPACT_LEVEL_LABELS[lvl]}</span>`;
+}
+
+function compactSavedText(before, after) {
+  const saved = before - after;
+  if (saved < 0) return `${tokText(-saved)} larger`;
+  return `${before > 0 ? Math.round((saved / before) * 100) : 0}% smaller`;
+}
+
+function formatTurnRange(indices) {
+  const sorted = [...new Set(indices || [])].sort((a, b) => a - b);
+  const parts = [];
+  sorted.filter((i) => i > 0).forEach((i) => {
+    const last = parts[parts.length - 1];
+    if (last && last[1] === i - 1) last[1] = i;
+    else parts.push([i, i]);
+  });
+  const single = parts.length === 1 && parts[0][0] === parts[0][1];
+  const range = parts.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(", ");
+  return [sorted[0] === 0 ? "Memory" : "", range ? `${single ? "Message" : "Messages"} ${range}` : ""].filter(Boolean).join(" · ");
+}
+
+function compactTurnHtml(t) {
+  const role = t.role === "memory" ? "memory" : t.role === "assistant" ? "assistant" : "user";
+  const name = role === "memory" ? "Memory" : role === "assistant" ? getActiveModelLabel() : "You";
+  const atts = (Array.isArray(t.attachments) ? t.attachments : [])
+    .map((a) => `<span class="chip">${iconSvg("paperclip")}${escapeHtml(a.name)} <span class="chip-meta">${tokText(a.tokens)}</span></span>`)
+    .join("");
+  return `
+    <div class="cx-turn">
+      <div class="cx-turn-head">
+        <span class="cx-turn-num">${t.turn_index || ""}</span>
+        <span class="cx-turn-role ${role}">${escapeHtml(name)}</span>
+        <span class="cx-tok">${tokText(t.tokens)}</span>
+      </div>
+      ${atts ? `<div class="cx-turn-atts">${atts}</div>` : ""}
+      <div class="cx-turn-text">${escapeHtml(t.content || "(empty)")}</div>
+    </div>
+  `;
+}
 
 function renderContextMeter(usage) {
   const pill = $("#btn-context-meter");
@@ -3641,68 +3694,35 @@ function scheduleContextUsageRefresh(delayMs = 260) {
 
 function renderCheckpointCard(compaction) {
   const card = document.createElement("div");
-  card.className = "compaction-checkpoint-card";
+  card.className = "cx-card";
 
   const before = Number(compaction.tokens_before || 0);
   const after = Number(compaction.tokens_after || 0);
-  const saved = before - after;
-  const savedPct = before > 0 ? Math.round((saved / before) * 100) : 0;
-  const statsText =
-    after === 0 && !String(compaction.summary_markdown || "").trim()
-      ? `All topics discarded · ${before.toLocaleString()} tok freed`
-      : `${before.toLocaleString()} → ${after.toLocaleString()} tok · ${
-          saved >= 0 ? `Saved ${saved.toLocaleString()} tok (-${savedPct}%)` : `Expanded +${Math.abs(saved).toLocaleString()} tok`
-        }`;
-
   const sections = Array.isArray(compaction.sections) ? compaction.sections : [];
   const discarded = Array.isArray(compaction.discarded) ? compaction.discarded : [];
 
-  let memoryInnerHtml = "";
-  if (sections.length) {
-    memoryInnerHtml = sections
-      .map((sec) => {
-        const lvl = sec.level || "standard";
-        const label = COMPACT_LEVEL_LABELS[lvl] || "Standard";
-        return `
-          <div class="checkpoint-sec-card level-${escapeHtml(lvl)}">
-            <div class="checkpoint-sec-head">
-              <span class="checkpoint-sec-title">${escapeHtml(sec.title || "Topic")}</span>
-              <span class="fidelity-tier-pill level-${escapeHtml(lvl)}">${escapeHtml(label)}</span>
-            </div>
-            <div class="checkpoint-sec-body">${escapeHtml(sec.content || "")}</div>
-          </div>
-        `;
-      })
-      .join("");
-  } else if (compaction.summary_markdown) {
-    memoryInnerHtml = `<div class="checkpoint-sec-card"><div class="checkpoint-sec-body">${escapeHtml(compaction.summary_markdown)}</div></div>`;
-  } else {
-    memoryInnerHtml = `<div class="empty-muted">All compacted topics were discarded (0 tokens injected).</div>`;
+  const rows = sections.map(
+    (sec) => `
+      <div class="cx-sec">
+        <div class="cx-sec-head"><span class="cx-title">${escapeHtml(sec.title || "Topic")}</span>${compactLevelTag(sec.level)}</div>
+        <div class="cx-sec-text">${escapeHtml(sec.content || "")}</div>
+      </div>`
+  );
+  if (!sections.length && compaction.summary_markdown) {
+    rows.push(`<div class="cx-sec"><div class="cx-sec-text">${escapeHtml(compaction.summary_markdown)}</div></div>`);
   }
-
-  if (discarded.length) {
-    memoryInnerHtml += `<div class="muted-note">Discarded topics: ${discarded
-      .map((d) => escapeHtml(d.title || "Topic"))
-      .join(", ")}</div>`;
-  }
+  discarded.forEach((d) => {
+    rows.push(`<div class="cx-sec off"><div class="cx-sec-head"><span class="cx-title">${escapeHtml(d.title || "Topic")}</span>${compactLevelTag("discard")}</div></div>`);
+  });
 
   card.innerHTML = `
-    <div class="checkpoint-head">
-      <div class="checkpoint-title-row">
-        <span class="checkpoint-badge">${iconSvg("layers")}<span>Context Compacted</span></span>
-        <span class="checkpoint-stats mono">${escapeHtml(statsText)}</span>
-      </div>
-      <button type="button" id="btn-undo-compaction" class="btn-tiny" title="Undo latest compaction and restore original turns into active context">
-        ${iconSvg("rotate-ccw")}<span>Undo Compaction</span>
-      </button>
+    <div class="cx-card-head">
+      ${iconSvg("layers")}
+      <span class="cx-title">Compacted</span>
+      <span class="cx-card-stats">${before.toLocaleString()} → ${tokText(after)} <span class="cx-saved${after > before ? " more" : ""}">${compactSavedText(before, after)}</span></span>
+      <button type="button" id="btn-undo-compaction" class="btn">${iconSvg("rotate-ccw")}<span>Undo</span></button>
     </div>
-    <details class="checkpoint-memory-details">
-      <summary>
-        <span>Inspect Compacted Memory (${sections.length} section${sections.length === 1 ? "" : "s"})</span>
-        <span class="muted-note">Injected after system prompt</span>
-      </summary>
-      <div class="checkpoint-sections-list">${memoryInnerHtml}</div>
-    </details>
+    ${rows.length ? `<details><summary>Summary</summary><div class="cx-secs-list">${rows.join("")}</div></details>` : ""}
   `;
 
   card.querySelector("#btn-undo-compaction").onclick = undoActiveCompaction;
@@ -3714,7 +3734,6 @@ async function undoActiveCompaction() {
   const btn = $("#btn-undo-compaction");
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Restoring...";
   }
   try {
     const res = await postJson(`/api/conversations/${state.activeConvId}/compact/undo`, {
@@ -3737,7 +3756,7 @@ async function undoActiveCompaction() {
     } else {
       await refreshContextUsage();
     }
-    showToast("Compaction undone — original messages restored.", "ok");
+    showToast("Compaction undone.", "ok");
   } catch (err) {
     showToast(`Undo failed: ${err.message}`, "err", 5000);
     if (btn) btn.disabled = false;
@@ -3763,12 +3782,9 @@ function renderMessages(messages, activeCompaction = null) {
 
   if (coveredMsgs.length > 0) {
     const group = document.createElement("details");
-    group.className = "compacted-history-group";
+    group.className = "cx-history";
     group.innerHTML = `
-      <summary>
-        <span class="compacted-summary-left">${iconSvg("layers")}<span>Show ${coveredMsgs.length} compacted message${coveredMsgs.length === 1 ? "" : "s"}</span></span>
-        <span class="compacted-summary-note">Preserved non-destructively in SQLite</span>
-      </summary>
+      <summary>${coveredMsgs.length} compacted message${coveredMsgs.length === 1 ? "" : "s"}</summary>
       <div class="compacted-history-body"></div>
     `;
     const body = group.querySelector(".compacted-history-body");
@@ -4725,99 +4741,47 @@ function renderCompactModalHeaderAndBreakdown() {
   const nCtx = Math.max(1, Number(usage.n_ctx || 32768));
   const pct = Number(usage.percent || 0);
   const sev = contextSeverityClass(pct);
-  const badge = $("#compact-modal-token-badge");
-  if (badge) {
-    badge.className = sev ? `compact-token-badge mono ${sev}` : "compact-token-badge mono";
-    badge.textContent = `${used.toLocaleString()} / ${nCtx.toLocaleString()} tok (${pct.toFixed(1)}% · ${
-      usage.exact ? "exact" : "est."
-    })`;
-  }
-
-  const barEl = $("#compact-breakdown-bar");
-  const legendEl = $("#compact-breakdown-legend");
   const bd = usage.breakdown || {};
-  const denom = Math.max(1, used);
 
-  if (barEl && legendEl) {
-    barEl.innerHTML = "";
-    legendEl.innerHTML = "";
-    COMPACT_BREAKDOWN_META.forEach((meta) => {
-      const val = Number(bd[meta.key] || 0);
-      if (val > 0) {
-        const seg = document.createElement("div");
-        seg.className = `ctx-seg ctx-seg-${meta.key}`;
-        seg.style.width = `${Math.max(1.5, (val / denom) * 100)}%`;
-        seg.title = `${meta.label}: ${val.toLocaleString()} tokens`;
-        barEl.appendChild(seg);
-      }
-      const leg = document.createElement("span");
-      leg.className = "legend-item";
-      leg.innerHTML = `<span class="legend-swatch ctx-seg-${meta.key}"></span><span>${meta.label}:</span><strong class="mono">${val.toLocaleString()}</strong>`;
-      legendEl.appendChild(leg);
-    });
-    const freeTok = Math.max(0, nCtx - used);
-    const freeLeg = document.createElement("span");
-    freeLeg.className = "legend-item";
-    freeLeg.innerHTML = `<span>Free:</span><strong class="mono">${freeTok.toLocaleString()}</strong>`;
-    legendEl.appendChild(freeLeg);
-  }
+  $("#compact-modal-token-badge").innerHTML = `<strong>${usage.exact ? "" : "~"}${used.toLocaleString()}</strong> / ${nCtx.toLocaleString()} tokens <span class="cx-pct ${sev}">${pct.toFixed(1)}%</span>`;
+
+  const shown = COMPACT_BREAKDOWN_META.map((meta) => ({ ...meta, val: Number(bd[meta.key] || 0) })).filter((m) => m.val > 0);
+  $("#compact-breakdown-bar").innerHTML = shown
+    .map((m) => `<i class="ctx-${m.key}" style="width:${(m.val / Math.max(nCtx, used)) * 100}%"></i>`)
+    .join("");
+  $("#compact-breakdown-legend").innerHTML = [...shown, { key: "free", label: "Free", val: Math.max(0, nCtx - used) }]
+    .map((m) => `<span><i class="ctx-${m.key}"></i>${m.label} <b>${m.val.toLocaleString()}</b></span>`)
+    .join("");
 
   renderFullConversationDrawer();
 }
 
 function renderFullConversationDrawer() {
-  const listEl = $("#compact-full-conv-list");
-  if (!listEl) return;
   const turns = (state.contextUsage && state.contextUsage.active_turns) || [];
-  if (!turns.length) {
-    listEl.innerHTML = `<div class="empty-muted">No active turns in this conversation yet.</div>`;
-    return;
-  }
-
-  listEl.innerHTML = "";
-  turns.forEach((t) => {
-    const item = document.createElement("div");
-    item.className = "compact-turn-item";
-    const roleName =
-      t.role === "memory" ? "Compacted Memory" : t.role === "assistant" ? getActiveModelLabel() : "You";
-    const turnTag = t.turn_index === 0 ? "Memory" : `#${t.turn_index}`;
-    const atts = Array.isArray(t.attachments) ? t.attachments : [];
-    const attsHtml = atts.length
-      ? `<div class="compact-turn-atts">${atts
-          .map(
-            (a) =>
-              `<span class="compact-att-pill mono">${escapeHtml(a.name)} (${Number(a.tokens || 0).toLocaleString()} tok)</span>`
-          )
-          .join("")}</div>`
-      : "";
-
-    item.innerHTML = `
-      <div class="compact-turn-head">
-        <span class="compact-turn-role"><span class="turn-index-pill">${escapeHtml(turnTag)}</span><span>${escapeHtml(roleName)}</span></span>
-        <span class="compact-turn-tok mono">${Number(t.tokens || 0).toLocaleString()} tok</span>
-      </div>
-      ${attsHtml}
-      <div class="compact-turn-content">${escapeHtml(t.content || "(empty)")}</div>
-    `;
-    listEl.appendChild(item);
-  });
+  $("#compact-full-conv-list").innerHTML = turns.map(compactTurnHtml).join("");
 }
 
-function toggleFullConversationDrawer() {
-  state.compactModal.fullConvOpen = !state.compactModal.fullConvOpen;
-  const drawer = $("#compact-full-conv-drawer");
+function setCompactMessagesOpen(open) {
+  state.compactModal.fullConvOpen = open;
+  $("#compact-full-conv-drawer").classList.toggle("hidden", !open);
   const btn = $("#btn-toggle-full-conv");
-  if (drawer) {
-    drawer.classList.toggle("hidden", !state.compactModal.fullConvOpen);
-  }
-  if (btn) {
-    const labelSpan = btn.querySelector("span");
-    if (labelSpan) {
-      labelSpan.textContent = state.compactModal.fullConvOpen
-        ? "Hide Full Conversation"
-        : "Reveal Full Conversation";
-    }
-  }
+  btn.textContent = open ? "Hide messages" : "Show messages";
+  btn.setAttribute("aria-expanded", String(open));
+}
+
+function runCompactClock(el) {
+  const secs = el.querySelector(".cx-secs");
+  const startedAt = Date.now();
+  const tick = () => {
+    secs.textContent = `${Math.floor((Date.now() - startedAt) / 1000)} s`;
+  };
+  tick();
+  el.classList.remove("hidden");
+  const timer = setInterval(tick, 1000);
+  return () => {
+    clearInterval(timer);
+    el.classList.add("hidden");
+  };
 }
 
 function setCompactModalStep(stepNum) {
@@ -4826,6 +4790,14 @@ function setCompactModalStep(stepNum) {
   $("#compact-step-2").classList.toggle("hidden", stepNum !== 2);
   $("#compact-step1-footer").classList.toggle("hidden", stepNum !== 1);
   $("#compact-step2-footer").classList.toggle("hidden", stepNum !== 2);
+  $("#compact-usage").classList.toggle("hidden", stepNum !== 1);
+}
+
+function setCompactFootStatus(id, text, isError = false) {
+  const el = $(id);
+  el.className = isError ? "cx-foot-status error" : "cx-foot-status";
+  el.textContent = text;
+  if (isError) el.insertAdjacentHTML("afterbegin", iconSvg("circle-alert"));
 }
 
 async function openCompactModal() {
@@ -4847,9 +4819,10 @@ async function openCompactModal() {
   cm.editedSections = [];
 
   $("#compact-custom-instructions").value = "";
-  $("#compact-full-conv-drawer").classList.add("hidden");
-  const toggleSpan = $("#btn-toggle-full-conv")?.querySelector("span");
-  if (toggleSpan) toggleSpan.textContent = "Reveal Full Conversation";
+  setCompactMessagesOpen(false);
+  setCompactModalStep(1);
+  $("#compact-step1-content").classList.add("hidden");
+  updateCompactTriageSummary();
 
   $("#compact-offline-notice").classList.add("hidden");
   $("#compact-empty-notice").classList.add("hidden");
@@ -4859,6 +4832,7 @@ async function openCompactModal() {
   renderCompactModalHeaderAndBreakdown();
 
   const turns = (state.contextUsage && state.contextUsage.active_turns) || [];
+  $("#btn-toggle-full-conv").classList.toggle("invisible", !turns.length);
   if (!turns.length) {
     $("#compact-empty-notice").classList.remove("hidden");
     $("#compact-step-1").classList.add("hidden");
@@ -4878,25 +4852,28 @@ function closeCompactModal() {
 }
 
 function updateCompactTriageSummary() {
-  const threads = state.compactModal.threads || [];
-  let keptCount = 0;
-  let keptTok = 0;
-  let discardCount = 0;
-  let discardTok = 0;
+  const cm = state.compactModal;
+  const threads = cm.threads || [];
+  const sum = (list) => list.reduce((acc, th) => acc + Number(th.source_tokens || 0), 0);
+  const kept = threads.filter((th) => th.level !== "discard");
+  const dropped = threads.filter((th) => th.level === "discard");
 
-  threads.forEach((th) => {
-    const tok = Number(th.source_tokens || 0);
-    if (th.level === "discard") {
-      discardCount += 1;
-      discardTok += tok;
-    } else {
-      keptCount += 1;
-      keptTok += tok;
-    }
+  setCompactFootStatus("#compact-triage-summary", "");
+  if (threads.length && !cm.analyzing) {
+    $("#compact-triage-summary").innerHTML = `
+      <span>${kept.length} summarised <b>${tokText(sum(kept))}</b></span>
+      <span>${dropped.length} discarded <b>${tokText(sum(dropped))}</b></span>
+    `;
+  }
+  $("#btn-compact-reanalyze").classList.toggle("invisible", !threads.length);
+  $("#btn-compact-preview").disabled = cm.analyzing || threads.length === 0;
+}
+
+function showCompactGhosts(levelFor) {
+  document.querySelectorAll("#compact-threads-list .cx-topic").forEach((row, i) => {
+    const ghost = levelFor ? levelFor(state.compactModal.threads[i]) : null;
+    row.querySelectorAll(".cx-levels button").forEach((b) => b.classList.toggle("ghost", b.dataset.level === ghost));
   });
-
-  $("#compact-triage-summary").textContent = `Keeping ${keptCount} thread${keptCount === 1 ? "" : "s"} (~${keptTok.toLocaleString()} src tok) · Discarding ${discardCount} (~${discardTok.toLocaleString()} src tok)`;
-  $("#btn-compact-preview").disabled = state.compactModal.analyzing || threads.length === 0;
 }
 
 function renderCompactStep1() {
@@ -4907,114 +4884,48 @@ function renderCompactStep1() {
 
   listEl.innerHTML = "";
   threads.forEach((th) => {
-    const card = document.createElement("div");
-    card.className = `thread-card level-${th.level || "standard"}`;
+    const row = document.createElement("div");
+    const setLevel = (lvl) => {
+      th.level = lvl;
+      row.className = lvl === "discard" ? "cx-topic off" : "cx-topic";
+      row.querySelectorAll(".cx-levels button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.level === lvl)));
+    };
+    const shared = (th.shared_turn_indices || []).length;
+    const turns = (th.turn_indices || []).map((idx) => turnMap.get(idx)).filter(Boolean);
 
-    const allIndices = Array.isArray(th.all_turn_indices) && th.all_turn_indices.length
-      ? th.all_turn_indices
-      : activeTurns.map((t) => t.turn_index);
-    const inThreadSet = new Set(th.turn_indices || []);
-    const sharedSet = new Set(th.shared_turn_indices || []);
-
-    const dotsHtml = allIndices
-      .map((idx) => {
-        const isIn = inThreadSet.has(idx);
-        const isShared = isIn && sharedSet.has(idx);
-        const cls = `thread-dot${isIn ? " active" : ""}${isShared ? " shared" : ""}`;
-        const label = idx === 0 ? "Memory" : `Turn #${idx}`;
-        return `<span class="${cls}" title="${escapeHtml(label)}${isShared ? " (shared)" : ""}"></span>`;
-      })
-      .join("");
-
-    const turnListStr = (th.turn_indices || []).map((i) => (i === 0 ? "Memory" : `#${i}`)).join(", ");
-    const supersededHtml = th.superseded_note
-      ? `<span class="thread-badge-superseded" title="${escapeHtml(th.superseded_note)}">Superseded</span>`
-      : "";
-    const sharedHtml = sharedSet.size
-      ? `<span class="thread-badge-shared" title="Turns referenced by multiple topic threads">Shared: ${[...sharedSet]
-          .map((i) => (i === 0 ? "Memory" : `#${i}`))
-          .join(", ")}</span>`
-      : "";
-
-    const levelButtonsHtml = ["preserve_intent", "standard", "vague", "discard"]
-      .map((lvl) => {
-        const activeCls = th.level === lvl ? " active" : "";
-        return `<button type="button" class="fidelity-btn${activeCls}" data-level="${lvl}">${COMPACT_LEVEL_LABELS[lvl]}</button>`;
-      })
-      .join("");
-
-    const isExpanded = state.compactModal.expandedThreadIds.has(th.id);
-    const turnsDrawerHtml = isExpanded
-      ? (th.turn_indices || [])
-          .map((idx) => {
-            const t = turnMap.get(idx);
-            if (!t) return "";
-            const roleName =
-              t.role === "memory" ? "Compacted Memory" : t.role === "assistant" ? getActiveModelLabel() : "You";
-            const tag = idx === 0 ? "Memory" : `#${idx}`;
-            const atts = Array.isArray(t.attachments) ? t.attachments : [];
-            const attStr = atts.length
-              ? `<div class="compact-turn-atts">${atts
-                  .map(
-                    (a) =>
-                      `<span class="compact-att-pill mono">${escapeHtml(a.name)} (${Number(a.tokens || 0).toLocaleString()} tok)</span>`
-                  )
-                  .join("")}</div>`
-              : "";
-            return `
-              <div class="compact-turn-item">
-                <div class="compact-turn-head">
-                  <span class="compact-turn-role"><span class="turn-index-pill">${escapeHtml(tag)}</span><span>${escapeHtml(roleName)}</span></span>
-                  <span class="compact-turn-tok mono">${Number(t.tokens || 0).toLocaleString()} tok</span>
-                </div>
-                ${attStr}
-                <div class="compact-turn-content">${escapeHtml(t.content || "(empty)")}</div>
-              </div>
-            `;
-          })
-          .join("")
-      : "";
-
-    card.innerHTML = `
-      <div class="thread-card-head">
-        <div class="thread-title-group">
-          <span class="thread-title">${escapeHtml(th.title)}</span>
-          <span class="thread-tok-pill">${Number(th.source_tokens || 0).toLocaleString()} tok</span>
-          ${supersededHtml}
-          ${sharedHtml}
-        </div>
-        <div class="thread-timeline-dots" title="Turns in thread: ${escapeHtml(turnListStr)}">${dotsHtml}</div>
+    row.innerHTML = `
+      <div class="cx-topic-info">
+        <div class="cx-topic-head"><span class="cx-title">${escapeHtml(th.title)}</span><span class="cx-tok">${tokText(th.source_tokens)}</span></div>
+        <p class="cx-gist">${escapeHtml(th.gist || "")}</p>
+        ${th.superseded_note ? `<p class="cx-note">${iconSvg("alert-triangle")}<span>Superseded: ${escapeHtml(th.superseded_note)}</span></p>` : ""}
       </div>
-      <div class="thread-gist">${escapeHtml(th.gist || "")}</div>
-      <div class="thread-controls-row">
-        <div class="fidelity-selector" role="group" aria-label="Fidelity level for ${escapeHtml(th.title)}">${levelButtonsHtml}</div>
-        <button type="button" class="btn-tiny btn-thread-expand">${isExpanded ? "Collapse turns" : `Expand (${(th.turn_indices || []).length})`}</button>
+      <div class="cx-topic-pick">
+        <div class="cx-levels" role="group" aria-label="Level for ${escapeHtml(th.title)}">${Object.entries(COMPACT_LEVEL_LABELS)
+          .map(([lvl, label]) => `<button type="button" class="lv-${lvl}" data-level="${lvl}">${label}</button>`)
+          .join("")}</div>
+        <p class="cx-reason">Suggested ${compactLevelTag(th.recommended_level)}${th.reason ? ` · ${escapeHtml(th.reason)}` : ""}</p>
       </div>
-      <div class="thread-reason">Model pick: <strong>${escapeHtml(COMPACT_LEVEL_LABELS[th.recommended_level] || "Standard")}</strong> — ${escapeHtml(th.reason || "")}</div>
-      <div class="thread-turns-drawer${isExpanded ? "" : " hidden"}">${turnsDrawerHtml}</div>
+      <details class="cx-topic-turns">
+        <summary>${formatTurnRange(th.turn_indices)}${shared ? ` · ${shared} shared with another topic` : ""}</summary>
+        <div class="cx-turns">${turns.map(compactTurnHtml).join("")}</div>
+      </details>
     `;
+    setLevel(th.level || "standard");
 
-    card.querySelectorAll(".fidelity-btn").forEach((btn) => {
+    row.querySelectorAll(".cx-levels button").forEach((btn) => {
       btn.onclick = () => {
-        th.level = btn.dataset.level;
-        card.className = `thread-card level-${th.level}`;
-        card.querySelectorAll(".fidelity-btn").forEach((b) => {
-          b.classList.toggle("active", b.dataset.level === th.level);
-        });
+        setLevel(btn.dataset.level);
         updateCompactTriageSummary();
       };
     });
-
-    card.querySelector(".btn-thread-expand").onclick = () => {
-      if (state.compactModal.expandedThreadIds.has(th.id)) {
-        state.compactModal.expandedThreadIds.delete(th.id);
-      } else {
-        state.compactModal.expandedThreadIds.add(th.id);
-      }
-      renderCompactStep1();
+    const details = row.querySelector("details");
+    details.open = state.compactModal.expandedThreadIds.has(th.id);
+    details.ontoggle = () => {
+      if (details.open) state.compactModal.expandedThreadIds.add(th.id);
+      else state.compactModal.expandedThreadIds.delete(th.id);
     };
 
-    listEl.appendChild(card);
+    listEl.appendChild(row);
   });
 
   const qBlock = $("#compact-questions-block");
@@ -5025,11 +4936,11 @@ function renderCompactStep1() {
     qList.innerHTML = "";
     questions.forEach((q) => {
       const row = document.createElement("div");
-      row.className = "compact-q-item";
+      row.className = "field";
       const inputId = `compact-q-input-${q.id}`;
       row.innerHTML = `
-        <label for="${escapeHtml(inputId)}">${escapeHtml(q.question)}</label>
-        <input type="text" id="${escapeHtml(inputId)}" class="compact-text-input" placeholder="Optional answer..." />
+        <label class="label" for="${escapeHtml(inputId)}">${escapeHtml(q.question)}</label>
+        <input type="text" id="${escapeHtml(inputId)}" class="input" placeholder="Optional" />
       `;
       const inp = row.querySelector("input");
       inp.value = state.compactModal.answers[q.id] || "";
@@ -5054,10 +4965,10 @@ async function runPass1Analyze() {
   setCompactModalStep(1);
 
   $("#compact-offline-notice").classList.add("hidden");
-  $("#compact-step1-loading").classList.remove("hidden");
+  const stopClock = runCompactClock($("#compact-step1-loading"));
   $("#compact-step1-content").classList.add("hidden");
   $("#btn-compact-reanalyze").disabled = true;
-  $("#btn-compact-preview").disabled = true;
+  updateCompactTriageSummary();
 
   try {
     const res = await postJson(`/api/conversations/${state.activeConvId}/compact/analyze`, {
@@ -5070,12 +4981,7 @@ async function runPass1Analyze() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const detail = extractErrorDetail(data, `HTTP ${res.status}`);
-      if (res.status === 503) {
-        cm.offlineError = detail;
-        $("#compact-offline-detail").textContent = `${detail} Start llama-server in the sidebar to run semantic thread analysis. You can still inspect the live context breakdown and full conversation above.`;
-        $("#compact-offline-notice").classList.remove("hidden");
-        return;
-      }
+      cm.offlineError = res.status === 503 ? detail : null;
       throw new Error(detail);
     }
 
@@ -5095,10 +5001,12 @@ async function runPass1Analyze() {
     $("#compact-step1-content").classList.remove("hidden");
     renderCompactStep1();
   } catch (err) {
-    showToast(`Thread analysis failed: ${err.message}`, "err", 5000);
+    cm.threads = [];
+    $("#compact-offline-detail").textContent = cm.offlineError || `Couldn't analyse this chat. ${err.message}`;
+    $("#compact-offline-notice").classList.remove("hidden");
   } finally {
     cm.analyzing = false;
-    $("#compact-step1-loading").classList.add("hidden");
+    stopClock();
     $("#btn-compact-reanalyze").disabled = false;
     updateCompactTriageSummary();
   }
@@ -5111,66 +5019,63 @@ function renderCompactStep2(preview) {
 
   const before = Number(preview.tokens_before || 0);
   const after = Number(preview.tokens_after || 0);
-  const saved = Number(preview.saved_tokens ?? before - after);
-  const savedPct = Number(preview.saved_percent ?? (before > 0 ? Math.round((saved / before) * 100) : 0));
 
+  const threads = state.compactModal.threads || [];
+  const sections = state.compactModal.editedSections || [];
+  const discarded = Array.isArray(preview.discarded) ? preview.discarded : [];
+  const sourceTokens = new Map(threads.map((th) => [th.id, Number(th.source_tokens || 0)]));
+  const scale = Math.max(1, before, after);
+  const bar = (label, total, parts) => {
+    const partsTotal = Math.max(1, parts.reduce((acc, p) => acc + p.tokens, 0));
+    return `
+      <span>${label}</span>
+      <div class="cx-bar">${parts
+        .filter((p) => p.tokens > 0)
+        .map((p) => `<i class="lv-${p.level}" style="width:${((p.tokens / partsTotal) * total * 100) / scale}%"></i>`)
+        .join("")}</div>
+      <b>${tokText(total)}</b>
+    `;
+  };
+
+  statsEl.className = "cx-delta";
   statsEl.innerHTML = `
-    <span class="preview-delta-main mono">${before.toLocaleString()} → ${after.toLocaleString()} tok</span>
-    <span class="preview-delta-saved mono">${
-      saved >= 0
-        ? `Saved ${saved.toLocaleString()} tok (-${Math.round(savedPct)}%)`
-        : `Expanded +${Math.abs(saved).toLocaleString()} tok`
-    }</span>
+    <strong class="cx-saved${after > before ? " more" : ""}">${compactSavedText(before, after)}</strong>
+    <div class="cx-delta-bars">
+      ${bar("Before", before, threads.map((th) => ({ level: th.level, tokens: Number(th.source_tokens || 0) })))}
+      ${bar("After", after, sections.map((sec) => ({ level: sec.level || "standard", tokens: Number(sec.tokens || 0) })))}
+    </div>
   `;
 
-  sectionsEl.innerHTML = "";
-  const sections = state.compactModal.editedSections || [];
-  if (!sections.length) {
-    sectionsEl.innerHTML = `
-      <div class="compact-empty-notice">
-        <strong>All threads marked Discard (0 tokens).</strong>
-        <span>Applying compaction will clear active turns from LLM context while keeping every original message safely in local history (undoable anytime).</span>
+  sectionsEl.innerHTML = sections.length ? "" : `<p class="cx-center">Every topic is discarded. The model will start fresh.</p>`;
+  sections.forEach((sec, idx) => {
+    const source = sourceTokens.get(sec.id);
+    const row = document.createElement("div");
+    row.className = "cx-sec";
+    row.innerHTML = `
+      <div class="cx-sec-head">
+        <span class="cx-title">${escapeHtml(sec.title || "Topic")}</span>
+        ${compactLevelTag(sec.level)}
+        <span class="cx-tok">${source ? `${source.toLocaleString()} → ` : ""}${tokText(sec.tokens)}</span>
       </div>
+      <textarea class="cx-edit" rows="4" aria-label="Summary of ${escapeHtml(sec.title || "Topic")}"></textarea>
     `;
-  } else {
-    sections.forEach((sec, idx) => {
-      const lvl = sec.level || "standard";
-      const label = COMPACT_LEVEL_LABELS[lvl] || "Standard";
-      const card = document.createElement("div");
-      card.className = `preview-section-card level-${lvl}`;
-      card.innerHTML = `
-        <div class="preview-section-head">
-          <div class="preview-section-title-row">
-            <span class="fidelity-tier-pill level-${escapeHtml(lvl)}">${escapeHtml(label)}</span>
-            <span class="preview-section-title">${escapeHtml(sec.title || "Topic")}</span>
-          </div>
-          <span class="thread-tok-pill">${Number(sec.tokens || 0).toLocaleString()} tok</span>
-        </div>
-        <textarea class="preview-section-textarea" aria-label="Edit compacted section ${escapeHtml(sec.title || "")}"></textarea>
-      `;
-      const ta = card.querySelector("textarea");
-      ta.value = sec.content || "";
-      ta.oninput = (ev) => {
-        state.compactModal.editedSections[idx].content = ev.target.value;
-      };
-      sectionsEl.appendChild(card);
-    });
-  }
+    const ta = row.querySelector("textarea");
+    ta.value = sec.content || "";
+    ta.oninput = (ev) => {
+      state.compactModal.editedSections[idx].content = ev.target.value;
+    };
+    sectionsEl.appendChild(row);
+  });
 
-  const discarded = Array.isArray(preview.discarded) ? preview.discarded : [];
-  if (discarded.length > 0) {
-    const freedTok = discarded.reduce((acc, d) => acc + Number(d.source_tokens || 0), 0);
-    discardedEl.classList.remove("hidden");
-    discardedEl.innerHTML = `
-      <div><strong>Discarded Topics (${discarded.length}) · ${freedTok.toLocaleString()} source tok freed</strong></div>
-      <ul class="compact-discarded-list">${discarded
-        .map((d) => `<li>${escapeHtml(d.title || "Topic")} (${Number(d.source_tokens || 0).toLocaleString()} tok)</li>`)
-        .join("")}</ul>
-    `;
-  } else {
-    discardedEl.classList.add("hidden");
-    discardedEl.innerHTML = "";
-  }
+  discardedEl.classList.toggle("hidden", !discarded.length);
+  discardedEl.innerHTML = discarded
+    .map(
+      (d) => `
+        <div class="cx-sec off">
+          <div class="cx-sec-head"><span class="cx-title">${escapeHtml(d.title || "Topic")}</span>${compactLevelTag("discard")}<span class="cx-tok">${tokText(d.source_tokens)}</span></div>
+        </div>`
+    )
+    .join("");
 }
 
 async function runPass2Preview() {
@@ -5181,10 +5086,12 @@ async function runPass2Preview() {
   cm.customInstructions = $("#compact-custom-instructions")?.value ?? "";
   setCompactModalStep(2);
 
-  $("#compact-step2-loading").classList.remove("hidden");
+  setCompactFootStatus("#compact-apply-status", "");
+  const stopClock = runCompactClock($("#compact-step2-loading"));
   $("#compact-step2-content").classList.add("hidden");
   $("#btn-compact-back").disabled = true;
   $("#btn-compact-apply").disabled = true;
+  let ok = false;
 
   try {
     const res = await postJson(`/api/conversations/${state.activeConvId}/compact/preview`, {
@@ -5211,14 +5118,15 @@ async function runPass2Preview() {
     cm.editedSections = (data.sections || []).map((s) => ({ ...s }));
     $("#compact-step2-content").classList.remove("hidden");
     renderCompactStep2(data);
+    ok = true;
   } catch (err) {
-    showToast(`Preview synthesis failed: ${err.message}`, "err", 5500);
     setCompactModalStep(1);
+    setCompactFootStatus("#compact-triage-summary", `Couldn't write the summary. ${err.message}`, true);
   } finally {
     cm.previewing = false;
-    $("#compact-step2-loading").classList.add("hidden");
+    stopClock();
     $("#btn-compact-back").disabled = false;
-    $("#btn-compact-apply").disabled = false;
+    $("#btn-compact-apply").disabled = !ok;
   }
 }
 
@@ -5231,7 +5139,7 @@ async function applyCompactionFromModal() {
   const backBtn = $("#btn-compact-back");
   applyBtn.disabled = true;
   backBtn.disabled = true;
-  applyBtn.textContent = "Applying...";
+  setCompactFootStatus("#compact-apply-status", "Applying");
 
   try {
     const res = await postJson(`/api/conversations/${state.activeConvId}/compact/apply`, {
@@ -5263,17 +5171,13 @@ async function applyCompactionFromModal() {
       await refreshContextUsage();
     }
 
-    const comp = data.compaction || state.activeCompaction || {};
-    const saved = Math.max(0, Number(comp.tokens_before || 0) - Number(comp.tokens_after || 0));
     closeCompactModal();
-    showToast(`Compaction applied cleanly (saved ${saved.toLocaleString()} tok).`, "ok", 4500);
   } catch (err) {
-    showToast(`Apply compaction failed: ${err.message}`, "err", 5500);
+    setCompactFootStatus("#compact-apply-status", `Couldn't apply it. ${err.message}`, true);
   } finally {
     cm.applying = false;
     applyBtn.disabled = false;
     backBtn.disabled = false;
-    applyBtn.textContent = "Apply Compaction";
   }
 }
 
@@ -5460,7 +5364,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#compact-modal").onclick = (ev) => {
     if (ev.target.id === "compact-modal") closeCompactModal();
   };
-  $("#btn-toggle-full-conv").onclick = toggleFullConversationDrawer;
+  $("#btn-toggle-full-conv").onclick = () => setCompactMessagesOpen(!state.compactModal.fullConvOpen);
   $("#btn-compact-offline-retry").onclick = runPass1Analyze;
   $("#btn-compact-reanalyze").onclick = runPass1Analyze;
   $("#btn-compact-preview").onclick = runPass2Preview;
@@ -5469,24 +5373,19 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#compact-custom-instructions").addEventListener("input", (ev) => {
     state.compactModal.customInstructions = ev.target.value;
   });
-  $("#btn-bulk-model-picks").onclick = () => {
-    (state.compactModal.threads || []).forEach((th) => {
-      th.level = th.recommended_level || "standard";
-    });
-    renderCompactStep1();
-  };
-  $("#btn-bulk-all-preserve").onclick = () => {
-    (state.compactModal.threads || []).forEach((th) => {
-      th.level = "preserve_intent";
-    });
-    renderCompactStep1();
-  };
-  $("#btn-bulk-all-standard").onclick = () => {
-    (state.compactModal.threads || []).forEach((th) => {
-      th.level = "standard";
-    });
-    renderCompactStep1();
-  };
+  Object.entries(COMPACT_BULK_LEVELS).forEach(([id, levelFor]) => {
+    const btn = $(id);
+    btn.onclick = () => {
+      state.compactModal.threads.forEach((th) => {
+        th.level = levelFor(th);
+      });
+      renderCompactStep1();
+    };
+    btn.onmouseenter = () => showCompactGhosts(levelFor);
+    btn.onmouseleave = () => showCompactGhosts(null);
+    btn.onfocus = () => btn.matches(":focus-visible") && showCompactGhosts(levelFor);
+    btn.onblur = () => showCompactGhosts(null);
+  });
 
   $("#btn-tm-refresh").onclick = refreshTaskManager;
   $("#btn-tm-autorefresh").onclick = () => {

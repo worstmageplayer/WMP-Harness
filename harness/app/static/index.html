@@ -591,47 +591,52 @@
   </div>
 
   <div class="modal-backdrop hidden" id="compact-modal" role="dialog" aria-modal="true" aria-labelledby="compact-modal-title">
-    <div class="modal wide">
+    <div class="modal wide cx">
       <div class="modal-head">
         <h2 id="compact-modal-title">Compact chat</h2>
-        <span class="muted" id="compact-modal-token-badge"></span>
         <div class="bar-spacer"></div>
-        <button type="button" id="btn-toggle-full-conv" class="btn-quiet">Show messages</button>
-        <button type="button" id="btn-compact-close" class="btn-quiet" aria-label="Close">Close</button>
+        <button type="button" id="btn-compact-close" class="btn-quiet">Close</button>
       </div>
       <div class="modal-body">
-        <section>
-          <div class="breakdown" id="compact-breakdown-bar" role="img" aria-label="Context breakdown"></div>
-          <div class="row wrap" id="compact-breakdown-legend"></div>
+        <section class="cx-usage" id="compact-usage">
+          <div class="cx-usage-head">
+            <span class="cx-usage-num" id="compact-modal-token-badge"></span>
+            <button type="button" id="btn-toggle-full-conv" class="btn-quiet" aria-expanded="false" aria-controls="compact-full-conv-drawer">Show messages</button>
+          </div>
+          <div class="cx-bar" id="compact-breakdown-bar" role="img" aria-label="Context breakdown"></div>
+          <div class="cx-legend" id="compact-breakdown-legend"></div>
+          <div class="cx-turns hidden" id="compact-full-conv-drawer"><div id="compact-full-conv-list"></div></div>
         </section>
-        <section class="hidden" id="compact-full-conv-drawer">
-          <div id="compact-full-conv-list"></div>
-        </section>
-        <div class="notice warn hidden" id="compact-offline-notice" role="alert">
-          <span id="compact-offline-detail">Start the model to analyse this chat.</span>
+        <div class="notice error hidden" id="compact-offline-notice" role="alert">
+          <span class="notice-mark" aria-hidden="true">!</span>
+          <span id="compact-offline-detail"></span>
           <button type="button" id="btn-compact-offline-retry" class="btn-link">Retry</button>
         </div>
-        <p class="muted hidden" id="compact-empty-notice">Nothing to compact yet.</p>
-        <div id="compact-step-1">
-          <p class="muted hidden" id="compact-step1-loading">Analysing topics</p>
-          <div id="compact-step1-content" class="hidden">
-            <div class="row">
-              <h3 class="grow">Topics</h3>
-              <button type="button" id="btn-bulk-model-picks" class="btn-link">Suggested</button>
-              <button type="button" id="btn-bulk-all-preserve" class="btn-link">Keep all</button>
-              <button type="button" id="btn-bulk-all-standard" class="btn-link">Summarise all</button>
+        <p class="cx-center hidden" id="compact-empty-notice">Nothing to compact yet.</p>
+        <div id="compact-step-1" class="cx-step">
+          <p class="cx-center hidden" id="compact-step1-loading" role="status">Analysing topics <span class="cx-secs" aria-hidden="true"></span></p>
+          <div id="compact-step1-content" class="cx-stack hidden">
+            <div>
+              <div class="cx-list-head">
+                <h3>Topics</h3>
+                <div class="cx-bulk" role="group" aria-label="Set all topics">
+                  <button type="button" id="btn-bulk-model-picks" class="btn-link">Suggested</button>
+                  <button type="button" id="btn-bulk-all-preserve" class="btn-link">Keep all</button>
+                  <button type="button" id="btn-bulk-all-standard" class="btn-link">Summarise all</button>
+                </div>
+              </div>
+              <div id="compact-threads-list"></div>
             </div>
-            <div id="compact-threads-list"></div>
-            <div class="hidden" id="compact-questions-block">
+            <div class="cx-questions hidden" id="compact-questions-block">
               <h3>Questions</h3>
               <div id="compact-questions-list"></div>
             </div>
             <label class="field"><span class="label">Extra instructions</span><input type="text" id="compact-custom-instructions" class="input" /></label>
           </div>
         </div>
-        <div id="compact-step-2" class="hidden">
-          <p class="muted hidden" id="compact-step2-loading">Writing summary</p>
-          <div id="compact-step2-content" class="hidden">
+        <div id="compact-step-2" class="cx-step hidden">
+          <p class="cx-center hidden" id="compact-step2-loading" role="status">Writing summary <span class="cx-secs" aria-hidden="true"></span></p>
+          <div id="compact-step2-content" class="cx-stack hidden">
             <div id="compact-preview-stats"></div>
             <div id="compact-preview-sections"></div>
             <div class="hidden" id="compact-preview-discarded"></div>
@@ -639,11 +644,12 @@
         </div>
       </div>
       <div class="modal-foot" id="compact-step1-footer">
-        <span class="muted grow" id="compact-triage-summary"></span>
+        <div class="cx-foot-status" id="compact-triage-summary" role="status"></div>
         <button type="button" id="btn-compact-reanalyze" class="btn">Re-analyse</button>
         <button type="button" id="btn-compact-preview" class="btn btn-primary">Preview</button>
       </div>
       <div class="modal-foot hidden" id="compact-step2-footer">
+        <div class="cx-foot-status" id="compact-apply-status" role="status"></div>
         <button type="button" id="btn-compact-back" class="btn">Back</button>
         <button type="button" id="btn-compact-apply" class="btn btn-primary">Apply</button>
       </div>
