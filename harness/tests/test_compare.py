@@ -226,7 +226,7 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(60)
             yield {**END, "content": "no idea", "metrics": METRICS}
 
-        with mock.patch.object(compare, "stream_chat_completion", llama), mock.patch.object(compare, "TASK_SECONDS", 0.02):
+        with mock.patch.object(compare, "stream_chat_completion", llama), mock.patch.object(compare, "TASK_SECONDS", 0.02), mock.patch.object(compare, "LONG_TASK_SECONDS", 0.02):
             await compare.start([self._entry()], 1)
             await compare._task
         tasks = compare.snapshot()["results"][0]["tasks"]
@@ -241,13 +241,17 @@ class CompareRunTests(unittest.IsolatedAsyncioTestCase):
             stock = ["bolts: 12\nbrackets: 8\nhinges: 5\nscrews: 30", "bolts: 12\nbrackets: 8\nscrews: 25"]
             yield {**END, "content": stock[turn - 1], "metrics": METRICS}
 
-        with mock.patch.object(compare, "stream_chat_completion", llama), mock.patch.object(compare, "LONG_TASK_SECONDS", 0.2):
-            await compare.start([self._entry()], 1, "hard")
-            self.assertEqual(compare.snapshot()["progress"]["tasks"], len(compare.TASKS["hard"]))
+        with (
+            mock.patch.object(compare, "stream_chat_completion", llama),
+            mock.patch.object(compare, "TASK_SECONDS", 0.02),
+            mock.patch.object(compare, "LONG_TASK_SECONDS", 0.2),
+        ):
+            await compare.start([self._entry()], 1)
+            self.assertEqual(compare.snapshot()["progress"]["tasks"], len(compare.ALL_TASKS))
             await compare._task
         result = compare.snapshot()["results"][0]
-        self.assertEqual((result["state"], result["group"]), ("done", "hard"))
-        self.assertEqual(set(result["tasks"]), {t.id for t in compare.TASKS["hard"]})
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(set(result["tasks"]), {t.id for t in compare.ALL_TASKS})
         score = result["tasks"]["changing_rules"]
         self.assertEqual((score["outcomes"], score["points"], score["passed"]), (["slow"], [2], 0))
         self.assertEqual(result["tasks"]["repair_app"]["points"], [0])

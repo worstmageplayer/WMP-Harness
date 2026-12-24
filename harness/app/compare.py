@@ -454,6 +454,7 @@ def _build_tasks() -> list[Task]:
 
 
 TASKS = {"easy": _build_tasks(), **{group: [_long_task(spec) for spec in specs] for group, specs in GROUPS.items()}}
+ALL_TASKS = [task for tasks in TASKS.values() for task in tasks]
 
 _task: asyncio.Task[None] | None = None
 _restart_after = True
@@ -616,13 +617,12 @@ async def _wait_ready() -> int:
     raise RuntimeError("The model took too long to load")
 
 
-async def _run_entry(entry: dict[str, Any], group: str, repeats: int, live: Live) -> None:
+async def _run_entry(entry: dict[str, Any], repeats: int, live: Live) -> None:
     result: dict[str, Any] = {
         "id": uuid.uuid4().hex[:12],
         "created_at": datetime.now(timezone.utc).isoformat(),
         "state": "running",
         "error": "",
-        "group": group,
         "repeats": repeats,
         **{k: entry[k] for k in ("repo", "alias", "quant", "extra_args")},
         "load_sec": None,
@@ -652,7 +652,7 @@ async def _run_entry(entry: dict[str, Any], group: str, repeats: int, live: Live
             raise RuntimeError((switched["restart"].get("stderr") or "llama-server didn't start")[-300:])
         n_ctx = await _wait_ready()
         result["load_sec"] = round(time.monotonic() - started, 1)
-        for index, task in enumerate(TASKS[group], 1):
+        for index, task in enumerate(ALL_TASKS, 1):
             _progress.update(phase="testing", task=task.name, task_index=index, task_id=task.id)
             score = result["tasks"][task.id] = {"passed": 0, "runs": 0, "sec": 0.0, "outcomes": [], "points": []}
             for number in range(repeats):
@@ -690,12 +690,12 @@ async def _restore(restore: dict[str, Any], restart: bool) -> None:
     _set_restore(None)
 
 
-async def _run(entries: list[dict[str, Any]], group: str, repeats: int, restore: dict[str, Any], live: Live) -> None:
+async def _run(entries: list[dict[str, Any]], repeats: int, restore: dict[str, Any], live: Live) -> None:
     word = "Finished"
     try:
         for number, entry in enumerate(entries):
             _progress.update(entry=number + 1, model=f"{entry['alias']} {entry['quant']}")
-            await _run_entry(entry, group, repeats, live)
+            await _run_entry(entry, repeats, live)
     except asyncio.CancelledError:
         word = "Stopped"
     finally:
@@ -707,7 +707,7 @@ async def _run(entries: list[dict[str, Any]], group: str, repeats: int, restore:
             live.finish(word)
 
 
-async def start(entries: list[dict[str, Any]], repeats: int, group: str = "easy") -> None:
+async def start(entries: list[dict[str, Any]], repeats: int) -> None:
     global _task, _restart_after, _live
     if is_running():
         raise ValueError("Compare is already running")
@@ -746,13 +746,12 @@ async def start(entries: list[dict[str, Any]], repeats: int, group: str = "easy"
         model=f"{prepared[0]['alias']} {prepared[0]['quant']}",
         task="",
         task_index=0,
-        group=group,
-        tasks=len(TASKS[group]),
+        tasks=len(ALL_TASKS),
         run=0,
         repeats=repeats,
     )
     _live = Live()
-    _task = asyncio.create_task(_run(prepared, group, repeats, restore, _live))
+    _task = asyncio.create_task(_run(prepared, repeats, restore, _live))
 
 
 def request_stop(restart: bool = True) -> None:

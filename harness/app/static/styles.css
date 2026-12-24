@@ -803,7 +803,7 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 .cmp-took { display: inline-flex; align-items: center; gap: var(--s1); vertical-align: middle; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .cmp-took.slow { color: var(--warn); }
 .cmp-took .icon { width: 14px; height: 14px; }
-.cmp-repeats-label { margin-left: var(--s2); }
+.cmp-group td { font-weight: 600; background: var(--tint); }
 .table-wrap .btn-icon .icon { width: 16px; height: 16px; }
 
 @media (max-width: 599px) {

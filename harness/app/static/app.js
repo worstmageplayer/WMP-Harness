@@ -22,7 +22,7 @@ const state = {
   thinkingLevels: [],
   vision: false,
   comparing: false,
-  compare: { data: null, entries: [], repeats: 1, group: "", timer: null, busy: false, error: "" },
+  compare: { data: null, entries: [], repeats: 1, timer: null, busy: false, error: "" },
   dockerRunning: false,
   dockerAvailable: true,
   dockerActionBusy: false,
@@ -2737,7 +2737,7 @@ function toggleCompareRun() {
   compareAction("/api/compare/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entries, repeats: cmp.repeats, group: cmp.group }),
+    body: JSON.stringify({ entries, repeats: cmp.repeats }),
   });
 }
 
@@ -2821,21 +2821,33 @@ function comparePoints(score, max, running) {
   return `<span class="cmp-pips" role="img" aria-label="${shown} of ${max}">${pips}</span><span class="cmp-points" aria-hidden="true">${shown}</span>${now || took}`;
 }
 
-function compareTotals(r, max) {
-  const scores = Object.values(r.tasks || {}).filter((t) => t.runs);
-  const possible = scores.reduce((n, t) => n + t.runs * max, 0);
-  const got = scores.reduce((n, t) => n + (t.points ? t.points.reduce((a, p) => a + p, 0) : t.passed), 0);
-  const sec = scores.reduce((n, t) => n + t.sec / t.runs, 0);
-  return { r, got, possible, sec, share: possible ? got / possible : 0 };
+function compareTotals(r, groups) {
+  const total = { r, got: 0, possible: 0, sec: 0, full: true, groups: {} };
+  for (const group of groups) {
+    const sub = (total.groups[group.id] = { got: 0, possible: 0 });
+    for (const task of group.tasks) {
+      const score = (r.tasks || {})[task.id] || { runs: 0 };
+      if (score.runs !== r.repeats) total.full = false;
+      if (!score.runs) continue;
+      sub.got += score.points ? score.points.reduce((n, p) => n + p, 0) : score.passed;
+      sub.possible += score.runs * group.points;
+      total.sec += score.sec / score.runs;
+    }
+    total.got += sub.got;
+    total.possible += sub.possible;
+  }
+  return total;
 }
 
-function rankCompareResults(results, max) {
-  const place = (r) => ({ running: 0, done: 1 })[r.state] ?? 2;
+function rankCompareResults(results, groups) {
+  const place = (t) => (t.r.state === "running" ? 0 : t.full ? 1 : 2);
   return [...results]
     .reverse()
-    .map((r) => compareTotals(r, max))
-    .sort((a, b) => place(a.r) - place(b.r) || b.share - a.share || a.sec - b.sec);
+    .map((r) => compareTotals(r, groups))
+    .sort((a, b) => place(a) - place(b) || (a.full && b.full ? b.got / b.possible - a.got / a.possible || a.sec - b.sec : 0));
 }
+
+const COMPARE_GROUPS = { easy: "Easy", hard: "Hard", trust: "Trust" };
 
 function compareResultState(r) {
   if (r.state === "done") return "";
@@ -2843,26 +2855,23 @@ function compareResultState(r) {
 }
 
 function renderCompareResults() {
-  const { results: all = [], groups = [], progress } = state.compare.data || {};
-  const group = groups.find((g) => g.id === state.compare.group);
-  if (!group) return;
-  const results = all.filter((r) => (r.group || "easy") === group.id);
+  const { results = [], groups = [], progress } = state.compare.data || {};
   const testing = progress && progress.phase === "testing" ? progress.task_id : "";
-  const sig = JSON.stringify([group.id, results, testing]);
+  const sig = JSON.stringify([results, testing]);
   const table = $("#compare-matrix");
   if (table.dataset.sig === sig) return;
   table.dataset.sig = sig;
-  const ranked = rankCompareResults(results, group.points);
+  const ranked = rankCompareResults(results, groups);
   const rows = ranked.map((t) => t.r);
   $("#compare-results").classList.toggle("hidden", !rows.length);
   if (!rows.length) return;
   const num = (v, unit = "") => (v == null ? "—" : `${Number(v).toLocaleString()}${unit}`);
   $("#compare-results-body").innerHTML = ranked
-    .map(({ r, got, possible, sec, share }) => {
+    .map(({ r, got, possible, sec, full }) => {
       const note = compareResultState(r);
       return `<tr>
         <td><span class="cmp-name">${escapeHtml(r.alias)}</span><span class="cmp-sub">${escapeHtml(compareName(r))}${note && r.state !== "error" ? ` · ${note}` : ""}</span>${r.state === "error" ? `<span class="cmp-sub danger">${escapeHtml(note)}</span>` : ""}</td>
-        <td class="num"><strong>${possible ? `${Math.round(share * 100)}%` : "—"}</strong><span class="cmp-sub">${possible ? `${got} of ${possible}` : ""}</span></td>
+        <td class="num"><strong>${full ? `${Math.round((got / possible) * 100)}%` : "—"}</strong><span class="cmp-sub">${possible ? `${got} of ${possible}` : ""}</span></td>
         <td class="num">${possible ? formatSeconds(sec) : "—"}</td>
         <td class="num">${num(r.gen_tps)}</td>
         <td class="num">${num(r.prompt_tps)}</td>
@@ -2873,15 +2882,23 @@ function renderCompareResults() {
       </tr>`;
     })
     .join("");
-  const compareCell = (r, id) => {
+  const compareCell = (r, id, max) => {
     const score = (r.tasks || {})[id];
     const running = r.state === "running" && id === testing;
-    return group.points === 1 ? compareScore(score, r.repeats, running) : comparePoints(score, group.points, running);
+    return max === 1 ? compareScore(score, r.repeats, running) : comparePoints(score, max, running);
   };
   table.style.minWidth = `${180 + rows.length * 216}px`;
   table.innerHTML = `<colgroup><col class="cmp-col-task" />${rows.map(() => "<col />").join("")}</colgroup>
     <thead><tr><th>Task</th>${rows.map((r) => `<th><span class="cmp-name">${escapeHtml(r.quant)}</span><span class="cmp-sub">${escapeHtml(r.extra_args || r.alias)}</span></th>`).join("")}</tr></thead>
-    <tbody>${group.tasks.map((t) => `<tr><td>${escapeHtml(t.name)}</td>${rows.map((r) => `<td>${compareCell(r, t.id)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+    <tbody>${groups
+      .map(
+        (g) => `<tr class="cmp-group"><td>${COMPARE_GROUPS[g.id]}</td>${ranked
+          .map(({ groups: { [g.id]: sub } }) => `<td>${sub.possible ? `${sub.got} of ${sub.possible}` : ""}</td>`)
+          .join("")}</tr>${g.tasks
+          .map((t) => `<tr><td>${escapeHtml(t.name)}</td>${rows.map((r) => `<td>${compareCell(r, t.id, g.points)}</td>`).join("")}</tr>`)
+          .join("")}`,
+      )
+      .join("")}</tbody>`;
 }
 
 function compareFeedRow(item) {
@@ -2950,15 +2967,7 @@ function renderCompare() {
   const cmp = state.compare;
   const running = Boolean(cmp.data && cmp.data.running);
   const progress = running ? cmp.data.progress || {} : null;
-  if (running) cmp.group = progress.group;
-  else if (!cmp.group && cmp.data) cmp.group = (cmp.data.results.at(-1) || {}).group || "easy";
   renderCompareEntries(running);
-  $("#compare-group").querySelectorAll("button").forEach((b) => {
-    const active = b.dataset.group === cmp.group;
-    b.classList.toggle("active", active);
-    b.setAttribute("aria-checked", String(active));
-    b.disabled = running;
-  });
   $("#btn-compare-add").disabled = running || !compareModels().length || cmp.entries.length >= 12;
   $("#compare-repeats").querySelectorAll("button").forEach((b) => {
     const active = Number(b.dataset.repeats) === cmp.repeats;
@@ -2969,7 +2978,7 @@ function renderCompare() {
   const run = $("#btn-compare-run");
   run.textContent = running ? "Stop" : "Run";
   run.classList.toggle("btn-primary", !running);
-  run.disabled = cmp.busy || !cmp.group || !cmp.entries.length || (running && ["stopping", "restoring"].includes(progress.phase));
+  run.disabled = cmp.busy || !cmp.entries.length || (running && ["stopping", "restoring"].includes(progress.phase));
   const status = $("#compare-status");
   setText(status, running ? compareProgressText(progress) : cmp.error);
   status.classList.toggle("danger", !running && Boolean(cmp.error));
@@ -3006,12 +3015,6 @@ function initCompare() {
   });
   $("#btn-compare-add").onclick = () => {
     addCompareEntry();
-    renderCompare();
-  };
-  $("#compare-group").onclick = (ev) => {
-    const value = ev.target.dataset.group;
-    if (!value) return;
-    state.compare.group = value;
     renderCompare();
   };
   $("#compare-repeats").onclick = (ev) => {

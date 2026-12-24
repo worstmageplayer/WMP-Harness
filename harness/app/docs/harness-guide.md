@@ -115,7 +115,7 @@ The System view is a live hardware and process monitor.
 ## Compare
 The Compare view runs the same set of tasks on each model, quant or set of flags and shows which one does best on this machine.
 - Each row is a downloaded model with its own flags. Use Add row to compare more, including the same quant with different flags. Flags typed here don't change the model's saved flags.
-- Tests picks the group of tasks. Easy has short tasks that a good model should pass. Hard has bigger tasks that separate strong models from weak ones and takes much longer. Trust checks whether the model can be relied on. Each group has its own results.
+- Every run does all tasks, in three groups. Easy has short tasks that a good model should pass. Hard has bigger tasks that separate strong models from weak ones. Trust checks whether the model can be relied on. A full run can take hours on a slow model.
 - Runs per task repeats every task, which evens out luck. Run starts the comparison and Stop ends it.
 - The Easy tasks cover fixing and writing code, renaming across files, searching a log, a CSV, arithmetic, a puzzle, exact JSON, remembering a file and finding facts in long text. Each is checked automatically and has a time limit; running out of time shows as Too slow and a bad result as Wrong, and both count as not passed.
 - Hard covers repairing an app, writing a calculator, adding undo, cleaning messy data, planning a schedule, following rules that change, working around errors and remembering early details.
@@ -123,7 +123,7 @@ The Compare view runs the same set of tasks on each model, quant or set of flags
 - Hard and Trust tasks give points for each part that is right and have a longer time limit. Work finished before the limit still scores, and Too slow marks a task that ran out of time.
 - Model code runs in the Python sandbox, so bubblewrap must be installed.
 - While it runs, the box under the progress bar shows the model's thinking, tool calls and answers for the current attempt, with its speed and the time used out of the limit. The running model's row and its current task fill in as it goes.
-- Results shows the score, the time for all tasks together, writing and prompt speed, VRAM, RAM and load time. The best score comes first, and the faster model wins a tie. Tasks shows a tick, Wrong or Too slow, or the points, and the time for each task. With several runs per task, each run has its own mark in Easy, and points and times are averages.
+- Results shows the score, the time for all tasks together, writing and prompt speed, VRAM, RAM and load time. The best score comes first, and the faster model wins a tie. A result that lacks some of the tasks has no percentage and comes last. Tasks shows the points per group, and a tick, Wrong or Too slow, or the points, and the time for each task. With several runs per task, each run has its own mark in Easy, and points and times are averages.
 - llama-server restarts for every row, and chats and the Start, Stop and Restart buttons wait until it is done. Afterwards your own model and flags are loaded again, also if the harness was closed in the middle.
 
 ## Running
