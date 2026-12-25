@@ -1,0 +1,26 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap poppler-utils python3-venv
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r harness/requirements.txt
+      - run: ../.venv/bin/python -m unittest discover -s tests
+        working-directory: harness

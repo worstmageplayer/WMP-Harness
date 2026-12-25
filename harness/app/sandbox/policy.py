@@ -3,7 +3,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import config
-from .common import is_within, resolved, workbench_root, write_json
+from ..atomic_files import write_json
+from .common import is_within, resolved, workbench_root
 from .secret_files import SENSITIVE_CHILD_NAMES
 
 HARD_BLOCKED_SYSTEM_ROOTS = (

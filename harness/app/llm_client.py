@@ -1,12 +1,15 @@
 import asyncio
 import json
+import logging
 import re
 import time
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Iterator
 
 import httpx
 
 from .config import THINKING_LEVELS, get_runtime_config
+
+logger = logging.getLogger(__name__)
 
 
 class ThinkTagSplitter:
@@ -87,6 +90,13 @@ def nearest_effort(wanted: str | None, levels: list[str]) -> str | None:
     return min(levels, key=lambda level: (abs(rank(level) - rank(wanted)), -rank(level)))
 
 
+def _json_object(resp: httpx.Response) -> dict[str, Any]:
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("llama-server sent an unreadable answer")
+    return data
+
+
 async def get_llama_status() -> dict[str, Any]:
     cfg = get_runtime_config()
     llama_base_url = cfg["llama_base_url"]
@@ -105,7 +115,7 @@ async def get_llama_status() -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=2.5, headers=_auth()) as client:
             health = await client.get(f"{llama_base_url}/health")
             if health.status_code == 200:
-                data = health.json()
+                data = _json_object(health)
                 status_str = data.get("status", "ok")
                 if status_str == "ok":
                     info["state"] = "ready"
@@ -126,19 +136,19 @@ async def get_llama_status() -> dict[str, Any]:
                 try:
                     props_resp = await client.get(f"{llama_base_url}/props")
                     if props_resp.status_code == 200:
-                        props = props_resp.json()
+                        props = _json_object(props_resp)
                         gen = props.get("default_generation_settings", {})
                         info["n_ctx"] = gen.get("n_ctx")
                         info["vision"] = bool((props.get("modalities") or {}).get("vision"))
                         info["thinking_levels"] = template_thinking_levels(str(props.get("chat_template") or ""))
                         if props.get("model_alias"):
                             info["model"] = props["model_alias"]
-                except Exception:
-                    pass
+                except (httpx.HTTPError, ValueError) as exc:
+                    logger.warning("Couldn't read the model's properties: %s", exc)
     except httpx.ConnectError:
         info["state"] = "loading"
         info["detail"] = "Waiting for llama-server."
-    except Exception as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         info["state"] = "offline"
         info["detail"] = str(exc)
     return info
@@ -163,6 +173,116 @@ async def get_llama_usage() -> dict[str, Any] | None:
     return {"busy": values.get(_BUSY, 0) > 0, "tokens": int(sum(values.get(name, 0) for name in _TOKENS))}
 
 
+class _Reply:
+    def __init__(self, model: str) -> None:
+        self.model = model
+        self.ended = False
+        self._started = time.perf_counter()
+        self._first_token: float | None = None
+        self._thinking: list[str] = []
+        self._content: list[str] = []
+        self._calls: dict[int, dict[str, Any]] = {}
+        self._usage: dict[str, Any] = {}
+        self._timings: dict[str, Any] = {}
+        self._finish_reason: str | None = None
+        self._splitter = ThinkTagSplitter()
+
+    def read(self, data: str) -> Iterator[dict[str, Any]]:
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            return
+        if chunk.get("error"):
+            err = chunk["error"]
+            detail = err.get("message") if isinstance(err, dict) else str(err)
+            raise RuntimeError(f"llama-server error: {detail or 'unknown error'}")
+
+        self._usage = chunk.get("usage") or self._usage
+        self._timings = chunk.get("timings") or self._timings
+        progress = chunk.get("prompt_progress")
+        if isinstance(progress, dict) and self._first_token is None:
+            yield {"type": "prompt_progress", **{key: int(progress.get(key) or 0) for key in ("processed", "total", "cache")}}
+
+        choices = chunk.get("choices") or []
+        if choices:
+            self._finish_reason = choices[0].get("finish_reason") or self._finish_reason
+            yield from self._read_delta(choices[0].get("delta") or {})
+
+    def _read_delta(self, delta: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        reasoning = delta.get("reasoning_content")
+        if reasoning:
+            self._mark_first_token()
+            self._splitter.answer_only()
+            yield self._add("thinking", reasoning)
+        content = delta.get("content")
+        if content:
+            self._mark_first_token()
+            for kind, piece in self._splitter.feed(content):
+                yield self._add(kind, piece)
+        for call in delta.get("tool_calls") or []:
+            yield from self._read_call(call)
+
+    def _read_call(self, call: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        idx = int(call.get("index", 0))
+        if idx not in self._calls:
+            made_up_id = f"call_{idx}_{int(time.time() * 1000)}"
+            self._calls[idx] = {"id": made_up_id, "type": "function", "function": {"name": "", "arguments": ""}}
+        entry = self._calls[idx]
+        entry["id"] = call.get("id") or entry["id"]
+        function = call.get("function") or {}
+        entry["function"]["name"] += function.get("name") or ""
+        if function.get("arguments"):
+            self._mark_first_token()
+            entry["function"]["arguments"] += function["arguments"]
+            yield {"type": "tool_call_delta", "name": entry["function"]["name"]}
+
+    def _mark_first_token(self) -> None:
+        if self._first_token is None:
+            self._first_token = time.perf_counter()
+
+    def _add(self, kind: str, piece: str) -> dict[str, Any]:
+        (self._thinking if kind == "thinking" else self._content).append(piece)
+        return {"type": f"{kind}_delta", "text": piece}
+
+    def finish(self) -> Iterator[dict[str, Any]]:
+        for kind, piece in self._splitter.flush():
+            yield self._add(kind, piece)
+        if not (self.ended or self._finish_reason):
+            raise RuntimeError("The model server stopped in the middle of the reply")
+        content = "".join(self._content)
+        thinking = "".join(self._thinking)
+        yield {
+            "type": "completion_end",
+            "content": content.strip(),
+            "thinking": thinking.strip(),
+            "raw_content": content,
+            "raw_thinking": thinking,
+            "finish_reason": self._finish_reason,
+            "tool_calls": [self._calls[idx] for idx in sorted(self._calls)],
+            "metrics": self._metrics(),
+        }
+
+    def _metrics(self) -> dict[str, Any]:
+        elapsed = max(time.perf_counter() - self._started, 0.001)
+        ttft = elapsed if self._first_token is None else self._first_token - self._started
+        gen_sec = max(elapsed - ttft, 0.001)
+        prompt_tokens = self._timings.get("prompt_n") or self._usage.get("prompt_tokens") or 0
+        completion_tokens = self._timings.get("predicted_n") or self._usage.get("completion_tokens") or 0
+        prompt_tps = self._timings.get("prompt_per_second") or prompt_tokens / max(ttft, 0.001)
+        gen_tps = self._timings.get("predicted_per_second") or completion_tokens / gen_sec
+        return {
+            "prompt_tokens": int(prompt_tokens),
+            "cached_tokens": int(self._timings.get("cache_n") or 0),
+            "completion_tokens": int(completion_tokens),
+            "prompt_tps": round(float(prompt_tps), 1),
+            "gen_tps": round(float(gen_tps), 1),
+            "ttft_sec": round(ttft, 2),
+            "elapsed_sec": round(elapsed, 2),
+            "gen_sec": round(gen_sec, 3),
+            "model": self.model,
+        }
+
+
 async def stream_chat_completion(
     messages: list[dict[str, Any]],
     *,
@@ -177,20 +297,9 @@ async def stream_chat_completion(
     reasoning_effort: str | None = None,
     continue_final_message: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """
-    Streams normalized events from llama-server /v1/chat/completions:
-      - {"type": "thinking_delta", "text": "..."}
-      - {"type": "content_delta", "text": "..."}
-      - {"type": "tool_call_delta", "name": "..."}  (one per streamed piece of tool-call arguments)
-      - {"type": "prompt_progress", "processed": n, "total": n, "cache": n}
-      - {"type": "completion_end", "content": "...", "thinking": "...", "raw_content": "...",
-         "raw_thinking": "...", "finish_reason": "...", "tool_calls": [...], "metrics": {...}}
-    """
     cfg = get_runtime_config()
-    llama_base_url = cfg["llama_base_url"]
-    model_alias = cfg["model_alias"]
     payload: dict[str, Any] = {
-        "model": model_alias,
+        "model": cfg["model_alias"],
         "messages": messages,
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -213,174 +322,33 @@ async def stream_chat_completion(
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
 
-    t_start = time.perf_counter()
-    t_first_token: float | None = None
-
-    full_thinking: list[str] = []
-    full_content: list[str] = []
-    tool_calls_by_idx: dict[int, dict[str, Any]] = {}
-    usage: dict[str, Any] = {}
-    timings: dict[str, Any] = {}
-    finish_reason: str | None = None
-    ended = False
-    splitter = ThinkTagSplitter()
-
+    reply = _Reply(cfg["model_alias"])
     timeout = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
     async with httpx.AsyncClient(timeout=timeout, headers=_auth()) as client:
-        async with client.stream(
-            "POST",
-            f"{llama_base_url}/v1/chat/completions",
-            json=payload,
-        ) as resp:
+        async with client.stream("POST", f"{cfg['llama_base_url']}/v1/chat/completions", json=payload) as resp:
             if resp.status_code != 200:
                 err_body = (await resp.aread()).decode("utf-8", errors="replace")
                 raise RuntimeError(_refused(resp.status_code, err_body))
-
             async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
+                if not line.startswith("data:"):
                     continue
-                data_str = line[5:].strip()
-                if data_str == "[DONE]":
-                    ended = True
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    reply.ended = True
                     break
-                try:
-                    chunk = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
-
-                if chunk.get("error"):
-                    err = chunk["error"]
-                    detail = err.get("message") if isinstance(err, dict) else str(err)
-                    raise RuntimeError(f"llama-server error: {detail or 'unknown error'}")
-
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
-                if chunk.get("timings"):
-                    timings = chunk["timings"]
-                progress = chunk.get("prompt_progress")
-                if isinstance(progress, dict) and t_first_token is None:
-                    yield {
-                        "type": "prompt_progress",
-                        "processed": int(progress.get("processed") or 0),
-                        "total": int(progress.get("total") or 0),
-                        "cache": int(progress.get("cache") or 0),
-                    }
-
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                if choices[0].get("finish_reason"):
-                    finish_reason = choices[0]["finish_reason"]
-                delta = choices[0].get("delta") or {}
-
-                # 1. Native reasoning_content field (llama.cpp --jinja thinking models)
-                reasoning_piece = delta.get("reasoning_content")
-                if reasoning_piece:
-                    if t_first_token is None:
-                        t_first_token = time.perf_counter()
-                    splitter.answer_only()
-                    full_thinking.append(reasoning_piece)
-                    yield {"type": "thinking_delta", "text": reasoning_piece}
-
-                # 2. Content field (also handle inline <think>...</think> if emitted)
-                content_piece = delta.get("content")
-                if content_piece:
-                    if t_first_token is None:
-                        t_first_token = time.perf_counter()
-                    for kind, piece in splitter.feed(content_piece):
-                        if kind == "thinking":
-                            full_thinking.append(piece)
-                            yield {"type": "thinking_delta", "text": piece}
-                        else:
-                            full_content.append(piece)
-                            yield {"type": "content_delta", "text": piece}
-
-                # 3. Tool calls delta assembly
-                for tc in delta.get("tool_calls") or []:
-                    idx = int(tc.get("index", 0))
-                    entry = tool_calls_by_idx.setdefault(
-                        idx,
-                        {
-                            "id": tc.get("id") or f"call_{idx}_{int(time.time()*1000)}",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                        },
-                    )
-                    if tc.get("id"):
-                        entry["id"] = tc["id"]
-                    fn = tc.get("function") or {}
-                    if fn.get("name"):
-                        entry["function"]["name"] += fn["name"]
-                    if fn.get("arguments"):
-                        if t_first_token is None:
-                            t_first_token = time.perf_counter()
-                        entry["function"]["arguments"] += fn["arguments"]
-                        yield {"type": "tool_call_delta", "name": entry["function"]["name"]}
-
-    for kind, piece in splitter.flush():
-        if kind == "thinking":
-            full_thinking.append(piece)
-            yield {"type": "thinking_delta", "text": piece}
-        else:
-            full_content.append(piece)
-            yield {"type": "content_delta", "text": piece}
-
-    if not (ended or finish_reason):
-        raise RuntimeError("The model server stopped in the middle of the reply")
-
-    elapsed = max(time.perf_counter() - t_start, 0.001)
-    ttft = (t_first_token - t_start) if t_first_token is not None else elapsed
-    gen_time = max(elapsed - ttft, 0.001)
-
-    prompt_tokens = timings.get("prompt_n") or usage.get("prompt_tokens") or 0
-    completion_tokens = timings.get("predicted_n") or usage.get("completion_tokens") or 0
-    gen_tps = timings.get("predicted_per_second") or (
-        round(completion_tokens / gen_time, 1) if completion_tokens else 0.0
-    )
-    prompt_tps = timings.get("prompt_per_second") or (
-        round(prompt_tokens / max(ttft, 0.001), 1) if prompt_tokens else 0.0
-    )
-
-    metrics = {
-        "prompt_tokens": int(prompt_tokens),
-        "cached_tokens": int(timings.get("cache_n") or 0),
-        "completion_tokens": int(completion_tokens),
-        "prompt_tps": round(float(prompt_tps), 1),
-        "gen_tps": round(float(gen_tps), 1),
-        "ttft_sec": round(ttft, 2),
-        "elapsed_sec": round(elapsed, 2),
-        "gen_sec": round(gen_time, 3),
-        "model": model_alias,
-    }
-
-    assembled_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx.keys())]
-    raw_content = "".join(full_content)
-    raw_thinking = "".join(full_thinking)
-    yield {
-        "type": "completion_end",
-        "content": raw_content.strip(),
-        "thinking": raw_thinking.strip(),
-        "raw_content": raw_content,
-        "raw_thinking": raw_thinking,
-        "finish_reason": finish_reason,
-        "tool_calls": assembled_calls,
-        "metrics": metrics,
-    }
+                for event in reply.read(data):
+                    yield event
+    for event in reply.finish():
+        yield event
 
 
 def estimate_token_count(text: str) -> int:
-    """Deterministic fallback token estimator matching ~3.8 chars/token."""
     if not text:
         return 0
     return max(1, round(len(text) / 3.8))
 
 
 async def tokenize_texts(texts: list[str]) -> tuple[list[int], bool]:
-    """
-    Tokenize multiple strings via llama-server POST /tokenize concurrently.
-    Returns (counts, exact) where exact is True only if llama-server tokenized
-    every non-empty string cleanly. Falls back to estimate_token_count on error.
-    """
     if not texts:
         return [], True
     if all(not t for t in texts):
@@ -405,22 +373,19 @@ async def tokenize_texts(texts: list[str]) -> tuple[list[int], bool]:
                             f"{llama_base_url}/tokenize",
                             json={"content": text, "add_special": False},
                         )
-                        tokens = resp.json().get("tokens") if resp.status_code == 200 else None
+                        tokens = _json_object(resp).get("tokens") if resp.status_code == 200 else None
                         if isinstance(tokens, list):
                             counts[idx] = len(tokens)
                             return True
-                    except Exception:
+                    except (httpx.HTTPError, ValueError):
                         pass
                     server_failed = True
         counts[idx] = estimate_token_count(text)
         return False
 
-    try:
-        async with httpx.AsyncClient(timeout=2.5, headers=_auth()) as client:
-            results = await asyncio.gather(*(_tok_one(client, i, t) for i, t in enumerate(texts)))
-        return counts, all(results)
-    except Exception:
-        return [estimate_token_count(t) for t in texts], False
+    async with httpx.AsyncClient(timeout=2.5, headers=_auth()) as client:
+        results = await asyncio.gather(*(_tok_one(client, i, t) for i, t in enumerate(texts)))
+    return counts, all(results)
 
 
 async def chat_completion_once(
@@ -432,10 +397,6 @@ async def chat_completion_once(
     wait_seconds: float = 300.0,
     cut_off_error: str = "",
 ) -> str:
-    """
-    Run a single non-streaming completion against llama-server /v1/chat/completions.
-    Raises RuntimeError if llama-server is unreachable or returns a non-200 status.
-    """
     cfg = get_runtime_config()
     llama_base_url = cfg["llama_base_url"]
     model_alias = cfg["model_alias"]

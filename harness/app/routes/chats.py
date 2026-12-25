@@ -1,4 +1,5 @@
 import json
+import logging
 from typing import Any
 from urllib.parse import quote
 
@@ -11,6 +12,8 @@ from .. import database as db
 from ..chat_titles import first_exchange, generate_title
 from ..config import get_runtime_config
 from .common import conv_or_404, errors_as
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -114,6 +117,7 @@ async def api_auto_title(conv_id: str):
         activity.touch()
         title = await generate_title(*exchange)
     except Exception as exc:
+        logger.warning("Couldn't name the chat: %s", exc)
         return {**result, "error": str(exc)}
     finally:
         _titles_in_flight.discard(conv_id)

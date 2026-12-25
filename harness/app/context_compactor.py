@@ -97,6 +97,50 @@ def _attachment_text(att: dict[str, Any]) -> str:
     return "" if is_image(att) else format_attachment_block(att.get("name", "file"), att.get("content", ""))
 
 
+def _context_size(llama_status: dict[str, Any]) -> int:
+    live = llama_status.get("n_ctx")
+    if llama_status.get("state") == "ready" and isinstance(live, int) and live > 0:
+        return live
+    return int(get_runtime_config().get("ctx_size") or 32768)
+
+
+async def _count_tokens(texts: list[str], attachments: list[dict[str, Any]]) -> tuple[list[int], list[int], bool]:
+    counts, exact = await tokenize_texts([*texts, *map(_attachment_text, attachments)])
+    attachment_counts = [
+        image_tokens(att) if is_image(att) else count for att, count in zip(attachments, counts[len(texts) :], strict=True)
+    ]
+    return counts[: len(texts)], attachment_counts, exact
+
+
+def _memory_turn(summary: str, tokens: int, created_at: str) -> dict[str, Any]:
+    return {
+        "turn_index": 0,
+        "message_id": None,
+        "role": "memory",
+        "preview": _make_preview(summary),
+        "content": summary,
+        "tokens": tokens,
+        "attachments": [],
+        "created_at": created_at,
+    }
+
+
+def _message_turn(index: int, message: dict[str, Any], tokens: int, attachments: list[tuple[dict[str, Any], int]]) -> dict[str, Any]:
+    return {
+        "turn_index": index,
+        "message_id": message.get("id"),
+        "role": message.get("role"),
+        "preview": _make_preview(message.get("content", "")),
+        "content": message.get("content", "") or "",
+        "tokens": tokens + sum(count for _, count in attachments),
+        "attachments": [
+            {"name": att.get("name", "attachment"), "tokens": count, "preview": _make_preview(att.get("content", ""), 160)}
+            for att, count in attachments
+        ],
+        "created_at": message.get("created_at", ""),
+    }
+
+
 async def compute_context_usage(
     conv: dict[str, Any],
     *,
@@ -105,147 +149,52 @@ async def compute_context_usage(
     draft_text: str = "",
     draft_attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    cfg = get_runtime_config()
-    resolved_sys = (
-        conv.get("system_prompt", "") if system_prompt is None else system_prompt
-    ) or ""
-    sys_text = resolved_sys.strip()
+    system_text = ((conv.get("system_prompt") if system_prompt is None else system_prompt) or "").strip()
     tools_text = json.dumps(tool_schemas, ensure_ascii=False) if tool_schemas else ""
+    compaction = conv.get("active_compaction") or {}
+    memory = (compaction.get("summary_markdown") or "").strip()
+    memory_text = format_compacted_memory_system_text(memory) if compaction else ""
 
-    active_compaction = conv.get("active_compaction")
-    covered_ids: set[str] = set()
-    memory_summary = ""
-    memory_system_text = ""
-    if active_compaction:
-        covered_ids = set(active_compaction.get("covered_message_ids") or [])
-        memory_summary = (active_compaction.get("summary_markdown") or "").strip()
-        memory_system_text = format_compacted_memory_system_text(memory_summary)
-
-    active_messages = [
-        m
-        for m in (conv.get("messages") or [])
-        if m.get("role") in ("user", "assistant") and m.get("id") not in covered_ids
-    ]
-
-    draft_att_list = draft_attachments or []
-
-    texts: list[str] = [
-        sys_text,
-        tools_text,
-        memory_system_text,
-        draft_text or "",
-    ]
-    image_counts: dict[int, int] = {}
+    covered_ids = set(compaction.get("covered_message_ids") or [])
+    messages = [m for m in conv.get("messages") or [] if m.get("role") in ("user", "assistant") and m.get("id") not in covered_ids]
     trimmed = trimmed_keys(str(conv.get("id") or ""))
-    msg_text_indices: list[int] = []
-    msg_att_indices: list[list[tuple[int, dict[str, Any]]]] = []
-    for m in active_messages:
-        msg_text_indices.append(len(texts))
-        texts.append(_sent_text(m, trimmed))
-        att_refs: list[tuple[int, dict[str, Any]]] = []
-        if m.get("role") == "user":
-            for a in m.get("attachments") or []:
-                att_refs.append((len(texts), a))
-                if is_image(a):
-                    image_counts[len(texts)] = image_tokens(a)
-                texts.append(_attachment_text(a))
-        msg_att_indices.append(att_refs)
+    sent = [(m.get("attachments") or []) if m.get("role") == "user" else [] for m in messages]
 
-    draft_att_indices: list[int] = []
-    for a in draft_att_list:
-        draft_att_indices.append(len(texts))
-        if is_image(a):
-            image_counts[len(texts)] = image_tokens(a)
-        texts.append(_attachment_text(a))
-
-    llama_status, (tok_counts, exact) = await asyncio.gather(
+    llama_status, (counts, attachment_counts, exact) = await asyncio.gather(
         get_llama_status(),
-        tokenize_texts(texts),
+        _count_tokens(
+            [system_text, tools_text, memory_text, draft_text or "", *(_sent_text(m, trimmed) for m in messages)],
+            [att for atts in [*sent, draft_attachments or []] for att in atts],
+        ),
     )
-    tok_counts = [image_counts.get(i, n) for i, n in enumerate(tok_counts)]
+    system_tokens, tools_tokens, memory_tokens, draft_tokens, *message_tokens = counts
 
-    live_n_ctx = llama_status.get("n_ctx") if isinstance(llama_status, dict) else None
-    if llama_status and llama_status.get("state") == "ready" and isinstance(live_n_ctx, int) and live_n_ctx > 0:
-        n_ctx = live_n_ctx
-    else:
-        n_ctx = int(cfg.get("ctx_size") or 32768)
-
-    sys_tokens = tok_counts[0]
-    tools_tokens = tok_counts[1]
-    memory_tokens = tok_counts[2]
-    draft_tokens = tok_counts[3]
-
-    active_turns: list[dict[str, Any]] = []
-    if memory_system_text:
-        active_turns.append(
-            {
-                "turn_index": 0,
-                "message_id": None,
-                "role": "memory",
-                "preview": _make_preview(memory_summary),
-                "content": memory_summary,
-                "tokens": memory_tokens,
-                "attachments": [],
-                "created_at": active_compaction.get("created_at", "") if active_compaction else "",
-            }
-        )
-
-    messages_tokens = 0
-    history_att_tokens = 0
-    for idx, m in enumerate(active_messages, start=1):
-        m_tok = tok_counts[msg_text_indices[idx - 1]]
-        messages_tokens += m_tok
-        att_items: list[dict[str, Any]] = []
-        att_tok_sum = 0
-        for t_idx, att in msg_att_indices[idx - 1]:
-            a_tok = tok_counts[t_idx]
-            att_tok_sum += a_tok
-            history_att_tokens += a_tok
-            att_items.append(
-                {
-                    "name": att.get("name", "attachment"),
-                    "tokens": a_tok,
-                    "preview": _make_preview(att.get("content", ""), 160),
-                }
-            )
-        active_turns.append(
-            {
-                "turn_index": idx,
-                "message_id": m.get("id"),
-                "role": m.get("role"),
-                "preview": _make_preview(m.get("content", "")),
-                "content": m.get("content", "") or "",
-                "tokens": m_tok + att_tok_sum,
-                "attachments": att_items,
-                "created_at": m.get("created_at", ""),
-            }
-        )
-
-    draft_att_tokens = sum(tok_counts[i] for i in draft_att_indices)
-    attachments_tokens = history_att_tokens + draft_att_tokens
+    turns = [_memory_turn(memory, memory_tokens, compaction.get("created_at", ""))] if memory_text else []
+    remaining = iter(attachment_counts)
+    for index, (message, tokens, atts) in enumerate(zip(messages, message_tokens, sent, strict=True), start=1):
+        turns.append(_message_turn(index, message, tokens, [(att, next(remaining)) for att in atts]))
 
     breakdown = {
-        "system_prompt": sys_tokens,
+        "system_prompt": system_tokens,
         "tool_schemas": tools_tokens,
         "compacted_memory": memory_tokens,
-        "messages": messages_tokens,
-        "attachments": attachments_tokens,
+        "messages": sum(message_tokens),
+        "attachments": sum(attachment_counts),
         "draft": draft_tokens,
     }
-    used_tokens = sum(breakdown.values())
-    percent = round((used_tokens / n_ctx) * 100, 1) if n_ctx > 0 else 0.0
-
+    used = sum(breakdown.values())
+    n_ctx = _context_size(llama_status)
     return {
         "n_ctx": n_ctx,
-        "used_tokens": used_tokens,
-        "remaining_tokens": max(0, n_ctx - used_tokens),
-        "percent": percent,
+        "used_tokens": used,
+        "remaining_tokens": max(0, n_ctx - used),
+        "percent": round(used / n_ctx * 100, 1) if n_ctx > 0 else 0.0,
         "exact": bool(exact),
         "breakdown": breakdown,
-        "active_turns": active_turns,
-        "active_message_count": len(active_messages),
+        "active_turns": turns,
+        "active_message_count": len(messages),
         "total_message_count": len(conv.get("messages") or []),
-        "has_active_compaction": bool(memory_summary),
+        "has_active_compaction": bool(memory),
     }
 
 

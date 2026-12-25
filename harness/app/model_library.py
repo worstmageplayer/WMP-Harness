@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import time
 from collections import deque
 from pathlib import Path
@@ -15,15 +14,16 @@ import httpx
 import psutil
 
 from . import docker_control as dc
-from . import system_monitor
-from .config import DATA_DIR, get_env
+from . import huggingface, system_monitor
+from .atomic_files import write_json
+from .config import DATA_DIR
+from .download_progress import format_size
+from .speed import SpeedMeter
 
 PROFILES_FILE = DATA_DIR / "models.json"
-HF_BASE = "https://huggingface.co"
 _DISK_MARGIN_BYTES = 1024**3
 _OS_RESERVE_GB = 5.0
 _CHUNK = 1 << 20
-_SPEED_WINDOW_S = 15.0
 _RETRY_WAITS_S = (1.0, 3.0, 10.0, 30.0, 60.0)
 _RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 _HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
@@ -48,20 +48,6 @@ def _key(repo: str) -> str:
     return repo.strip().lower()
 
 
-def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".models.tmp.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, sort_keys=True)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
 def _read_profiles(path: Path) -> dict[str, dict[str, Any]] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -81,7 +67,7 @@ def _save_profiles(profiles: dict[str, dict[str, Any]]) -> None:
         damaged = _read_profiles(PROFILES_FILE) is None
         target = PROFILES_FILE.with_name(f"{PROFILES_FILE.name}.damaged") if damaged else _backup_file()
         shutil.copyfile(PROFILES_FILE, target)
-    _atomic_write_json(PROFILES_FILE, profiles)
+    write_json(PROFILES_FILE, dict(sorted(profiles.items())))
 
 
 def load_profiles() -> dict[str, dict[str, Any]]:
@@ -185,31 +171,6 @@ def parse_repo_ref(text: Any) -> str:
     return dc.validate_repo_name(f"{owner}/{name}")
 
 
-def _hf_headers() -> dict[str, str]:
-    headers = {"Accept": "application/json"}
-    token = get_env("HF_TOKEN", "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
-
-
-async def _hf_json(client: httpx.AsyncClient, url: str, params: dict[str, str] | None = None) -> Any:
-    try:
-        resp = await client.get(url, params=params, headers=_hf_headers())
-    except httpx.HTTPError as exc:
-        raise LibraryError(f"Couldn't reach Hugging Face ({type(exc).__name__})") from exc
-    if resp.status_code == 404:
-        raise LibraryError("Repo not found on Hugging Face")
-    if resp.status_code in (401, 403):
-        raise LibraryError("Repo is gated or private. Set HF_TOKEN in .env")
-    if resp.status_code != 200:
-        raise LibraryError(f"Hugging Face answered HTTP {resp.status_code}")
-    try:
-        return resp.json()
-    except ValueError as exc:
-        raise LibraryError("Hugging Face sent an unreadable answer") from exc
-
-
 def _vision_rank(f: dict[str, Any]) -> tuple[int, int]:
     words = re.split(r"[^a-z0-9]+", f["path"].rsplit("/", 1)[-1].lower())
     rank = next((i for i, name in enumerate(_VISION_ORDER) if name in words), len(_VISION_ORDER))
@@ -223,41 +184,26 @@ async def fetch_repo_info(repo: str) -> dict[str, Any]:
         return cached[1]
 
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-        meta = await _hf_json(client, f"{HF_BASE}/api/models/{repo}")
+        meta = await huggingface.repo_details(client, repo)
         repo_id = str(meta.get("id") or meta.get("modelId") or repo)
         rev = str(meta.get("sha") or "main")
-        tree = await _hf_json(
-            client,
-            f"{HF_BASE}/api/models/{repo_id}/tree/{quote(rev, safe='')}",
-            params={"recursive": "true"},
-        )
+        files = await huggingface.gguf_files(client, repo_id, rev)
 
     gguf_info = meta.get("gguf") if isinstance(meta.get("gguf"), dict) else {}
     quants: dict[str, dict[str, Any]] = {}
     vision_files: list[dict[str, Any]] = []
-    for item in tree if isinstance(tree, list) else []:
-        if not isinstance(item, dict) or item.get("type") != "file":
+    for file in files:
+        if dc._is_mmproj_filename(file["path"].rsplit("/", 1)[-1]):
+            vision_files.append(file)
             continue
-        path = str(item.get("path") or "")
-        fname = path.rsplit("/", 1)[-1]
-        if not fname.lower().endswith(".gguf"):
-            continue
-        lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
-        oid = str(lfs.get("oid") or item.get("oid") or "").strip()
-        if not re.fullmatch(r"[0-9a-f]{40,64}", oid):
-            continue
-        size = int(lfs.get("size") or item.get("size") or 0)
-        if dc._is_mmproj_filename(fname):
-            vision_files.append({"path": path, "oid": oid, "size": size})
-            continue
-        qid = dc._tree_entry_quant_id(path, repo_id)
+        qid = dc._tree_entry_quant_id(file["path"], repo_id)
         try:
             dc.validate_quant_name(qid)
         except ValueError:
             continue
         entry = quants.setdefault(qid, {"id": qid, "files": [], "size_bytes": 0})
-        entry["files"].append({"path": path, "oid": oid, "size": size})
-        entry["size_bytes"] += size
+        entry["files"].append(file)
+        entry["size_bytes"] += file["size"]
 
     for entry in quants.values():
         entry["files"].sort(key=lambda f: f["path"])
@@ -357,7 +303,7 @@ class _Job:
         self.error: str | None = None
         self.cancel = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
-        self.samples: deque[tuple[float, int]] = deque(maxlen=64)
+        self.meter = SpeedMeter()
 
     def matches(self, repo: str, quant: str) -> bool:
         return _key(self.repo) == _key(repo) and self.quant == quant
@@ -367,26 +313,18 @@ class _Job:
         return self.task is not None and not self.task.done()
 
     def speed(self) -> float:
-        now = time.monotonic()
-        while len(self.samples) > 1 and now - self.samples[0][0] > _SPEED_WINDOW_S:
-            self.samples.popleft()
-        if not self.samples:
-            return 0.0
-        t0, b0 = self.samples[0]
-        return (self.done - b0) / (now - t0) if now - t0 >= 0.5 else 0.0
+        return self.meter.rate(self.done)
 
     def rewind(self) -> None:
         self.done = self.finished
-        self.samples.clear()
+        self.meter.reset()
 
     def skip(self, size: int) -> None:
         self.done += size
-        self.samples.clear()
+        self.meter.reset()
 
     def tick(self) -> None:
-        now = time.monotonic()
-        if not self.samples or now - self.samples[-1][0] >= 0.5:
-            self.samples.append((now, self.done))
+        self.meter.add(self.done)
 
 
 _job: _Job | None = None
@@ -490,9 +428,8 @@ async def _fetch_file_once(client: httpx.AsyncClient, job: _Job, repo_dir: Path,
         if job.cancel.is_set():
             return False
     if have < size:
-        url = f"{HF_BASE}/{job.repo}/resolve/{quote(job.rev, safe='')}/{quote(f['path'])}"
-        headers = _hf_headers()
-        headers.pop("Accept", None)
+        url = f"{huggingface.BASE_URL}/{job.repo}/resolve/{quote(job.rev, safe='')}/{quote(f['path'])}"
+        headers = huggingface.headers()
         if have:
             headers["Range"] = f"bytes={have}-"
         async with client.stream("GET", url, headers=headers) as resp:
@@ -572,7 +509,7 @@ async def start_download(repo: str, quant: str, extra_args: str | None = None) -
     needed = total - _present_bytes(blobs, manifest["files"])
     free = _disk_free(models_dir) - _reserved_bytes()
     if needed + _DISK_MARGIN_BYTES > free:
-        raise LibraryError(f"Not enough disk: needs {dc._format_gb(needed)}, {dc._format_gb(max(0, free))} free")
+        raise LibraryError(f"Not enough disk: needs {format_size(needed)}, {format_size(max(0, free))} free")
 
     models_dir.mkdir(parents=True, exist_ok=True)
     fields: dict[str, Any] = {}

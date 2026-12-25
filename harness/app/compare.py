@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import random
 import re
 import shutil
@@ -13,10 +14,13 @@ from typing import Any, Awaitable, Callable, NamedTuple
 
 from . import docker_control as dc
 from . import history, model_library, sandbox, system_monitor
+from .atomic_files import write_json
 from .compare_tasks import GROUPS
 from .config import DATA_DIR, PRESETS
 from .llm_client import get_llama_status, stream_chat_completion
 from .tools import execute_tool, get_enabled_tool_schemas
+
+logger = logging.getLogger(__name__)
 
 RESULTS_FILE = DATA_DIR / "compare.json"
 STEP_LIMIT = 8
@@ -488,7 +492,7 @@ def _load() -> dict[str, Any]:
 
 
 def _save(data: dict[str, Any]) -> None:
-    model_library._atomic_write_json(RESULTS_FILE, data)
+    write_json(RESULTS_FILE, data)
 
 
 def _store_result(result: dict[str, Any]) -> None:
@@ -704,6 +708,7 @@ async def _run_entry(entry: dict[str, Any], repeats: int, live: Live) -> None:
         result["state"] = "stopped"
         raise
     except Exception as exc:
+        logger.exception("Compare stopped on %s", result.get("quant"))
         result["state"] = "error"
         result["error"] = str(exc)[:300] or type(exc).__name__
     finally:

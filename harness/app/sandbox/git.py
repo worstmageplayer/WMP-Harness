@@ -4,9 +4,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from ..atomic_files import write_json
 from ..capped import TooMuchOutput, run_capped
 from .bwrap import bwrap_command, refuse_if_not_started, with_limits
-from .common import GitError, SandboxError, SandboxUnavailableError, is_within, meta_dir, resolved, workbench_root, write_json
+from .common import GitError, SandboxError, SandboxUnavailableError, is_within, meta_dir, resolved, workbench_root
 from .meta import load_meta, meta_path
 from .mounts import readonly_mount_args
 from .secret_files import git_config_has_credentials

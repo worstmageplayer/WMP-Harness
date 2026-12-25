@@ -1,3 +1,4 @@
+import httpx
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
@@ -19,7 +20,7 @@ async def api_picture(req: PictureReq):
         found = await web_fetch.fetch(req.url, MAX_PICTURE_BYTES)
     except web_fetch.BlockedAddress as exc:
         raise HTTPException(status_code=400, detail="This address is on your own network") from exc
-    except Exception as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="The website didn't answer with a picture") from exc
     kind = found.content_type.split(";")[0].strip()
     if kind not in PICTURE_TYPES or found.cut:

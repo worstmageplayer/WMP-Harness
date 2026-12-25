@@ -14,6 +14,7 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `launch.sh` creates `.venv` and starts uvicorn.
   - `start.sh` and `stop.sh` start and stop the stack.
   - `install-desktop.sh` and `uninstall.sh` add and remove the desktop launcher.
+- `harness/requirements.txt`, `docker-compose.yml` and `harness/Dockerfile` name exact versions. README.md says how to update them.
 - `docker-compose.yml` defines the `llama-server` service, plus an optional `harness-web` service under the `docker-web` profile.
 - `.env.example` holds the settings: model repo and quant, context size, ports and extra llama-server args. The Model tab rewrites the model keys when another model is started; per-model flags and paused downloads live in `data/models.json` (`model_library.py`).
 - `harness/app/`:
@@ -27,6 +28,8 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `config.py` parses `.env`.
   - `llm_client.py` streams from llama-server, splits out think tags and calls `/tokenize`.
   - `docker_control.py` drives the docker CLI, writes `.env`, scans the model cache and estimates max context.
+  - `model_library.py` downloads, switches and deletes models. `huggingface.py` asks Hugging Face what is in a repo, `download_progress.py` follows a download that llama-server does itself, and `speed.py` measures both.
+  - `atomic_files.py` saves settings and JSON files so that a crash never leaves half a file. Use it for every file the harness keeps for itself.
   - `sandbox/` handles the repo sandbox. The rest of the app only uses what `sandbox/__init__.py` lists.
     - `policy.py` has the whitelist and the blocked folders, `secret_files.py` decides what counts as a secret, and `paths.py` checks every path the model reads or writes.
     - `bwrap.py` builds the bwrap command and its memory, process and disk limits, `mounts.py` the read-only folders with their secrets masked, `shell_rules.py` the command filter, and `runner.py` runs Python and shell commands.
@@ -61,7 +64,7 @@ For frontend-only work you can run uvicorn without Docker or a GPU: `cd harness 
 
 `test_sandbox.test_blocked_warn_safe_classification` depends on the machine's home folder, so it can fail in containers. It fails on `main` too.
 
-The live and page tests only use what is visible from outside: routes, files, and the ids, classes and labels of the page. They must pass unchanged when code is moved or rewritten, so in a rewrite fix the code, not the test. When a route or answer changes on purpose, run `WMP_RECORD_CONTRACT=1 python -m unittest tests.test_live_api` in `harness/` and check the diff of `api.json`; new routes and fields don't fail the test. The whole suite takes about three minutes, so while working run only the files you need with `-p`.
+The live and page tests only use what is visible from outside: routes, files, and the ids, classes and labels of the page. They must pass unchanged when code is moved or rewritten, so in a rewrite fix the code, not the test. When a route or answer changes on purpose, run `WMP_RECORD_CONTRACT=1 python -m unittest tests.test_live_api` in `harness/` and check the diff of `api.json`; new routes and fields don't fail the test. `.github/workflows/tests.yml` runs the whole suite on every push. It takes about three minutes, so while working run only the files you need with `-p`.
 
 ## Harness guide
 

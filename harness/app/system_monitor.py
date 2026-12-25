@@ -5,11 +5,10 @@ import subprocess
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, NamedTuple
 
 import psutil
 
-# Hard-protected system, desktop, audio, portal, display-manager, and container processes
 PROTECTED_NAMES: frozenset[str] = frozenset(
     {
         "hyprland",
@@ -108,13 +107,11 @@ MODEL_PROCESS_NAMES: frozenset[str] = frozenset({"llama-server"})
 _CPU_SYSFS = Path("/sys/devices/system/cpu")
 _CPU_LAYOUT: list[dict[str, Any]] | None = None
 
-# Cache psutil.Process instances by (pid, create_time) so cpu_percent(interval=None) is accurate and non-blocking
 _PROC_CACHE: dict[int, tuple[float, psutil.Process]] = {}
 
-# Prime global per-CPU counters once at import time
 try:
     psutil.cpu_percent(interval=None, percpu=True)
-except Exception:
+except (OSError, psutil.Error):
     pass
 
 
@@ -129,7 +126,6 @@ def _parse_float(raw: str) -> float | None:
 
 
 def _get_self_and_ancestors() -> set[int]:
-    """Return PID of the current harness server and all of its ancestor PIDs."""
     protected_pids: set[int] = {os.getpid()}
     try:
         cur = psutil.Process(os.getpid())
@@ -141,7 +137,7 @@ def _get_self_and_ancestors() -> set[int]:
                 break
             cur = parent
             seen += 1
-    except Exception:
+    except psutil.Error:
         pass
     return protected_pids
 
@@ -173,7 +169,6 @@ def _classify_protection(
     exe_base = Path(exe).name.lower() if exe else ""
     candidates = [c for c in (name_low, exe_base) if c]
 
-    # Protect harness uvicorn instance even if spawned differently
     cmd_joined = " ".join(cmdline).lower()
     if any(c == "uvicorn" for c in candidates) and "app.main:app" in cmd_joined:
         return True, "Harness server process (uvicorn)"
@@ -202,7 +197,6 @@ def _normalize_app_group(name: str, exe: str, cmdline: list[str]) -> str:
     if name_low in _FIREFOX_HELPERS and ("firefox" in exe_low or name_low.startswith("firefox")):
         return "Firefox"
 
-    # Match well-known multi-process apps by exe path or process name
     for needle, label in _APP_NAME_HINTS:
         if exe_base == needle or name_low == needle:
             return label
@@ -212,7 +206,6 @@ def _normalize_app_group(name: str, exe: str, cmdline: list[str]) -> str:
             if needle in exe_base or needle in name_low:
                 return label
 
-    # Electron/Chromium helper fallback using executable basename
     if exe_base and name_low in ("zygote", "gpu-process", "utility", "renderer", "crashpad_handler", "chrome_crashpad"):
         return exe_base
 
@@ -553,11 +546,91 @@ async def get_telemetry() -> dict[str, Any]:
     return await asyncio.to_thread(_get_telemetry_sync)
 
 
-def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> dict[str, Any]:
+def _process_cpu_pct(proc: psutil.Process, pid: int, create_time: float) -> float:
+    cached = _PROC_CACHE.get(pid)
+    if cached is None or cached[0] != create_time:
+        proc.cpu_percent(interval=None)
+        _PROC_CACHE[pid] = (create_time, proc)
+        return 0.0
+    return float(cached[1].cpu_percent(interval=None)) / (psutil.cpu_count(logical=True) or 1)
+
+
+def _process_row(proc: psutil.Process, vram_map: dict[int, float], self_and_ancestors: set[int]) -> dict[str, Any]:
+    info = proc.info
+    pid = int(info["pid"])
+    ppid = int(info.get("ppid") or 0)
+    cpu_pct = _process_cpu_pct(proc, pid, float(info.get("create_time") or 0.0))
+    name = str(info.get("name") or f"pid-{pid}")
+    exe = str(info.get("exe") or "")
+    cmdline = [str(c) for c in info.get("cmdline") or [] if c]
+    uids = info.get("uids")
+    real_uid = int(uids.real) if uids is not None else None
     current_uid = os.getuid()
+    private_mib, shared_mib = _private_and_shared_mib(info.get("memory_info"))
+    protected, protected_reason = _classify_protection(
+        pid=pid,
+        ppid=ppid,
+        name=name,
+        exe=exe,
+        cmdline=cmdline,
+        uid=real_uid,
+        current_uid=current_uid,
+        self_and_ancestors=self_and_ancestors,
+    )
+    return {
+        "id": str(pid),
+        "pid": pid,
+        "ppid": ppid,
+        "pids": [pid],
+        "pid_count": 1,
+        "name": name,
+        "group": _normalize_app_group(name, exe, cmdline),
+        "username": str(info.get("username") or "unknown"),
+        "status": str(info.get("status") or "unknown"),
+        "ram_mib": private_mib,
+        "model_mib": shared_mib if _is_model_process(name) else 0.0,
+        "vram_mib": round(vram_map.get(pid, 0.0), 1),
+        "cpu_pct": round(cpu_pct, 1),
+        "is_own_user": real_uid == current_uid,
+        "protected": protected,
+        "protected_reason": protected_reason,
+        "command": " ".join(cmdline)[:220] if cmdline else (exe or name),
+    }
+
+
+def _is_system_row(row: dict[str, Any]) -> bool:
+    return row["pid"] == 2 or row["ppid"] == 2 or (not row["is_own_user"] and row["vram_mib"] <= 0)
+
+
+def _by_use(row: dict[str, Any]) -> tuple[float, float, float]:
+    return row["ram_mib"] + row["model_mib"], row["vram_mib"], row["cpu_pct"]
+
+
+def _group_row(key: str, members: list[dict[str, Any]]) -> dict[str, Any]:
+    lead = max(members, key=_by_use)
+    all_own = all(m["is_own_user"] for m in members)
+    protected = any(m["protected"] for m in members) or not all_own
+    reason = next((m["protected_reason"] for m in sorted(members, key=_by_use, reverse=True) if m["protected_reason"]), None)
+    return {
+        "id": key,
+        "pid": lead["pid"],
+        "ppid": lead["ppid"],
+        "pids": sorted(m["pid"] for m in members),
+        "pid_count": len(members),
+        "name": lead["group"],
+        "username": lead["username"],
+        "status": "running" if any(m["status"] == "running" for m in members) else lead["status"],
+        **{field: round(sum(m[field] for m in members), 1) for field in ("ram_mib", "model_mib", "vram_mib", "cpu_pct")},
+        "is_own_user": all_own,
+        "protected": protected,
+        "protected_reason": reason or ("Contains protected or system process" if protected else None),
+        "command": lead["command"],
+    }
+
+
+def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> dict[str, Any]:
     self_and_ancestors = _get_self_and_ancestors()
     vram_map = _query_gpu_pid_vram_sync()
-    logical = psutil.cpu_count(logical=True) or 1
     active_pids: set[int] = set()
     rows: list[dict[str, Any]] = []
 
@@ -565,73 +638,10 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
         attrs=["pid", "ppid", "name", "username", "uids", "status", "memory_info", "cmdline", "exe", "create_time"]
     ):
         try:
-            info = proc.info
-            pid = int(info["pid"])
-            active_pids.add(pid)
-            create_time = float(info.get("create_time") or 0.0)
-
-            cached = _PROC_CACHE.get(pid)
-            if cached is None or cached[0] != create_time:
-                proc.cpu_percent(interval=None)
-                _PROC_CACHE[pid] = (create_time, proc)
-                cpu_pct = 0.0
-            else:
-                cpu_pct = float(cached[1].cpu_percent(interval=None)) / logical
-
-            ppid = int(info.get("ppid") or 0)
-            name = str(info.get("name") or f"pid-{pid}")
-            username = str(info.get("username") or "unknown")
-            uids = info.get("uids")
-            real_uid = int(uids.real) if uids is not None else None
-            is_own_user = real_uid == current_uid
-            status = str(info.get("status") or "unknown")
-            private_mib, shared_mib = _private_and_shared_mib(info.get("memory_info"))
-            model_mib = shared_mib if _is_model_process(name) else 0.0
-            vram_mib = round(vram_map.get(pid, 0.0), 1)
-            exe = str(info.get("exe") or "")
-            cmdline_raw = info.get("cmdline") or []
-            cmdline = [str(c) for c in cmdline_raw if c]
-
-            protected, protected_reason = _classify_protection(
-                pid=pid,
-                ppid=ppid,
-                name=name,
-                exe=exe,
-                cmdline=cmdline,
-                uid=real_uid,
-                current_uid=current_uid,
-                self_and_ancestors=self_and_ancestors,
-            )
-
-            # Filter out non-user / kernel processes unless include_system is enabled
-            # Exception: always surface GPU VRAM consumers (e.g. Docker llama-server) as read-only
-            if not include_system and not is_own_user and vram_mib <= 0:
-                continue
-            if not include_system and (pid == 2 or ppid == 2):
-                continue
-
-            cmd_preview = " ".join(cmdline)[:220] if cmdline else (exe or name)
-            rows.append(
-                {
-                    "id": str(pid),
-                    "pid": pid,
-                    "ppid": ppid,
-                    "pids": [pid],
-                    "pid_count": 1,
-                    "name": name,
-                    "group": _normalize_app_group(name, exe, cmdline),
-                    "username": username,
-                    "status": status,
-                    "ram_mib": private_mib,
-                    "model_mib": model_mib,
-                    "vram_mib": vram_mib,
-                    "cpu_pct": round(cpu_pct, 1),
-                    "is_own_user": is_own_user,
-                    "protected": protected,
-                    "protected_reason": protected_reason,
-                    "command": cmd_preview,
-                }
-            )
+            active_pids.add(int(proc.info["pid"]))
+            row = _process_row(proc, vram_map, self_and_ancestors)
+            if include_system or not _is_system_row(row):
+                rows.append(row)
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
@@ -640,7 +650,7 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
         _PROC_CACHE.pop(pid, None)
 
     if not grouped:
-        rows.sort(key=lambda r: (r["ram_mib"] + r["model_mib"], r["vram_mib"], r["cpu_pct"]), reverse=True)
+        rows.sort(key=_by_use, reverse=True)
         return {
             "grouped": False,
             "include_system": include_system,
@@ -649,45 +659,9 @@ def _get_processes_sync(grouped: bool = True, include_system: bool = False) -> d
         }
 
     groups: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        # Separate user vs non-user processes with same name so ownership is never blurred
-        key = f"{r['group']}::{'user' if r['is_own_user'] else 'sys'}"
-        groups.setdefault(key, []).append(r)
-
-    grouped_rows: list[dict[str, Any]] = []
-    for key, members in groups.items():
-        members.sort(key=lambda m: (m["ram_mib"] + m["model_mib"], m["vram_mib"], m["cpu_pct"]), reverse=True)
-        lead = members[0]
-        all_own = all(m["is_own_user"] for m in members)
-        any_protected = any(m["protected"] for m in members) or not all_own
-        reason = next((m["protected_reason"] for m in members if m["protected_reason"]), None)
-        if any_protected and not reason:
-            reason = "Contains protected or system process"
-
-        any_running = any(m["status"] == "running" for m in members)
-        pids_sorted = sorted(m["pid"] for m in members)
-        grouped_rows.append(
-            {
-                "id": key,
-                "pid": lead["pid"],
-                "ppid": lead["ppid"],
-                "pids": pids_sorted,
-                "pid_count": len(pids_sorted),
-                "name": lead["group"],
-                "username": lead["username"],
-                "status": "running" if any_running else lead["status"],
-                "ram_mib": round(sum(m["ram_mib"] for m in members), 1),
-                "model_mib": round(sum(m["model_mib"] for m in members), 1),
-                "vram_mib": round(sum(m["vram_mib"] for m in members), 1),
-                "cpu_pct": round(sum(m["cpu_pct"] for m in members), 1),
-                "is_own_user": all_own,
-                "protected": any_protected,
-                "protected_reason": reason,
-                "command": lead["command"],
-            }
-        )
-
-    grouped_rows.sort(key=lambda r: (r["ram_mib"] + r["model_mib"], r["vram_mib"], r["cpu_pct"]), reverse=True)
+    for row in rows:
+        groups.setdefault(f"{row['group']}::{'user' if row['is_own_user'] else 'sys'}", []).append(row)
+    grouped_rows = sorted((_group_row(key, members) for key, members in groups.items()), key=_by_use, reverse=True)
     return {
         "grouped": True,
         "include_system": include_system,
@@ -707,20 +681,75 @@ class ProtectedProcessError(PermissionError):
         self.refused = refused
 
 
+class _Target(NamedTuple):
+    proc: psutil.Process
+    ram_mib: float
+    vram_mib: float
+
+
+def _or_nothing(read: Callable[[], Any], nothing: Any) -> Any:
+    try:
+        return read()
+    except (psutil.AccessDenied, psutil.NoSuchProcess):
+        return nothing
+
+
+def _why_protected(proc: psutil.Process, self_and_ancestors: set[int]) -> str | None:
+    uids = proc.uids()
+    current_uid = os.getuid()
+    if uids.real != current_uid or uids.effective != current_uid:
+        return "Process is not owned by the current user"
+    protected, reason = _classify_protection(
+        pid=proc.pid,
+        ppid=proc.ppid(),
+        name=proc.name(),
+        exe=_or_nothing(proc.exe, ""),
+        cmdline=_or_nothing(proc.cmdline, []),
+        uid=int(uids.real),
+        current_uid=current_uid,
+        self_and_ancestors=self_and_ancestors,
+    )
+    return (reason or "Protected system/desktop process") if protected else None
+
+
+def _signal_targets(targets: list[_Target], force: bool) -> tuple[list[_Target], list[dict[str, Any]]]:
+    signaled: list[_Target] = []
+    results: list[dict[str, Any]] = []
+    for target in targets:
+        pid = target.proc.pid
+        try:
+            target.proc.send_signal(signal.SIGKILL if force else signal.SIGTERM)
+            signaled.append(target)
+        except psutil.NoSuchProcess:
+            results.append({"pid": pid, "status": "already_exited", "reason": "Process already exited"})
+        except psutil.AccessDenied as exc:
+            results.append({"pid": pid, "status": "refused", "reason": f"Access denied: {exc}"})
+        except OSError as exc:
+            results.append({"pid": pid, "status": "error", "reason": str(exc)})
+    return signaled, results
+
+
+def _signal_result(proc: psutil.Process, exited: bool, sig_name: str) -> dict[str, Any]:
+    if exited or _or_nothing(proc.status, psutil.STATUS_ZOMBIE) == psutil.STATUS_ZOMBIE:
+        return {"pid": proc.pid, "status": "terminated", "signal": sig_name}
+    return {
+        "pid": proc.pid,
+        "status": "signaled",
+        "signal": sig_name,
+        "detail": "Signal delivered; process is still shutting down",
+    }
+
+
 def _terminate_pids_sync(pids: list[int], force: bool = False) -> dict[str, Any]:
     unique_pids = list(dict.fromkeys(int(p) for p in pids))
     if not unique_pids:
         raise ValueError("At least one PID is required.")
 
-    current_uid = os.getuid()
     self_and_ancestors = _get_self_and_ancestors()
     vram_map = _query_gpu_pid_vram_sync()
-
     refused: list[dict[str, Any]] = []
-    targets: list[tuple[int, psutil.Process, float, float]] = []
+    targets: list[_Target] = []
     results: list[dict[str, Any]] = []
-
-    # Pass 1: Strictly validate every single PID before signaling any process
     for pid in unique_pids:
         if pid <= 1:
             refused.append({"pid": pid, "status": "refused", "reason": "System init / invalid PID is protected"})
@@ -728,106 +757,34 @@ def _terminate_pids_sync(pids: list[int], force: bool = False) -> dict[str, Any]
         if pid in self_and_ancestors:
             refused.append({"pid": pid, "status": "refused", "reason": "Harness server and ancestor PIDs are protected"})
             continue
-
         try:
             proc = psutil.Process(pid)
-            uids = proc.uids()
-            real_uid = int(uids.real)
-            eff_uid = int(uids.effective)
-            if real_uid != current_uid or eff_uid != current_uid:
-                refused.append({"pid": pid, "status": "refused", "reason": "Process is not owned by the current user"})
+            reason = _why_protected(proc, self_and_ancestors)
+            if reason:
+                refused.append({"pid": pid, "status": "refused", "reason": reason})
                 continue
-
-            name = proc.name()
-            ppid = proc.ppid()
-            try:
-                exe = proc.exe()
-            except (psutil.AccessDenied, psutil.NoSuchProcess):
-                exe = ""
-            try:
-                cmdline = proc.cmdline()
-            except (psutil.AccessDenied, psutil.NoSuchProcess):
-                cmdline = []
-
-            protected, reason = _classify_protection(
-                pid=pid,
-                ppid=ppid,
-                name=name,
-                exe=exe,
-                cmdline=cmdline,
-                uid=real_uid,
-                current_uid=current_uid,
-                self_and_ancestors=self_and_ancestors,
-            )
-            if protected:
-                refused.append({"pid": pid, "status": "refused", "reason": reason or "Protected system/desktop process"})
-                continue
-
-            ram_mib = _private_and_shared_mib(proc.memory_info())[0]
-            vram_mib = round(vram_map.get(pid, 0.0), 1)
-            targets.append((pid, proc, ram_mib, vram_mib))
+            targets.append(_Target(proc, _private_and_shared_mib(proc.memory_info())[0], round(vram_map.get(pid, 0.0), 1)))
         except psutil.NoSuchProcess:
             results.append({"pid": pid, "status": "already_exited", "reason": "Process already exited"})
         except psutil.AccessDenied:
             refused.append({"pid": pid, "status": "refused", "reason": "Access denied"})
-
     if refused:
-        first_reason = refused[0]["reason"]
-        raise ProtectedProcessError(f"Refused to terminate protected/unauthorized PID(s): {first_reason}", refused)
+        raise ProtectedProcessError(f"Refused to terminate protected/unauthorized PID(s): {refused[0]['reason']}", refused)
 
-    # Pass 2: Send SIGTERM or SIGKILL to validated user processes
-    sig = signal.SIGKILL if force else signal.SIGTERM
     sig_name = "SIGKILL" if force else "SIGTERM"
-    signaled_procs: list[psutil.Process] = []
-    freed_ram = 0.0
-    freed_vram = 0.0
-    proc_meta: dict[int, tuple[float, float]] = {}
-
-    for pid, proc, ram_mib, vram_mib in targets:
-        try:
-            proc.send_signal(sig)
-            signaled_procs.append(proc)
-            proc_meta[pid] = (ram_mib, vram_mib)
-        except psutil.NoSuchProcess:
-            results.append({"pid": pid, "status": "already_exited", "reason": "Process already exited"})
-        except psutil.AccessDenied as exc:
-            results.append({"pid": pid, "status": "refused", "reason": f"Access denied: {exc}"})
-        except Exception as exc:
-            results.append({"pid": pid, "status": "error", "reason": str(exc)})
-
-    if signaled_procs:
-        gone, alive = psutil.wait_procs(signaled_procs, timeout=0.6)
-        for p in gone:
-            ram_m, vram_m = proc_meta.get(p.pid, (0.0, 0.0))
-            freed_ram += ram_m
-            freed_vram += vram_m
-            results.append({"pid": p.pid, "status": "terminated", "signal": sig_name})
-        for p in alive:
-            ram_m, vram_m = proc_meta.get(p.pid, (0.0, 0.0))
-            freed_ram += ram_m
-            freed_vram += vram_m
-            try:
-                is_zombie = p.status() == psutil.STATUS_ZOMBIE
-            except psutil.NoSuchProcess:
-                is_zombie = True
-            if is_zombie:
-                results.append({"pid": p.pid, "status": "terminated", "signal": sig_name})
-            else:
-                results.append(
-                    {
-                        "pid": p.pid,
-                        "status": "signaled",
-                        "signal": sig_name,
-                        "detail": "Signal delivered; process is still shutting down",
-                    }
-                )
-
+    signaled, failed = _signal_targets(targets, force)
+    gone, alive = psutil.wait_procs([target.proc for target in signaled], timeout=0.6)
     return {
         "ok": True,
         "signal": sig_name,
-        "freed_ram_mib_est": round(freed_ram, 1),
-        "freed_vram_mib_est": round(freed_vram, 1),
-        "results": results,
+        "freed_ram_mib_est": round(sum(target.ram_mib for target in signaled), 1),
+        "freed_vram_mib_est": round(sum(target.vram_mib for target in signaled), 1),
+        "results": [
+            *results,
+            *failed,
+            *(_signal_result(proc, True, sig_name) for proc in gone),
+            *(_signal_result(proc, False, sig_name) for proc in alive),
+        ],
     }
 
 

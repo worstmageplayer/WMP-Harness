@@ -2,7 +2,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .common import meta_dir, now_iso, write_json
+from ..atomic_files import write_json
+from .common import meta_dir, now_iso
 
 
 def meta_path(wb_name: str) -> Path:

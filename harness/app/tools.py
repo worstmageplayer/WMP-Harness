@@ -1,11 +1,12 @@
 import asyncio
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -16,6 +17,8 @@ from .config import OWN_FILE_PREFIX, WORKSPACE_DIR
 from .file_extract import MAX_UPLOAD_BYTES, decode_bytes, extract_text_from_bytes
 from .safe_files import read_bytes, write_bytes
 from .text_edit import replace_in_file
+
+logger = logging.getLogger(__name__)
 
 MAX_LISTED_FILES = 300
 _HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
@@ -604,10 +607,11 @@ async def _tool_web_search(query: str, max_results: int = 5) -> str:
     results: list[dict[str, str]] = []
     try:
         results = await asyncio.to_thread(_ddgs_sync, query, max_results)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Web search failed, trying the DuckDuckGo page: %s", exc)
         try:
             results = await _ddg_html_fallback(query, max_results)
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             return f"Web search failed: {exc}"
 
     if not results:
@@ -783,6 +787,50 @@ async def _tool_settings(name: str, arguments: dict[str, Any], context: dict[str
     return harness_settings.tool_result(result)
 
 
+def _text(arguments: dict[str, Any], key: str) -> str:
+    return str(arguments.get(key, ""))
+
+
+_SANDBOX_CALLS: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "sandbox_list_repos": lambda a: sandbox.list_repos(),
+    "sandbox_setup": lambda a: sandbox.setup_workbench(_text(a, "repo_path"), _text(a, "task_slug")),
+    "sandbox_list_files": lambda a: sandbox.sandbox_list_files(_text(a, "path"), _number(a.get("max_depth"), 2)),
+    "sandbox_read_file": lambda a: sandbox.sandbox_read_file(
+        _text(a, "path"), _number(a.get("start_line"), 1), _number(a.get("end_line"), 300)
+    ),
+    "sandbox_write_file": lambda a: sandbox.sandbox_write_file(_text(a, "path"), _text(a, "content")),
+    "sandbox_edit_file": lambda a: sandbox.sandbox_edit_file(
+        _text(a, "path"), _text(a, "old_text"), _text(a, "new_text"), _flag(a.get("replace_all"))
+    ),
+    "sandbox_handoff": lambda a: sandbox.sandbox_handoff(
+        _text(a, "repo_name"), _text(a, "summary"), _flag(a.get("tests_ran")), _text(a, "test_notes")
+    ),
+}
+
+
+async def _tool_harness_help(topic: str) -> str:
+    return harness_help.lookup(topic)
+
+
+_CALLS: dict[str, Callable[[dict[str, Any], Path | None, dict[str, Any]], Awaitable[str]]] = {
+    "harness_help": lambda a, ws, ctx: _tool_harness_help(_text(a, "topic")),
+    "harness_status": lambda a, ws, ctx: harness_help.status_text(str(a.get("part") or "overview"), ctx or None),
+    "get_settings": lambda a, ws, ctx: _tool_settings("get_settings", a, ctx),
+    "change_settings": lambda a, ws, ctx: _tool_settings("change_settings", a, ctx),
+    "save_preset": lambda a, ws, ctx: _tool_settings("save_preset", a, ctx),
+    "get_datetime": lambda a, ws, ctx: _tool_get_datetime(),
+    "web_search": lambda a, ws, ctx: _tool_web_search(_text(a, "query"), _number(a.get("max_results"), 5)),
+    "fetch_url": lambda a, ws, ctx: _tool_fetch_url(_text(a, "url")),
+    "run_python": lambda a, ws, ctx: _tool_run_python(_text(a, "code"), ws),
+    "workspace_list": lambda a, ws, ctx: _tool_workspace_list(ws),
+    "workspace_read": lambda a, ws, ctx: _tool_workspace_read(_text(a, "path"), ws),
+    "workspace_write": lambda a, ws, ctx: _tool_workspace_write(_text(a, "path"), _text(a, "content"), ws),
+    "workspace_edit": lambda a, ws, ctx: _tool_workspace_edit(
+        _text(a, "path"), _text(a, "old_text"), _text(a, "new_text"), _flag(a.get("replace_all")), ws
+    ),
+}
+
+
 async def execute_tool(
     name: str,
     arguments: dict[str, Any],
@@ -793,98 +841,20 @@ async def execute_tool(
     if enabled is not None and not is_enabled(name, enabled) and is_enabled(name, list(_TOOL_SCHEMAS)):
         return f"Error: the tool {name!r} is turned off in this chat, so nothing was run."
     try:
-        if name == "harness_help":
-            return harness_help.lookup(str(arguments.get("topic", "")))
-        if name == "harness_status":
-            return await harness_help.status_text(str(arguments.get("part") or "overview"), context)
-        if name in ("get_settings", "change_settings", "save_preset"):
-            return await _tool_settings(name, arguments, context or {})
-        if name == "get_datetime":
-            return await _tool_get_datetime()
-        if name == "web_search":
-            return await _tool_web_search(
-                query=str(arguments.get("query", "")),
-                max_results=_number(arguments.get("max_results"), 5),
-            )
-        if name == "fetch_url":
-            return await _tool_fetch_url(str(arguments.get("url", "")))
-        if name == "run_python":
-            return await _tool_run_python(str(arguments.get("code", "")), workspace)
-        if name == "workspace_list":
-            return await _tool_workspace_list(workspace)
-        if name == "workspace_read":
-            return await _tool_workspace_read(str(arguments.get("path", "")), workspace)
-        if name == "workspace_write":
-            return await _tool_workspace_write(
-                path=str(arguments.get("path", "")),
-                content=str(arguments.get("content", "")),
-                workspace=workspace,
-            )
-        if name == "workspace_edit":
-            return await _tool_workspace_edit(
-                path=str(arguments.get("path", "")),
-                old_text=str(arguments.get("old_text", "")),
-                new_text=str(arguments.get("new_text", "")),
-                replace_all=_flag(arguments.get("replace_all")),
-                workspace=workspace,
-            )
-        if name == "sandbox_list_repos":
-            res = await asyncio.to_thread(sandbox.list_repos)
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_setup":
-            res = await asyncio.to_thread(
-                sandbox.setup_workbench,
-                str(arguments.get("repo_path", "")),
-                str(arguments.get("task_slug", "")),
-            )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_list_files":
-            res = await asyncio.to_thread(
-                sandbox.sandbox_list_files,
-                str(arguments.get("path", "")),
-                _number(arguments.get("max_depth"), 2),
-            )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_read_file":
-            res = await asyncio.to_thread(
-                sandbox.sandbox_read_file,
-                str(arguments.get("path", "")),
-                _number(arguments.get("start_line"), 1),
-                _number(arguments.get("end_line"), 300),
-            )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_write_file":
-            res = await asyncio.to_thread(
-                sandbox.sandbox_write_file,
-                str(arguments.get("path", "")),
-                str(arguments.get("content", "")),
-            )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_edit_file":
-            res = await asyncio.to_thread(
-                sandbox.sandbox_edit_file,
-                str(arguments.get("path", "")),
-                str(arguments.get("old_text", "")),
-                str(arguments.get("new_text", "")),
-                _flag(arguments.get("replace_all")),
-            )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_shell":
-            res = await sandbox.sandbox_shell(
-                repo_name=str(arguments.get("repo_name", "")),
-                command=str(arguments.get("command", "")),
+        if name in _SANDBOX_CALLS:
+            result = await asyncio.to_thread(_SANDBOX_CALLS[name], arguments)
+        elif name == "sandbox_shell":
+            result = await sandbox.sandbox_shell(
+                repo_name=_text(arguments, "repo_name"),
+                command=_text(arguments, "command"),
                 timeout=_number(arguments.get("timeout"), 60),
             )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        if name == "sandbox_handoff":
-            res = await asyncio.to_thread(
-                sandbox.sandbox_handoff,
-                str(arguments.get("repo_name", "")),
-                str(arguments.get("summary", "")),
-                _flag(arguments.get("tests_ran")),
-                str(arguments.get("test_notes", "")),
-            )
-            return json.dumps(res, indent=2, ensure_ascii=False)
-        return f"Error: Unknown tool '{name}'"
+        elif name in _CALLS:
+            return await _CALLS[name](arguments, workspace, context or {})
+        else:
+            return f"Error: Unknown tool '{name}'"
+        return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as exc:
+        if not isinstance(exc, (OSError, ValueError, RuntimeError, sandbox.SandboxError)):
+            logger.exception("The tool %s failed", name)
         return f"Tool execution error ({name}): {exc}"

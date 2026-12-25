@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from typing import Any
 
 import psutil
@@ -11,6 +12,8 @@ from ..llm_client import get_llama_status
 from ..system_monitor import get_gpu_telemetry
 from .common import presets_list
 from .server import server_download
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -52,6 +55,7 @@ async def _running_download(models: dict[str, Any]) -> dict[str, Any] | None:
     try:
         progress = await server_download(models)
     except Exception:
+        logger.exception("Couldn't read the download progress")
         return None
     return progress if progress.get("active") else None
 

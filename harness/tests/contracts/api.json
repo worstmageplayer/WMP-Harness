@@ -14,6 +14,7 @@
      ]
     }
    ],
+   "keep_results": "...",
    "live": "...",
    "progress": "...",
    "results": "...",
@@ -330,6 +331,7 @@
    "download": "...",
    "gpu": {
     "available": "...",
+    "count": "...",
     "gpu_util_pct": "...",
     "name": "...",
     "power_limit_w": "...",
@@ -526,7 +528,8 @@
      "path": "...",
      "size": "..."
     }
-   ]
+   ],
+   "total": "..."
   },
   "PATCH /api/conversations/{id}": {
    "active_compaction": "...",
@@ -794,7 +797,8 @@
      "has_commits": "...",
      "head_sha": "...",
      "name": "...",
-     "path": "..."
+     "path": "...",
+     "problem": "..."
     }
    ],
    "secret_mask_patterns": "...",
@@ -839,7 +843,8 @@
       "has_commits": "...",
       "head_sha": "...",
       "name": "...",
-      "path": "..."
+      "path": "...",
+      "problem": "..."
      }
     ],
     "secret_mask_patterns": "...",

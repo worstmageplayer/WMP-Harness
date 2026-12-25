@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from contextlib import contextmanager
 from typing import Any, AsyncGenerator, Awaitable, Iterator
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel, Field
 from .. import activity, compare, harness_settings
 from .. import database as db
 from ..config import THINKING_LEVELS
+
+logger = logging.getLogger(__name__)
 
 EFFORT_PATTERN = "^(" + "|".join(THINKING_LEVELS) + ")$"
 HEARTBEAT_SECONDS = 5.0
@@ -86,6 +89,7 @@ async def patient(work: Awaitable[dict[str, Any]]) -> Response:
             try:
                 out = task.result()
             except Exception as exc:
+                logger.exception("A long request failed")
                 out = {"failed": 503, "detail": str(exc) or type(exc).__name__}
             yield json.dumps(out, ensure_ascii=False)
         finally:

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from typing import Any, AsyncGenerator
 
 from fastapi import APIRouter, Query
@@ -10,7 +11,6 @@ from ..docker_control import (
     ensure_api_key,
     estimate_max_context,
     get_container_status,
-    get_download_progress,
     read_env_settings,
     restart_llama,
     start_llama,
@@ -18,7 +18,10 @@ from ..docker_control import (
     stream_llama_logs,
     write_env_settings,
 )
+from ..download_progress import get_download_progress
 from .common import errors_as, event_stream, presets_list, refuse_while_comparing
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -82,6 +85,7 @@ async def _log_events(tail: int) -> AsyncGenerator[tuple[str, dict[str, Any]], N
             yield "log", {"line": line}
         yield "done", {"message": "Log stream ended"}
     except Exception as exc:
+        logger.exception("The log stream stopped")
         yield "error", {"message": str(exc)}
 
 

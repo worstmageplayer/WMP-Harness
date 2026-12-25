@@ -1,5 +1,8 @@
 import asyncio
+import logging
 from typing import Any, AsyncGenerator
+
+logger = logging.getLogger(__name__)
 
 Event = tuple[str, dict[str, Any]]
 
@@ -119,6 +122,7 @@ def start(run: Run, events: AsyncGenerator[Event, None]) -> None:
         except asyncio.CancelledError:
             pass
         except Exception as exc:
+            logger.exception("A reply stopped")
             run.publish(("error", {"message": str(exc)}))
 
     run.task = asyncio.create_task(_drive())

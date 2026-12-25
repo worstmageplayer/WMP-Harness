@@ -22,7 +22,6 @@ def _env_value(raw: str) -> str:
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
-    """Safely parse KEY=VALUE pairs from a dotenv file without external deps."""
     parsed: dict[str, str] = {}
     if not path.is_file():
         return parsed
@@ -48,14 +47,12 @@ def parse_env_file(path: Path) -> dict[str, str]:
 
 
 def load_env_values() -> dict[str, str]:
-    """Load values from .env (falling back to .env.example if .env is absent)."""
     if ENV_FILE.is_file():
         return parse_env_file(ENV_FILE)
     return parse_env_file(ENV_EXAMPLE_FILE)
 
 
 def get_env(key: str, default: str = "") -> str:
-    """Resolve config value with explicit OS environment taking precedence over .env."""
     if key in os.environ and os.environ[key] != "":
         return os.environ[key]
     env_vals = load_env_values()
@@ -65,7 +62,6 @@ def get_env(key: str, default: str = "") -> str:
 
 
 def get_env_preserve_empty(key: str, default: str = "") -> str:
-    """Resolve config value preserving explicit empty string in OS env or .env."""
     if key in os.environ:
         return os.environ[key]
     env_vals = load_env_values()
@@ -118,19 +114,6 @@ def get_runtime_config() -> dict[str, Any]:
         "llama_api_key": get_env("LLAMA_API_KEY"),
     }
 
-
-_INITIAL = get_runtime_config()
-
-LLAMA_PORT: int = _INITIAL["llama_port"]
-WEB_PORT: int = _INITIAL["web_port"]
-LLAMA_BASE_URL: str = _INITIAL["llama_base_url"]
-MODEL_ALIAS: str = _INITIAL["model_alias"]
-MODEL_REPO: str = _INITIAL["model_repo"]
-MODEL_QUANT: str = _INITIAL["model_quant"]
-CTX_SIZE: int = _INITIAL["ctx_size"]
-VRAM_FIT_TARGET_MIB: int = _INITIAL["vram_fit_target_mib"]
-CPU_THREADS: int = _INITIAL["cpu_threads"]
-IDLE_STOP_MINUTES: int = _INITIAL["idle_stop_minutes"]
 
 DATA_DIR = Path(get_env("DATA_DIR", str(PROJECT_ROOT / "data")))
 WORKSPACE_DIR = Path(get_env("WORKSPACE_DIR", str(DATA_DIR / "workspace")))

@@ -13,7 +13,7 @@ if str(HARNESS_DIR) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app import docker_control, model_library
+from app import docker_control, download_progress, model_library
 from app.main import app
 
 
@@ -218,29 +218,19 @@ class ModelSwitcherTests(unittest.TestCase):
         (blobs_dir / "oid_shard2").write_bytes(b"\x00" * 1000)
         (blobs_dir / "oid_shard1.downloadInProgress").write_bytes(b"\x00" * 500)
 
-        fake_tree = [
-            {
-                "type": "file",
-                "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-                "size": 2000,
-                "lfs": {"oid": "oid_shard1", "size": 2000},
-            },
-            {
-                "type": "file",
-                "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
-                "size": 1000,
-                "lfs": {"oid": "oid_shard2", "size": 1000},
-            },
+        fake_files = [
+            {"path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "oid": "oid_shard1", "size": 2000},
+            {"path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", "oid": "oid_shard2", "size": 1000},
         ]
 
-        docker_control._download_speed_samples.clear()
+        download_progress._meters.clear()
         with mock.patch.object(
-            docker_control,
-            "_fetch_hf_repo_tree",
-            new=mock.AsyncMock(return_value=fake_tree),
+            download_progress,
+            "_repo_files",
+            new=mock.AsyncMock(return_value=fake_files),
         ):
             prog = asyncio.run(
-                docker_control.get_download_progress(
+                download_progress.get_download_progress(
                     models_dir=self.models_dir,
                     model_repo="unsloth/Qwen4-35B-A3B-GGUF",
                     active_quant="UD-Q4_K_XL",
@@ -262,7 +252,7 @@ class ModelSwitcherTests(unittest.TestCase):
                 with self.subTest(name):
                     os.utime(part, (time.time() - age,) * 2)
                     prog = asyncio.run(
-                        docker_control.get_download_progress(
+                        download_progress.get_download_progress(
                             models_dir=self.models_dir, model_repo="unsloth/Qwen4-35B-A3B-GGUF", active_quant="UD-Q4_K_XL", skip_oids=skip
                         )
                     )
@@ -270,14 +260,14 @@ class ModelSwitcherTests(unittest.TestCase):
             os.utime(part)
 
         # Offline fallback when HF tree API returns None
-        docker_control._download_speed_samples.clear()
+        download_progress._meters.clear()
         with mock.patch.object(
-            docker_control,
-            "_fetch_hf_repo_tree",
+            download_progress,
+            "_repo_files",
             new=mock.AsyncMock(return_value=None),
         ):
             prog_offline = asyncio.run(
-                docker_control.get_download_progress(
+                download_progress.get_download_progress(
                     models_dir=self.models_dir,
                     model_repo="unsloth/Qwen4-35B-A3B-GGUF",
                     active_quant="UD-Q4_K_XL",

@@ -124,7 +124,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
 .icon { width: 18px; height: 18px; flex: none; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
-.btn, .btn-primary, .btn-ghost, .btn-sm, .btn-tiny, .btn-danger, .btn-danger-ghost, .btn-emerald,
+.btn, .btn-primary, .btn-ghost, .btn-sm, .btn-tiny, .btn-danger, .btn-danger-ghost,
 .btn-end, .btn-kill, .seg-btn, .stepper-btn, .ctx-chip, .copy-code-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--s2);
   height: var(--h-control); padding: 0 var(--s3);
@@ -138,7 +138,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .btn-danger, .btn.btn-danger { background: var(--bad); color: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); }
 @media (prefers-color-scheme: dark) { .btn-danger, .btn.btn-danger { color: #2a0f0c; } }
-.list .btn-primary, .list .btn-emerald, .section .btn-primary { height: var(--h-control); padding: 0 var(--s3); background: var(--raised); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
+.list .btn-primary, .section .btn-primary { height: var(--h-control); padding: 0 var(--s3); background: var(--raised); color: var(--text); box-shadow: var(--shadow); font-weight: 500; }
 .btn-danger-ghost, .btn-kill { color: var(--bad); }
 button:disabled, .btn:disabled, .btn-primary:disabled { opacity: .45; cursor: not-allowed; filter: none; }
 
@@ -186,8 +186,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 
 .meter { display: block; height: 6px; background: var(--sunken); box-shadow: var(--inset); border-radius: 3px; overflow: hidden; }
 .meter-fill, .bar-fill { display: block; height: 100%; background: var(--ctx-messages); }
-.bar-fill.metric-hot, .meter-fill.metric-hot, .bar-fill.warn { background: var(--warn); }
-.bar-fill.metric-crit, .meter-fill.metric-crit, .bar-fill.high { background: var(--bad); }
+.bar-fill.warn { background: var(--warn); }
+.bar-fill.high { background: var(--bad); }
 .meter-fill.bar-download { background: var(--accent); }
 .download-progress { display: flex; flex-direction: column; gap: var(--s1); margin: var(--s1) 0 var(--s2); }
 .download-progress-meta { font-size: 11.5px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -201,10 +201,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 }
 .logs-download-strip > span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .logs-download-meter { width: 140px; flex: none; }
-td.metric-hot { color: var(--warn); font-weight: 600; }
-td.metric-crit { color: var(--bad); font-weight: 600; }
 
-.badge, .risk-badge, .kernel-badge, .chip, .pattern-pill, .status-pill {
+.badge, .risk-badge, .kernel-badge, .chip, .pattern-pill {
   display: inline-flex; align-items: center; gap: var(--s1);
   height: 22px; padding: 0 var(--s2); border: 0; border-radius: 4px;
   font-size: 12px; color: var(--text-2); background: var(--tint); white-space: nowrap;
@@ -563,9 +561,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); padding: var(--s3) var(--s4); box-shadow: inset 0 1px 0 var(--line); }
 .modal-body .modal-foot { padding: var(--s3) 0 0; }
 .logs { flex: 1; min-height: 360px; max-height: none; border-radius: 0; background: #1c1c1b; color: #e4e4e0; }
-.breakdown, .compact-breakdown-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--sunken); }
-.ctx-seg { height: 100%; background: var(--text-2); }
-.ctx-seg + .ctx-seg { margin-left: 2px; }
 .legend-item { display: inline-flex; align-items: center; gap: var(--s1); font-size: 12px; color: var(--text-2); }
 .legend-swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--text-2); }
 
@@ -606,7 +601,6 @@ td.metric-crit { color: var(--bad); font-weight: 600; }
 .ctx-btn.danger .meter-fill { background: var(--bad); }
 
 .sb-dir-item .btn-danger-ghost, .sb-wb-actions .btn-danger-ghost { height: var(--h-control); padding: 0 var(--s1); box-shadow: none; background: transparent; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; font-weight: 400; }
-.table .status-pill { background: transparent; padding: 0; color: var(--text-2); }
 
 input[type="checkbox"], input[type="radio"] {
   appearance: none; -webkit-appearance: none; margin: 0; flex: none; cursor: pointer;

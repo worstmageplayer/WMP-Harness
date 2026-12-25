@@ -3,7 +3,6 @@ import logging
 import os
 import re
 import shutil
-import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any
 
 import aiosqlite
 
+from .atomic_files import replacing
 from .config import DATA_DIR, DB_PATH, PRESETS, WORKSPACE_DIR
 
 logger = logging.getLogger(__name__)
@@ -37,21 +37,11 @@ def make_private(path: Path, mode: int) -> None:
 
 
 def _copy_replace_writable(path: Path) -> None:
-    """Copy a readable file to a writable sibling temp file and atomically replace it."""
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        os.close(fd)
-        shutil.copyfile(path, tmp_path)
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with replacing(path) as tmp:
+        shutil.copyfile(path, tmp)
 
 
 def _ensure_writable_db(db_path: Path) -> None:
-    """Auto-heal a non-writable SQLite DB (e.g. root-owned from Docker) and its sidecars."""
     db_path = Path(db_path)
     if not db_path.is_file():
         return
@@ -459,7 +449,6 @@ async def save_compaction(
         db.row_factory = aiosqlite.Row
         await db.execute("PRAGMA foreign_keys=ON;")
 
-        # Union covered_message_ids with any currently active compaction(s) so chained compactions stay non-destructive
         active_cursor = await db.execute(
             """
             SELECT covered_message_ids_json FROM context_compactions
@@ -608,7 +597,6 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
 
 
 async def set_auto_title(conv_id: str, title: str) -> bool:
-    """Save a model-generated title unless the user named the chat in the meantime."""
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
             """

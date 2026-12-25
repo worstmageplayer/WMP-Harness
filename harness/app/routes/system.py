@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import signal
 
@@ -10,6 +11,8 @@ from ..config import PID_FILE
 from ..docker_control import get_container_status, stop_llama
 from ..system_monitor import ProtectedProcessError, get_processes, get_telemetry, terminate_pids
 from .common import errors_as
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -27,7 +30,7 @@ async def _stop_llama_or_give_up() -> None:
         if docker.get("running"):
             await asyncio.wait_for(stop_llama(), timeout=20.0)
     except Exception:
-        pass
+        logger.exception("Couldn't stop the model before closing")
 
 
 def _remove_own_pid_file() -> None:

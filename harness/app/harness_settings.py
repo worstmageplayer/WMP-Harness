@@ -2,6 +2,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import logging
 import re
 from typing import Any
 
@@ -9,6 +10,8 @@ from . import database as db
 from . import sandbox
 from .config import PRESETS, THINKING_LEVELS, TOOL_GROUPS
 from .docker_control import read_env_settings, write_env_settings
+
+logger = logging.getLogger(__name__)
 
 PARAM_KEYS = (
     "enable_thinking",
@@ -195,152 +198,165 @@ def _norm(raw_name: Any) -> str:
     return str(raw_name).strip().lower().replace("-", "_").replace(" ", "_")
 
 
+def _idle_label(minutes: int) -> str:
+    return "Never" if minutes == 0 else f"{minutes} min"
+
+
+class _Plan:
+    def __init__(self, presets: dict[str, Any], chat: dict[str, Any] | None, harness: dict[str, Any], source: str) -> None:
+        self.presets = presets
+        self.source = source
+        self.chat_before = chat
+        self.harness_before = harness
+        self.chat = copy.deepcopy(chat)
+        self.harness = copy.deepcopy(harness)
+        self.items: list[dict[str, Any]] = []
+
+    async def set(self, name: str, value: Any) -> None:
+        if name in ("preset", "thinking", "thinking_level", "system_prompt") or name in NUMBERS or name.startswith("tools."):
+            if self.chat is None:
+                raise SettingError("Chat settings need an open chat")
+            self._set_chat(name, value)
+        elif name == "default_preset":
+            self._set_default_preset(value)
+        elif name == "auto_titles":
+            self._replace("harness", name, name, "Auto chat titles", _bool(value), True)
+        elif name == "idle_stop_minutes":
+            self._set_idle_stop(value)
+        elif name in ("sandbox_add_folder", "sandbox_remove_folder"):
+            await self._set_folder(name, value)
+        else:
+            raise SettingError(f"Unknown setting {name!r}")
+
+    def _item(self, scope: str, name: str, label: str, old: Any, new: Any, confirm: bool, text: str = "") -> None:
+        if old != new:
+            fields = {"scope": scope, "name": name, "label": label, "old": _fmt(old), "new": _fmt(new)}
+            self.items.append({**fields, "confirm": confirm, "note": "", "text": text})
+
+    def _replace(self, scope: str, name: str, key: str, label: str, new: Any, confirm: bool, text: str = "") -> None:
+        values = self.chat if scope == "chat" else self.harness
+        self._item(scope, name, label, values[key], new, confirm, text)
+        values[key] = new
+
+    def _find_preset(self, value: Any) -> dict[str, Any]:
+        match = find_preset(self.presets, value)
+        if not match:
+            raise SettingError(f"Unknown preset {value!r}")
+        return match
+
+    def _set_chat(self, name: str, value: Any) -> None:
+        if name == "preset":
+            self._set_preset(value)
+        elif name == "thinking":
+            self._replace("chat", name, "enable_thinking", "Thinking", _bool(value), False)
+        elif name == "thinking_level":
+            level = str(value).strip().lower()
+            if level not in THINKING_LEVELS:
+                raise SettingError(f"Thinking level must be one of: {', '.join(THINKING_LEVELS)}")
+            self._replace("chat", name, "reasoning_effort", "Thinking level", level, False)
+        elif name == "system_prompt":
+            prompt = str(value).strip()
+            if not prompt:
+                raise SettingError("System prompt can't be empty")
+            self._replace("chat", name, name, "System prompt", prompt, True, text=prompt)
+        elif name in NUMBERS:
+            self._replace("chat", name, NUMBERS[name][0], NUMBERS[name][1], _number(name, value), False)
+        else:
+            self._set_tool_group(name, value)
+
+    def _set_preset(self, value: Any) -> None:
+        match = self._find_preset(value)
+        before = copy.deepcopy(self.chat)
+        old_preset = self.presets.get(before["preset"], {})
+        self.chat.update(preset_params(match))
+        if before["system_prompt"].strip() == str(old_preset.get("system_prompt", "")).strip():
+            self.chat["system_prompt"] = match["system_prompt"]
+        old_label = preset_label(old_preset) or before["preset"]
+        if old_preset.get("id") == match["id"] and before != self.chat:
+            old_label = f"{old_label} (modified)"
+        self._item("chat", "preset", "Preset", old_label, preset_label(match), True)
+
+    def _set_tool_group(self, name: str, value: Any) -> None:
+        group = name.split(".", 1)[1]
+        if group not in TOOL_GROUP_NAMES:
+            raise SettingError(f"Unknown tool group {group!r}")
+        on = _bool(value)
+        others = [g for g in self.chat["enabled_tools"] if g != group]
+        was = group in self.chat["enabled_tools"]
+        self._item("chat", name, TOOL_GROUP_NAMES[group], was, on, on)
+        if on != was:
+            self.chat["enabled_tools"] = [*others, group] if on else others
+
+    def _set_default_preset(self, value: Any) -> None:
+        match = self._find_preset(value)
+        old = self.harness["default_preset"]
+        self._item("harness", "default_preset", "Preset for new chats", preset_label(self.presets.get(old, {})) or old, preset_label(match), True)
+        self.harness["default_preset"] = match["id"]
+
+    def _set_idle_stop(self, value: Any) -> None:
+        try:
+            minutes = int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            minutes = None
+        if minutes not in IDLE_STOP_CHOICES:
+            raise SettingError("Idle stop must be 0, 15, 30 or 60 minutes")
+        old = self.harness["idle_stop_minutes"]
+        self._item("harness", "idle_stop_minutes", "Stop when idle", _idle_label(old), _idle_label(minutes), True)
+        self.harness["idle_stop_minutes"] = minutes
+
+    async def _set_folder(self, name: str, value: Any) -> None:
+        if self.source == "model" and (self.chat_before is None or "repo_sandbox" not in self.chat_before["enabled_tools"]):
+            raise SettingError("Turn on Repo sandbox for this chat first")
+        folder = str(value or "").strip()
+        if not folder:
+            raise SettingError("A folder path is required")
+        folders = self.harness["sandbox_folders"]
+        if name == "sandbox_remove_folder":
+            hit = next((f for f in folders if f.rstrip("/") == folder.rstrip("/")), None)
+            if not hit:
+                raise SettingError(f"{value!r} isn't a sandbox folder")
+            self.harness["sandbox_folders"] = [f for f in folders if f != hit]
+            self._item("harness", name, "Sandbox stops reading", "", hit, True)
+            return
+        info = await asyncio.to_thread(sandbox.classify_directory, folder)
+        if info["risk"] == "blocked":
+            raise SettingError("; ".join(info.get("reasons") or ["Folder is blocked"]))
+        if not info["exists"]:
+            raise SettingError(f"Folder {value!r} doesn't exist")
+        if info["risk"] == "warn":
+            raise SettingError("This is a risky folder. Ask the user to add it on the Sandbox page.")
+        if info["path"] not in folders:
+            self.harness["sandbox_folders"] = [*folders, info["path"]]
+            self._item("harness", name, "Sandbox can read", "", info["path"], True)
+
+    def before_and_after(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        before: dict[str, Any] = {}
+        after: dict[str, Any] = {}
+        if self.chat != self.chat_before:
+            before["chat"], after["chat"] = self.chat_before, self.chat
+        changed = [k for k, old in self.harness_before.items() if old != self.harness[k]]
+        if changed:
+            before["harness"] = {k: self.harness_before[k] for k in changed}
+            after["harness"] = {k: self.harness[k] for k in changed}
+        return before, after
+
+
 async def plan_changes(
     conv: dict[str, Any] | None,
     changes: dict[str, Any],
     source: str = "user",
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], list[str]]:
-    presets = await all_presets()
-    chat_before = await chat_snapshot(conv) if conv else None
-    harness_before = await harness_snapshot()
-    chat_after = copy.deepcopy(chat_before) if chat_before else None
-    harness_after = copy.deepcopy(harness_before)
-    items: list[dict[str, Any]] = []
+    plan = _Plan(await all_presets(), await chat_snapshot(conv) if conv else None, await harness_snapshot(), source)
     errors: list[str] = []
-
-    def item(scope: str, name: str, label: str, old: Any, new: Any, confirm: bool, note: str = "", text: str = "") -> None:
-        if old == new:
-            return
-        items.append(
-            {
-                "scope": scope,
-                "name": name,
-                "label": label,
-                "old": _fmt(old),
-                "new": _fmt(new),
-                "confirm": confirm,
-                "note": note,
-                "text": text,
-            }
-        )
-
-    ordered = sorted(changes.items(), key=lambda kv: _norm(kv[0]) != "preset")
-    for raw_name, value in ordered:
-        name = _norm(raw_name)
+    for raw_name, value in sorted(changes.items(), key=lambda kv: _norm(kv[0]) != "preset"):
         try:
-            if name in ("preset", "thinking", "thinking_level", "system_prompt") or name in NUMBERS or name.startswith("tools."):
-                if chat_after is None:
-                    raise SettingError("Chat settings need an open chat")
-                if name == "preset":
-                    match = find_preset(presets, value)
-                    if not match:
-                        raise SettingError(f"Unknown preset {value!r}")
-                    old_prompt = chat_after["system_prompt"]
-                    old_preset = presets.get(chat_after["preset"], {})
-                    snapshot_before = copy.deepcopy(chat_after)
-                    chat_after.update(preset_params(match))
-                    if old_prompt.strip() == str(old_preset.get("system_prompt", "")).strip():
-                        chat_after["system_prompt"] = match["system_prompt"]
-                    old_label = preset_label(old_preset) or chat_before["preset"]
-                    if old_preset.get("id") == match["id"] and snapshot_before != chat_after:
-                        old_label = f"{old_label} (modified)"
-                    item("chat", "preset", "Preset", old_label, preset_label(match), True)
-                elif name == "thinking":
-                    new = _bool(value)
-                    item("chat", name, "Thinking", chat_after["enable_thinking"], new, False)
-                    chat_after["enable_thinking"] = new
-                elif name == "thinking_level":
-                    new = str(value).strip().lower()
-                    if new not in THINKING_LEVELS:
-                        raise SettingError(f"Thinking level must be one of: {', '.join(THINKING_LEVELS)}")
-                    item("chat", name, "Thinking level", chat_after["reasoning_effort"], new, False)
-                    chat_after["reasoning_effort"] = new
-                elif name == "system_prompt":
-                    new = str(value).strip()
-                    if not new:
-                        raise SettingError("System prompt can't be empty")
-                    item("chat", name, "System prompt", chat_after["system_prompt"], new, True, text=new)
-                    chat_after["system_prompt"] = new
-                elif name in NUMBERS:
-                    key, label = NUMBERS[name][0], NUMBERS[name][1]
-                    new = _number(name, value)
-                    item("chat", name, label, chat_after[key], new, False)
-                    chat_after[key] = new
-                else:
-                    gid = name.split(".", 1)[1]
-                    if gid not in TOOL_GROUP_NAMES:
-                        raise SettingError(f"Unknown tool group {gid!r}")
-                    on = _bool(value)
-                    tools = list(chat_after["enabled_tools"])
-                    was = gid in tools
-                    if on and not was:
-                        tools.append(gid)
-                    if not on and was:
-                        tools.remove(gid)
-                    item("chat", name, TOOL_GROUP_NAMES[gid], was, on, on)
-                    chat_after["enabled_tools"] = tools
-            elif name == "default_preset":
-                match = find_preset(presets, value)
-                if not match:
-                    raise SettingError(f"Unknown preset {value!r}")
-                old_name = preset_label(presets.get(harness_after["default_preset"], {})) or harness_after["default_preset"]
-                item("harness", name, "Preset for new chats", old_name, preset_label(match), True)
-                harness_after["default_preset"] = match["id"]
-            elif name == "auto_titles":
-                new = _bool(value)
-                item("harness", name, "Auto chat titles", harness_after["auto_titles"], new, True)
-                harness_after["auto_titles"] = new
-            elif name == "idle_stop_minutes":
-                try:
-                    new = int(float(value))
-                except (TypeError, ValueError, OverflowError):
-                    raise SettingError("Idle stop must be 0, 15, 30 or 60 minutes")
-                if new not in IDLE_STOP_CHOICES:
-                    raise SettingError("Idle stop must be 0, 15, 30 or 60 minutes")
-                fmt = lambda m: "Never" if m == 0 else f"{m} min"
-                item("harness", name, "Stop when idle", fmt(harness_after[name]), fmt(new), True)
-                harness_after[name] = new
-            elif name in ("sandbox_add_folder", "sandbox_remove_folder"):
-                if source == "model" and (chat_before is None or "repo_sandbox" not in chat_before["enabled_tools"]):
-                    raise SettingError("Turn on Repo sandbox for this chat first")
-                if not str(value or "").strip():
-                    raise SettingError("A folder path is required")
-                folders = list(harness_after["sandbox_folders"])
-                if name == "sandbox_add_folder":
-                    info = await asyncio.to_thread(sandbox.classify_directory, str(value))
-                    if info["risk"] == "blocked":
-                        raise SettingError("; ".join(info.get("reasons") or ["Folder is blocked"]))
-                    if not info["exists"]:
-                        raise SettingError(f"Folder {value!r} doesn't exist")
-                    if info["risk"] == "warn":
-                        raise SettingError("This is a risky folder. Ask the user to add it on the Sandbox page.")
-                    if info["path"] not in folders:
-                        folders.append(info["path"])
-                        item("harness", name, "Sandbox can read", "", info["path"], True)
-                else:
-                    target = str(value).strip()
-                    hit = next((f for f in folders if f == target or f.rstrip("/") == target.rstrip("/")), None)
-                    if not hit:
-                        raise SettingError(f"{value!r} isn't a sandbox folder")
-                    folders.remove(hit)
-                    item("harness", name, "Sandbox stops reading", "", hit, True)
-                harness_after["sandbox_folders"] = folders
-            else:
-                raise SettingError(f"Unknown setting {raw_name!r}")
+            await plan.set(_norm(raw_name), value)
         except SettingError as exc:
             errors.append(f"{raw_name}: {exc}")
         except (TypeError, ValueError, OverflowError) as exc:
             errors.append(f"{raw_name}: invalid value ({exc})")
-
-    before: dict[str, Any] = {}
-    after: dict[str, Any] = {}
-    if chat_before is not None and chat_after != chat_before:
-        before["chat"], after["chat"] = chat_before, chat_after
-    harness_keys = [k for k in harness_before if harness_before[k] != harness_after[k]]
-    if harness_keys:
-        before["harness"] = {k: harness_before[k] for k in harness_keys}
-        after["harness"] = {k: harness_after[k] for k in harness_keys}
-    return before, after, items, errors
+    before, after = plan.before_and_after()
+    return before, after, plan.items, errors
 
 
 def _touched(before: dict[str, Any], after: dict[str, Any]) -> dict[str, list[str]]:
@@ -419,7 +435,7 @@ async def _write_all(change: dict[str, Any], target: dict[str, Any], current: di
             if "presets" in current:
                 await _write_presets(current["presets"])
         except Exception:
-            pass
+            logger.exception("Couldn't put the old settings back")
         if isinstance(exc, SettingError):
             raise
         raise SettingError(f"Couldn't save: {exc}") from exc

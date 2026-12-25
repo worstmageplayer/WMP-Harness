@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import platform
 import re
 import shutil
@@ -15,6 +16,8 @@ from .config import DATA_DIR, PRESETS, get_env, get_runtime_config
 from .docker_control import estimate_max_context, get_container_status, get_models_catalog, resolve_models_dir
 from .llm_client import get_llama_status
 from .system_monitor import get_gpu_telemetry, get_telemetry
+
+logger = logging.getLogger(__name__)
 
 GUIDE_PATH = Path(__file__).parent / "docs" / "harness-guide.md"
 
@@ -403,6 +406,7 @@ async def _sandbox(include_paths: bool = False) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(_sandbox_sync, include_paths)
     except Exception as exc:
+        logger.exception("Couldn't read the sandbox state")
         return {"error": str(exc)}
 
 
@@ -411,6 +415,7 @@ async def _presets() -> dict[str, Any]:
         presets = await harness_settings.all_presets()
         default_id = await db.get_app_setting("default_preset", "thinking")
     except Exception as exc:
+        logger.exception("Couldn't read the presets")
         return {"error": str(exc)}
     items = []
     for p in presets.values():

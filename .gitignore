@@ -9,3 +9,4 @@ __pycache__/
 .harness.pid
 .harness.log
 .harness.lock
+.wmp-tmp-*

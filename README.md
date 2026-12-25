@@ -156,6 +156,11 @@ This stops the host harness, runs `docker compose down`, and removes `~/.local/s
 docker compose --profile docker-web up -d --build
 ```
 
+This version is for chatting only. It can't start, stop, switch or download models, and the Python tool, the Repo sandbox, Compare and the process list of your computer don't work in it.
+
+### Updating llama.cpp and the Python packages
+Both are fixed to exact versions, so an update never happens by itself. To update llama.cpp, put the tag and digest of a newer `server-cuda-b…` build from [its package page](https://github.com/ggml-org/llama.cpp/pkgs/container/llama.cpp) in `docker-compose.yml` and restart the model. The Python packages are in `harness/requirements.txt`; `launch.sh` installs them again when that file changes.
+
 ### Troubleshooting NVIDIA GPU in Docker
 If `docker compose up` reports an NVIDIA runtime error:
 

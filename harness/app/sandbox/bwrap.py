@@ -156,7 +156,7 @@ def _probe_failure() -> str | None:
         res = subprocess.run(
             bwrap_command([true_bin]), capture_output=True, text=True, timeout=3.0, env={}, check=False
         )
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return f"bwrap namespace probe failed: {exc}"
     if res.returncode == 0:
         return None
@@ -170,7 +170,7 @@ def detect_bwrap() -> dict[str, Any]:
         return {**info, "reason": "bubblewrap (bwrap) binary not found in PATH."}
     try:
         info["version"] = _version(binary)
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return {**info, "reason": f"Failed to run bwrap --version: {exc}"}
     failure = _probe_failure()
     return {**info, "available": failure is None, "reason": failure}

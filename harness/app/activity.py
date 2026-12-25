@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from contextlib import contextmanager
 from typing import Iterator
@@ -7,6 +8,8 @@ from . import compare
 from .config import get_runtime_config
 from .docker_control import get_container_status, stop_llama
 from .llm_client import get_llama_status, get_llama_usage
+
+logger = logging.getLogger(__name__)
 
 CHECK_SECONDS = 30.0
 
@@ -80,4 +83,4 @@ async def watch() -> None:
         try:
             await stop_if_idle()
         except Exception:
-            continue
+            logger.exception("Couldn't check if the model is idle")
