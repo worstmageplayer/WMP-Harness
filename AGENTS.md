@@ -29,7 +29,7 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
   - `docker_control.py` drives the docker CLI, writes `.env`, scans the model cache and estimates max context.
   - `sandbox/` handles the repo sandbox. The rest of the app only uses what `sandbox/__init__.py` lists.
     - `policy.py` has the whitelist and the blocked folders, `secret_files.py` decides what counts as a secret, and `paths.py` checks every path the model reads or writes.
-    - `bwrap.py` builds the bwrap command, `mounts.py` the read-only folders with their secrets masked, `shell_rules.py` the command filter, and `runner.py` runs Python and shell commands.
+    - `bwrap.py` builds the bwrap command and its memory, process and disk limits, `mounts.py` the read-only folders with their secrets masked, `shell_rules.py` the command filter, and `runner.py` runs Python and shell commands.
     - `git.py` runs git, `clone.py` sets up and updates a workbench on a `wmp/<slug>` branch, `workbenches.py` lists and prunes them, `review.py` copies the branch into a clean repo to look at, `handoff.py` describes the work and `merge.py` merges it.
   - `page_guard.py` keeps other websites out, and `web_fetch.py` downloads web pages and pictures without reaching this computer or the home network. Use it for every address the model or a page can choose.
   - `tools.py` has the agent tools; `text_edit.py` is the find-and-replace behind both edit tools, and `safe_files.py` opens files without following links.
@@ -79,6 +79,8 @@ The app binds to `127.0.0.1` only and has **no authentication**, by design. It r
 The model can write anything inside a workbench, including `.git`, so git must never run on a workbench outside bwrap. A repo's own `.git/config` can name programs too, so git doesn't run on the user's repos outside bwrap either. Always go through `git_run` in `sandbox/git.py`, which runs in bwrap, read-only for the user's repos unless `writable` is set, and turns off hooks everywhere. Bring commits into the user's repo as a bundle, as `_import_commit` in `sandbox/merge.py` does.
 
 What the user reviews is built in a clean repo (`sandbox/review.py`), never in the workbench, because the model controls the workbench's git config and attributes. A merge names the commit that was shown.
+
+`execute_tool` only runs tools the chat has turned on. Once a chat has read private files, `agent.py` asks before a web tool runs, so a new tool that reads the user's files belongs in `PRIVATE_TOOLS` and one that goes online in `WEB_TOOLS` (`tools.py`).
 
 The model's own programs run next to the file tools, so a path can change between a check and its use. Read and write files the model can reach through `safe_files.py`, which refuses links and anything that isn't a regular file.
 

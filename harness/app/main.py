@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import activity, compare, runs, trash
 from . import database as db
+from .config import ENV_FILE
 from .docker_control import cancel_image_download, ensure_api_key
 from .page_guard import PageGuard
 from .routes import ROUTERS
@@ -20,6 +21,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 async def lifespan(_app: FastAPI):
     with suppress(OSError):
         ensure_api_key()
+    if ENV_FILE.is_file():
+        db.make_private(ENV_FILE, 0o600)
     await db.init_db()
     trash.clear()
     activity.touch()

@@ -1,14 +1,16 @@
 import io
 import shutil
-import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from .capped import TooMuchOutput, run_capped
+
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_ATTACHMENT_CHARS = 200_000
+MAX_UNPACKED_BYTES = 50_000_000
 
 _BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff", ".tif", ".avif", ".heic",
@@ -45,11 +47,12 @@ def _extract_pdf_pdftotext(data: bytes) -> tuple[str, int]:
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=True) as tmp:
         tmp.write(data)
         tmp.flush()
-        proc = subprocess.run(
-            [pdftotext, "-enc", "UTF-8", tmp.name, "-"],
-            capture_output=True,
-            timeout=60,
-        )
+        try:
+            proc = run_capped(
+                [pdftotext, "-enc", "UTF-8", tmp.name, "-"], limit=MAX_UNPACKED_BYTES, timeout=60.0, clip=True
+            )
+        except TooMuchOutput as exc:
+            raise ValueError(f"Could not read PDF: {exc}") from exc
 
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
@@ -91,10 +94,14 @@ def _extract_pdf_pypdf(data: bytes) -> tuple[str, int]:
             text = (reader.pages[0].extract_text() or "").strip() if page_count == 1 else ""
         else:
             parts = []
+            length = 0
             for idx, page in enumerate(reader.pages, start=1):
                 cleaned = (page.extract_text() or "").strip()
                 if cleaned:
                     parts.append(f"--- Page {idx} ---\n{cleaned}")
+                    length += len(cleaned)
+                if length > MAX_UNPACKED_BYTES:
+                    break
             text = "\n\n".join(parts)
         return text, page_count
     except ValueError:
@@ -109,12 +116,20 @@ def _extract_pdf(data: bytes) -> tuple[str, int]:
     return _extract_pdf_pypdf(data)
 
 
+def _read_member(archive: zipfile.ZipFile, name: str) -> bytes:
+    with archive.open(name) as fh:
+        data = fh.read(MAX_UNPACKED_BYTES + 1)
+    if len(data) > MAX_UNPACKED_BYTES:
+        raise ValueError(f"The document's text is larger than {MAX_UNPACKED_BYTES // 1_000_000} MB.")
+    return data
+
+
 def _extract_docx(data: bytes) -> str:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             if "word/document.xml" not in zf.namelist():
                 raise ValueError("Invalid DOCX file: missing word/document.xml.")
-            xml_bytes = zf.read("word/document.xml")
+            xml_bytes = _read_member(zf, "word/document.xml")
     except zipfile.BadZipFile as exc:
         raise ValueError("Could not read DOCX file: invalid archive.") from exc
 
@@ -134,7 +149,7 @@ def _extract_odt(data: bytes) -> str:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             if "content.xml" not in zf.namelist():
                 raise ValueError("Invalid ODT file: missing content.xml.")
-            xml_bytes = zf.read("content.xml")
+            xml_bytes = _read_member(zf, "content.xml")
     except zipfile.BadZipFile as exc:
         raise ValueError("Could not read ODT file: invalid archive.") from exc
 

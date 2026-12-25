@@ -19,6 +19,13 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def make_private(path: Path, mode: int) -> None:
+    try:
+        path.chmod(mode)
+    except OSError as exc:
+        logger.warning("Couldn't make %s private: %s", path, exc)
+
+
 def _copy_replace_writable(path: Path) -> None:
     """Copy a readable file to a writable sibling temp file and atomically replace it."""
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -26,7 +33,7 @@ def _copy_replace_writable(path: Path) -> None:
     try:
         os.close(fd)
         shutil.copyfile(path, tmp_path)
-        os.chmod(tmp_path, 0o644)
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)
     except Exception:
         tmp_path.unlink(missing_ok=True)
@@ -97,6 +104,7 @@ def _ensure_writable_db(db_path: Path) -> None:
 
 async def init_db() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    make_private(DATA_DIR, 0o700)
     WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
     _ensure_writable_db(DB_PATH)
     async with aiosqlite.connect(DB_PATH) as db:

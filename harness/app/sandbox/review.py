@@ -21,8 +21,8 @@ class Review(NamedTuple):
     base: str
     commit: str
 
-    def git(self, *args: str) -> str:
-        res = git_run(self.folder, *args, source_repo=self.source_repo, timeout=120.0)
+    def git(self, *args: str, clip: int | None = None) -> str:
+        res = git_run(self.folder, *args, source_repo=self.source_repo, timeout=120.0, clip=clip)
         if res.returncode != 0:
             raise SandboxError(f"The changes couldn't be read: {res.stderr.strip()}")
         return res.stdout

@@ -82,7 +82,7 @@ def _describe_handoff(
             "commands": build_handoff_commands(source_repo, _export(review, workbench.name), target, review.commit),
         }
         if with_diff:
-            shown["diff"] = review.git(*DIFF, changes)
+            shown["diff"] = review.git(*DIFF, changes, clip=4 * MAX_DIFF_CHARS + 4)
     return {
         "repo_name": workbench.name,
         "source_repo": str(source_repo),

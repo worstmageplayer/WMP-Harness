@@ -1,11 +1,13 @@
 import asyncio
+import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
 from .. import config
-from .bwrap import bwrap_command, refuse_if_not_started, with_limits
+from .bwrap import bwrap_command, in_scope, refuse_if_not_started, with_limits
 from .common import SandboxUnavailableError, resolved
 from .git import ensure_own_files
 from .meta import touch_meta
@@ -18,6 +20,9 @@ MAX_SHELL_STDOUT = 16000
 MAX_SHELL_STDERR = 6000
 MAX_PYTHON_STDOUT = 10000
 MAX_PYTHON_STDERR = 4000
+WORKSPACE_DISK_MB = 4096
+EXTRA_DISK_BYTES = 256 * 1024 * 1024
+DISK_CHECK_SECONDS = 1.0
 
 
 def clip(text: str, limit: int) -> str:
@@ -69,14 +74,41 @@ def build_shell_bwrap_cmd(
     )
 
 
-async def _run(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str) -> tuple[int, str, str]:
+def folder_bytes(folder: Path) -> int:
+    total = 0
+    for dirpath, _, filenames in os.walk(folder, followlinks=False):
+        for name in filenames:
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+async def _stop_when_full(proc: asyncio.subprocess.Process, folder: Path, limit_mb: int) -> bool:
+    start = await asyncio.to_thread(folder_bytes, folder)
+    limit = max(start, limit_mb * 1024 * 1024) + EXTRA_DISK_BYTES
+    pause = DISK_CHECK_SECONDS
+    while proc.returncode is None:
+        await asyncio.sleep(pause)
+        began = time.monotonic()
+        if await asyncio.to_thread(folder_bytes, folder) > limit:
+            proc.kill()
+            return True
+        pause = max(DISK_CHECK_SECONDS, 5 * (time.monotonic() - began))
+    return False
+
+
+async def _run(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str, disk_mb: int) -> tuple[int, str, str]:
+    cmd, env = await asyncio.to_thread(in_scope, cmd)
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(cwd),
-        env={},
+        env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    disk = asyncio.create_task(_stop_when_full(proc, cwd, disk_mb))
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
@@ -87,6 +119,11 @@ async def _run(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str) -> t
         proc.kill()
         await proc.wait()
         raise
+    finally:
+        filled = disk.done() and not disk.cancelled() and disk.exception() is None and disk.result()
+        disk.cancel()
+    if filled:
+        raise OSError("The command was stopped because it wrote too much to the disk. Delete what isn't needed.")
 
     returncode = int(proc.returncode or 0)
     stdout = stdout_b.decode("utf-8", errors="replace")
@@ -116,7 +153,7 @@ async def run_python_sandboxed(
     try:
         cmd = build_python_bwrap_cmd(script_path, workspace_dir=ws_dir, timeout=timeout)
         returncode, stdout, stderr = await _run(
-            cmd, ws_dir, float(timeout), f"Python execution timed out after {timeout} seconds."
+            cmd, ws_dir, float(timeout), f"Python execution timed out after {timeout} seconds.", WORKSPACE_DISK_MB
         )
         return {"exit_code": returncode, "stdout": clip(stdout, MAX_PYTHON_STDOUT), "stderr": clip(stderr, MAX_PYTHON_STDERR)}
     finally:
@@ -139,7 +176,11 @@ async def sandbox_shell(repo_name: str, command: str, timeout: int = 60) -> dict
     cmd = build_shell_bwrap_cmd(wb_repo, command, timeout=clamped_timeout)
 
     returncode, stdout, stderr = await _run(
-        cmd, wb_repo, float(clamped_timeout + 2), f"Sandbox shell command timed out after {clamped_timeout}s."
+        cmd,
+        wb_repo,
+        float(clamped_timeout + 2),
+        f"Sandbox shell command timed out after {clamped_timeout}s.",
+        load_policy()["max_workbench_mb"],
     )
     touch_meta(wb_repo.name)
     return {

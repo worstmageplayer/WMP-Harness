@@ -4,12 +4,14 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .bwrap import bwrap_command, refuse_if_not_started
-from .common import SandboxUnavailableError, is_within, meta_dir, resolved, workbench_root, write_json
+from ..capped import TooMuchOutput, run_capped
+from .bwrap import bwrap_command, refuse_if_not_started, with_limits
+from .common import SandboxError, SandboxUnavailableError, is_within, meta_dir, resolved, workbench_root, write_json
 from .meta import load_meta, meta_path
 from .mounts import readonly_mount_args
 from .secret_files import git_config_has_credentials
 
+MAX_OUTPUT_BYTES = 64_000_000
 SAFE_GIT_FLAGS = (
     "-c",
     "core.fsmonitor=false",
@@ -93,21 +95,27 @@ def _own_mount_args(repo: Path, writable: bool) -> list[str]:
 
 
 def _run_in_sandbox(
-    folder: Path, argv: list[str], mounts: list[str], timeout: float, stdout: Any = subprocess.PIPE
+    folder: Path,
+    argv: list[str],
+    mounts: list[str],
+    timeout: float,
+    stdout: Any = subprocess.PIPE,
+    clip: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    res = subprocess.run(
-        bwrap_command(argv, mounts=mounts, env={**_git_env(), "PATH": "/usr/bin:/bin"}, cwd=folder),
-        stdin=subprocess.DEVNULL,
-        stdout=stdout,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-        timeout=timeout,
-        env={},
-        check=False,
-    )
-    refuse_if_not_started(res.returncode, res.stderr)
-    return res
+    try:
+        res = run_capped(
+            bwrap_command(with_limits(argv), mounts=mounts, env={**_git_env(), "PATH": "/usr/bin:/bin"}, cwd=folder),
+            limit=clip or MAX_OUTPUT_BYTES,
+            timeout=timeout,
+            clip=clip is not None,
+            stdout=stdout,
+            env={},
+        )
+    except TooMuchOutput as exc:
+        raise SandboxError(f"git was stopped: {exc}") from exc
+    out, err = (part.decode("utf-8", errors="replace") for part in (res.stdout, res.stderr))
+    refuse_if_not_started(res.returncode, err)
+    return subprocess.CompletedProcess(argv, res.returncode, out, err)
 
 
 def run_in_workbench(
@@ -116,9 +124,10 @@ def run_in_workbench(
     source_repo: Path | None = None,
     timeout: float = 30.0,
     stdout: Any = subprocess.PIPE,
+    clip: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     source_mounts = _source_mount_args(source_repo) if source_repo else []
-    return _run_in_sandbox(repo_dir, argv, [*source_mounts, "--bind", str(repo_dir), str(repo_dir)], timeout, stdout)
+    return _run_in_sandbox(repo_dir, argv, [*source_mounts, "--bind", str(repo_dir), str(repo_dir)], timeout, stdout, clip)
 
 
 def ensure_own_files(wb_repo: Path) -> None:
@@ -145,6 +154,7 @@ def git_run(
     stdout: Any = subprocess.PIPE,
     writable: bool = False,
     readable: Path | None = None,
+    clip: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     repo = resolved(repo_dir)
     if is_within(repo, workbench_root()):
@@ -156,11 +166,12 @@ def git_run(
             source_repo=source_repo,
             timeout=timeout,
             stdout=stdout,
+            clip=clip,
         )
     mounts = _own_mount_args(repo, writable)
     if readable:
         mounts.extend(["--ro-bind", str(readable), str(readable)])
-    return _run_in_sandbox(repo, ["git", *SAFE_GIT_FLAGS, *args], mounts, timeout, stdout)
+    return _run_in_sandbox(repo, ["git", *SAFE_GIT_FLAGS, *args], mounts, timeout, stdout, clip)
 
 
 def identity_args(repo_dir: Path) -> list[str]:
