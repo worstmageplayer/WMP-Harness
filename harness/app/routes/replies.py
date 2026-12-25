@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Iterator, Literal, NamedTuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -10,7 +10,7 @@ from .. import harness_settings, history, runs
 from ..agent import AgentTurn
 from ..config import MAX_TOOL_STEPS, get_runtime_config
 from ..llm_client import get_llama_status, nearest_effort
-from ..tools import get_enabled_tool_schemas
+from ..tools import event_read_private_files, get_enabled_tool_schemas
 from .common import EFFORT_PATTERN, AttachmentItem, conv_or_404, errors_as, event_stream, refuse_while_comparing
 
 router = APIRouter()
@@ -47,6 +47,11 @@ class ChatRequest(GenerationParams):
     attachments: list[AttachmentItem] = Field(default_factory=list)
 
 
+class WebAnswerReq(BaseModel):
+    id: str
+    answer: Literal["once", "chat", "no"]
+
+
 class TurnSettings(NamedTuple):
     preset: dict[str, Any]
     system_prompt: str
@@ -67,9 +72,12 @@ async def _turn_settings(conv: dict[str, Any], req: GenerationParams) -> TurnSet
 
 def _tool_context(conv: dict[str, Any], req: GenerationParams, turn: TurnSettings) -> dict[str, Any]:
     messages = conv.get("messages") or []
+    attached = any(m.get("attachments") for m in messages)
+    past = [event for m in messages for event in m.get("tool_events") or []]
     return {
         "conv_id": conv["id"],
-        "untrusted_input": any(m.get("attachments") for m in messages),
+        "untrusted_input": attached or any(harness_settings.taints(event["name"]) for event in past),
+        "private_input": attached or any(event_read_private_files(event) for event in past),
         "events": [],
         "preset": req.preset,
         "preset_name": harness_settings.preset_label(turn.preset),
@@ -197,3 +205,11 @@ async def api_follow_reply(conv_id: str):
 @router.post("/api/conversations/{conv_id}/stop")
 async def api_stop_reply(conv_id: str):
     return {"stopped": await runs.stop(conv_id)}
+
+
+@router.post("/api/conversations/{conv_id}/web-answer")
+async def api_web_answer(conv_id: str, req: WebAnswerReq):
+    run = runs.get(conv_id)
+    if run is None or not run.answer(req.id, req.answer):
+        raise HTTPException(status_code=409, detail="This request isn't waiting any more")
+    return {"answer": req.answer}

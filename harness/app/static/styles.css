@@ -782,6 +782,7 @@ input[type="checkbox"].switch:not(:checked), .tool-toggle input[type="checkbox"]
 .settings-card { background: var(--raised); box-shadow: var(--shadow); border-radius: var(--r); padding: var(--s3); margin-top: var(--s3); display: grid; gap: var(--s2); }
 .sc-items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
 .sc-item { display: grid; grid-template-columns: minmax(96px, 2fr) minmax(0, 3fr); gap: var(--s3); align-items: baseline; font-size: var(--fs-control); }
+.web-request-title { font-weight: 500; font-size: var(--fs-control); }
 .sc-text { grid-column: 1 / -1; max-height: 240px; overflow: auto; padding: var(--s2) var(--s3); background: var(--sunken); box-shadow: var(--inset); border-radius: var(--r); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
 .sc-label { color: var(--text-2); }
 .sc-diff { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }

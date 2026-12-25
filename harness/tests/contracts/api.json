@@ -2287,6 +2287,18 @@
    }
   },
   "POST /api/conversations/{conv_id}/stop": {},
+  "POST /api/conversations/{conv_id}/web-answer": {
+   "body": {
+    "answer": {
+     "required": true,
+     "type": "string"
+    },
+    "id": {
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
   "POST /api/docker/restart": {},
   "POST /api/docker/start": {},
   "POST /api/docker/stop": {},

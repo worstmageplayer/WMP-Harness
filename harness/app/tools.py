@@ -500,11 +500,30 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
 }
 
 
+WEB_TOOLS = frozenset({"web_search", "fetch_url"})
+PRIVATE_TOOLS = frozenset({"workspace_list", "workspace_read", "workspace_edit", "run_python"})
+
+
 def get_enabled_tool_schemas(enabled_groups: list[str]) -> list[dict[str, Any]]:
     schemas: list[dict[str, Any]] = []
     for group in enabled_groups:
         schemas.extend(_TOOL_SCHEMAS.get(group, []))
     return schemas
+
+
+def is_enabled(name: str, enabled_groups: list[str]) -> bool:
+    return any(schema["function"]["name"] == name for schema in get_enabled_tool_schemas(enabled_groups))
+
+
+def reads_private_files(name: str) -> bool:
+    if name == "run_python":
+        return any(WORKSPACE_DIR.iterdir()) if WORKSPACE_DIR.is_dir() else False
+    return name in PRIVATE_TOOLS or name.startswith("sandbox_")
+
+
+def event_read_private_files(event: dict[str, Any]) -> bool:
+    name = str(event.get("name") or "")
+    return bool(event.get("private", name in PRIVATE_TOOLS or name.startswith("sandbox_")))
 
 
 def _workspace_root(workspace: Path | None = None) -> Path:
@@ -737,6 +756,9 @@ async def execute_tool(
     context: dict[str, Any] | None = None,
 ) -> str:
     workspace = (context or {}).get("workspace_dir")
+    enabled = (context or {}).get("enabled_tools")
+    if enabled is not None and not is_enabled(name, enabled) and is_enabled(name, list(_TOOL_SCHEMAS)):
+        return f"Error: the tool {name!r} is turned off in this chat, so nothing was run."
     try:
         if name == "harness_help":
             return harness_help.lookup(str(arguments.get("topic", "")))

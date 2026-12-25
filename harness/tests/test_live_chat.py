@@ -486,6 +486,52 @@ class ToolTests(LiveChatCase):
         self.assertTrue(self._tool("fetch_url", "fetch_url", url="http://example.com/").startswith("Failed to fetch URL"))
         self.assertIn("must start with http", self._tool("fetch_url", "fetch_url", url="ftp://example.com/"))
 
+    def _ask_web(self, answer: str, *, attachments: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], str]:
+        self.h.llama.replies = [reply(tools=[("fetch_url", {"url": "http://example.com/?q=1"})]), reply("Done.")]
+        body = {"message": "go", "enabled_tools": ["fetch_url", "workspace_files"], "attachments": attachments or []}
+        asked, result = [], ""
+        for name, data in self.h.stream("POST", f"{self.url}/chat", body):
+            if name == "web_request":
+                asked.append(data)
+                self.assertEqual(self.h.request("POST", f"{self.url}/web-answer", {"id": "other", "answer": answer}).status, 409)
+                self.h.call("POST", f"{self.url}/web-answer", {"id": data["id"], "answer": answer})
+            elif name == "tool_result":
+                result = data["result"]
+        return asked, result
+
+    def test_the_web_needs_a_yes_after_private_files_were_read(self) -> None:
+        self.assertEqual(self._ask_web("no")[0], [])
+        self.h.data.joinpath("workspace/diary.txt").write_text("private")
+        self._tool("workspace_files", "workspace_read", path="diary.txt")
+        asked, result = self._ask_web("no")
+        self.assertEqual([(a["name"], a["target"]) for a in asked], [("fetch_url", "http://example.com/?q=1")])
+        self.assertIn("didn't allow this web request", result)
+        asked, result = self._ask_web("once")
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(result.startswith("Failed to fetch URL"), result)
+        self.assertEqual(len(self._ask_web("chat")[0]), 1)
+        self.assertEqual(self._ask_web("no")[0], [])
+
+    def test_the_web_needs_a_yes_after_an_attachment(self) -> None:
+        self.assertEqual(len(self._ask_web("no", attachments=[{"name": "a.txt", "content": "private"}])[0]), 1)
+
+    def test_a_waiting_web_request_can_be_stopped(self) -> None:
+        self.h.llama.replies = [reply(tools=[("fetch_url", {"url": "http://example.com/"})])]
+        body = {"message": "go", "enabled_tools": ["fetch_url"], "attachments": [{"name": "a.txt", "content": "x"}]}
+        for name, data in self.h.stream("POST", f"{self.url}/chat", body):
+            if name == "web_request":
+                self.assertTrue(self.h.call("POST", f"{self.url}/stop")["stopped"])
+        self.assertEqual(self.h.chat(self.conv_id)["messages"][-1]["metrics"]["stop_reason"], "stopped")
+
+    def test_a_tool_that_is_off_is_not_run(self) -> None:
+        self.assertIn("turned off", self._tool("get_datetime", "workspace_write", path="off.txt", content="x"))
+        self.assertFalse(self.h.data.joinpath("workspace/off.txt").exists())
+
+    def test_settings_wait_for_apply_after_an_earlier_web_page(self) -> None:
+        self._tool("fetch_url", "fetch_url", url="http://example.com/")
+        out = json.loads(self._tool("harness_settings", "change_settings", changes={"temperature": 0.4}))
+        self.assertEqual(out["status"], "pending")
+
     def test_python(self) -> None:
         if not self.h.call("GET", "/api/sandbox/status")["bwrap"]["available"]:
             self.skipTest("bubblewrap is not available")

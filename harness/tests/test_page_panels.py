@@ -182,7 +182,7 @@ class SandboxViewTests(PageCase):
         self.say("no web")
         self.assertFalse({"web_search", "fetch_url"} & {tool["function"]["name"] for tool in self.h.llama.requests[0]["tools"]})
         if self.h.call("GET", "/api/sandbox/status")["bwrap"]["available"]:
-            self.h.run_tool(self.chats()[0]["id"], "sandbox", "sandbox_setup", {"repo_path": str(repo)})
+            self.h.run_tool(self.chats()[0]["id"], "repo_sandbox", "sandbox_setup", {"repo_path": str(repo)})
             self.page.click("#tab-btn-workbench")
             self.page.wait_visible("#drawer-workbench-list", "shop")
             self.page.click("#nav-sandbox")

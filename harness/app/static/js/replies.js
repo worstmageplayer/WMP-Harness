@@ -115,7 +115,7 @@ export async function streamTurn(open, assistantEl, seedContent = "") {
   renderConversationList();
   const role = assistantEl.querySelector(".msg-role");
   if (role && !role.textContent) role.textContent = getActiveModelLabel();
-  const reply = new LiveReply(assistantEl, seedContent);
+  const reply = new LiveReply(assistantEl, turn.convId, seedContent);
   setStreaming(true);
 
   let rejected = false;

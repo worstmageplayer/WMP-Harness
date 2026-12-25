@@ -18,6 +18,7 @@ import {
 } from "./messages.js";
 import { refreshChatParams } from "./params.js";
 import { fetchSandboxStatus } from "./sandbox.js";
+import { putWebRequest, settleWebRequests } from "./web-request.js";
 
 const EVENTS = {
   status(reply, data) {
@@ -46,6 +47,15 @@ const EVENTS = {
   tool_result(reply, data) {
     reply.addToolResult(data);
   },
+  web_request(reply, data) {
+    reply.setPhase("Waiting for you");
+    putWebRequest(reply.cards, reply.convId, data);
+    scrollToBottom();
+  },
+  web_answer(reply, data) {
+    settleWebRequests(reply.cards, data.id, data.answer);
+    reply.setPhase("Running web request");
+  },
   settings_change(reply, data) {
     state.settingChanges[data.id] ||= data;
     putSettingsCard(reply.cards, state.settingChanges[data.id]);
@@ -69,8 +79,9 @@ const EVENTS = {
 };
 
 export class LiveReply {
-  constructor(el, seedContent) {
+  constructor(el, convId, seedContent) {
     this.el = el;
+    this.convId = convId;
     this.work = el.querySelector(".work");
     this.timeline = this.work.querySelector(".tl");
     this.peek = el.querySelector(".peek");
@@ -261,6 +272,7 @@ export class LiveReply {
     const metrics = this.metrics || {};
     const id = this.el.dataset.messageId;
     this.endThought();
+    settleWebRequests(this.cards);
     this.el.messageContent = this.content;
     this.peek.classList.add("hidden");
     setWorkSummary(this.work, metrics);

@@ -121,6 +121,28 @@ class MessageTests(PageCase):
         self.page.click("#tab-btn-workspace")
         self.page.wait_visible("#workspace-list", "steps.txt")
 
+    def test_a_web_request_after_reading_files_waits_for_an_answer(self) -> None:
+        note = self.h.data / "workspace" / "note.txt"
+        note.parent.mkdir(exist_ok=True)
+        note.write_text("private")
+        self.addCleanup(note.unlink)
+        steps = [reply(tools=[("workspace_read", {"path": "note.txt"})]), reply(tools=[("web_search", {"query": "cat facts"})])]
+        for button, status in (("Don't allow", "Not allowed"), ("Allow once", "Allowed once")):
+            with self.subTest(button):
+                self.new_chat()
+                self.h.llama.replies = [*steps, reply("Done.")]
+                self.send("look it up")
+                self.page.wait_visible(".web-request button", button)
+                self.assertEqual(self.page.text(".web-request .sc-text"), "cat facts")
+                self.assertIn("Waiting for you", self.page.text(".web-request .sc-status"))
+                if status == "Allowed once":
+                    self.page.open()
+                    self.page.wait_visible(".web-request button", button)
+                self.page.click(".web-request button", button)
+                self.page.wait_visible(".web-request .sc-status", status)
+                self.finished()
+                self.assertEqual(self.page.js("document.querySelectorAll('.web-request button').length"), 0)
+
     def test_web_pictures_load_only_after_a_click(self) -> None:
         picture = "http://pictures.example/cat.png?from=chat"
         self.h.llama.replies = [reply(f"Look: ![a cat]({picture}) and ![mine](/api/status) end")]

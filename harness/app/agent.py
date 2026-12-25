@@ -7,9 +7,10 @@ from . import activity, harness_settings, history, runs
 from . import database as db
 from .config import get_runtime_config
 from .llm_client import stream_chat_completion
-from .tools import execute_tool
+from .tools import WEB_TOOLS, event_read_private_files, execute_tool, is_enabled, reads_private_files
 
 CHECKPOINT_SECONDS = 5.0
+ASK_SECONDS = 15 * 60.0
 
 TOOL_CALL_CUT_OFF = (
     "Error: this tool call was cut off before its arguments were complete, because the reply ran out of room "
@@ -19,9 +20,16 @@ TOOL_CALL_CUT_OFF = (
 TOOL_CALL_STOPPED = "Error: the reply was stopped before this tool finished, so its result is unknown."
 TOOL_ARGS_INVALID = "Error: the arguments for this call were not valid JSON, so nothing was run."
 
+WEB_REFUSED = (
+    "Error: this chat has read private files, and the user didn't allow this web request. Nothing was sent. "
+    "Go on without the web, and don't try again unless the user asks for it."
+)
+
 THOUGHT_BREAK = "\n\n---\n\n"
 
 Events = AsyncGenerator[runs.Event, None]
+
+_web_allowed: set[str] = set()
 
 
 class Call(NamedTuple):
@@ -142,6 +150,8 @@ class AgentTurn:
         self.totals = {"tokens": 0, "gen_sec": 0.0, "wall_sec": 0.0, **(before.get("run") or {})}
         if before.get("untrusted_input"):
             tool_context["untrusted_input"] = True
+        if any(event_read_private_files(event) for event in self.tool_events):
+            tool_context["private_input"] = True
 
         self.unfinished: dict[str, Any] | None = before.get("partial")
         self.stream: StepStream | None = None
@@ -293,18 +303,41 @@ class AgentTurn:
         yield ("status", {"text": f"Running tool: {name}...", "step": self.step + 1})
         yield ("tool_call", {"id": call.sent["id"], "name": name, "arguments": call.args, "note": note})
         result = call.refusal
+        private = False
+        if not result and self._must_ask(name):
+            asked = str(call.args.get("query" if name == "web_search" else "url") or "")
+            yield ("web_request", {"id": call.sent["id"], "name": name, "target": asked})
+            answer = await self.run.ask(call.sent["id"], ASK_SECONDS)
+            yield ("web_answer", {"id": call.sent["id"], "answer": answer or "no"})
+            if answer == "chat":
+                _web_allowed.add(self.run.conv_id)
+            if answer not in ("once", "chat"):
+                result = WEB_REFUSED
         if not result:
+            private = is_enabled(name, self.tool_context["enabled_tools"]) and reads_private_files(name)
             result = await execute_tool(name, call.args, self.tool_context)
             if harness_settings.taints(name):
                 self.tool_context["untrusted_input"] = True
+            if private:
+                self.tool_context["private_input"] = True
         self.pending_calls.pop(0)
-        record = self._add_tool_result(call.sent, call.args, result, note)
+        record = self._add_tool_result(call.sent, call.args, result, note, private)
         for event in self.tool_context.pop("events", []):
             yield event
         yield ("tool_result", record)
 
-    def _add_tool_result(self, call: dict[str, Any], args: dict[str, Any], result: str, note: str = "") -> dict[str, Any]:
-        record = {"id": call["id"], "name": call["function"]["name"], "arguments": args, "result": result}
+    def _must_ask(self, name: str) -> bool:
+        return (
+            name in WEB_TOOLS
+            and bool(self.tool_context.get("private_input"))
+            and self.run.conv_id not in _web_allowed
+            and is_enabled(name, self.tool_context["enabled_tools"])
+        )
+
+    def _add_tool_result(
+        self, call: dict[str, Any], args: dict[str, Any], result: str, note: str = "", private: bool = False
+    ) -> dict[str, Any]:
+        record = {"id": call["id"], "name": call["function"]["name"], "arguments": args, "result": result, "private": private}
         if note:
             record["note"] = note
         self.tool_events.append(record)

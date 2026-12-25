@@ -37,7 +37,24 @@ class Run:
         self.finished = False
         self.stopping = False
         self.task: asyncio.Task[None] | None = None
+        self.answers: dict[str, asyncio.Future[str]] = {}
         self._changed = asyncio.Event()
+
+    async def ask(self, question_id: str, timeout: float) -> str:
+        answer = self.answers[question_id] = asyncio.get_running_loop().create_future()
+        try:
+            return await asyncio.wait_for(answer, timeout)
+        except asyncio.TimeoutError:
+            return ""
+        finally:
+            del self.answers[question_id]
+
+    def answer(self, question_id: str, answer: str) -> bool:
+        waiting = self.answers.get(question_id)
+        if waiting is None or waiting.done():
+            return False
+        waiting.set_result(answer)
+        return True
 
     def _wake(self) -> None:
         changed, self._changed = self._changed, asyncio.Event()

@@ -529,10 +529,13 @@ def delete_result(result_id: str) -> bool:
     return True
 
 
+COMPARE_TOOLS = ["run_python", "workspace_files"]
+
+
 async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int, live: Live, answers: list[str]) -> None:
     preset = PRESETS["coding"]
     gen = {k: preset[k] for k in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "enable_thinking")}
-    schemas = get_enabled_tool_schemas(["run_python", "workspace_files"])
+    schemas = get_enabled_tool_schemas(COMPARE_TOOLS)
     messages: list[dict[str, Any]] = [{"role": "system", "content": _SYSTEM_PROMPT}]
     trimmed: set[str] = set()
     for number, turn in enumerate(task.turns):
@@ -576,7 +579,7 @@ async def run_turns(task: Task, work: Path, stats: dict[str, float], n_ctx: int,
             for call, args in parsed:
                 live.start_tool(call["function"]["name"], args)
                 if isinstance(args, dict):
-                    result = await execute_tool(call["function"]["name"], args, {"workspace_dir": work})
+                    result = await execute_tool(call["function"]["name"], args, {"workspace_dir": work, "enabled_tools": COMPARE_TOOLS})
                 else:
                     result = "Error: the arguments were not a valid JSON object."
                 live.end_tool(result)
