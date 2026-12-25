@@ -15,15 +15,15 @@ done
 
 mkdir -p models data/workspace
 
-# Resolve WEB_PORT (explicit env var > .env > default 3000)
-if [[ -z "${WEB_PORT:-}" ]]; then
-  if [[ -f ".env" ]]; then
-    ENV_WEB_PORT="$(grep -E '^[[:space:]]*WEB_PORT=' .env | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true)"
-  else
-    ENV_WEB_PORT=""
-  fi
-  WEB_PORT="${ENV_WEB_PORT:-3000}"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$SCRIPT_DIR/.harness.lock"
+  flock 9
+else
+  exec 9>/dev/null
 fi
+
+source "$SCRIPT_DIR/env.sh"
+WEB_PORT="$(env_port WEB_PORT 3000)"
 
 VENV_DIR="$SCRIPT_DIR/.venv"
 REQ_FILE="$SCRIPT_DIR/harness/requirements.txt"
@@ -49,7 +49,6 @@ is_alive() {
   fi
 }
 
-# Bootstrap repo-local .venv on first run or when requirements.txt changes
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
   echo "Creating local Python virtual environment in .venv/..."
   python3 -m venv "$VENV_DIR"
@@ -67,9 +66,7 @@ if [[ ! -x "$VENV_DIR/bin/uvicorn" ]] || [[ "$CURRENT_HASH" != "$INSTALLED_HASH"
   printf '%s\n' "$CURRENT_HASH" > "$REQ_HASH_FILE"
 fi
 
-# Start uvicorn on demand if not already responding
 if ! is_alive; then
-  # Clean up stale PID file if present
   if [[ -f "$PID_FILE" ]]; then
     OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
     if [[ -n "$OLD_PID" ]] && ! kill -0 "$OLD_PID" 2>/dev/null; then
@@ -81,7 +78,7 @@ if ! is_alive; then
   (
     cd "$SCRIPT_DIR/harness"
     touch "$LOG_FILE" && chmod 600 "$LOG_FILE"
-    nohup "$VENV_DIR/bin/uvicorn" app.main:app --host 127.0.0.1 --port "$WEB_PORT" --timeout-graceful-shutdown 3 > "$LOG_FILE" 2>&1 < /dev/null &
+    nohup "$VENV_DIR/bin/uvicorn" app.main:app --host 127.0.0.1 --port "$WEB_PORT" --timeout-graceful-shutdown 3 > "$LOG_FILE" 2>&1 < /dev/null 9>&- &
     echo $! > "$PID_FILE"
   )
 
@@ -109,7 +106,7 @@ if ! is_alive; then
 fi
 
 if [[ "$NO_OPEN" -eq 0 ]] && command -v xdg-open >/dev/null 2>&1; then
-  nohup xdg-open "$URL" >/dev/null 2>&1 < /dev/null &
+  nohup xdg-open "$URL" >/dev/null 2>&1 < /dev/null 9>&- &
 fi
 
 echo "WMP Harness UI is running at ${URL}"

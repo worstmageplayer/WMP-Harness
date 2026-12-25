@@ -86,6 +86,7 @@ _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _EXTRA_ARGS_RE = re.compile(r"^[A-Za-z0-9._:=,/+\-\s]{0,512}$")
 _MODEL_FILE_RE = re.compile(r"^[A-Za-z0-9._/+\-]+$")
 _SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_QUANT_TAIL_RE = re.compile(r"(?:^|[-_.])((?:UD-)?(?:(?:I|T)?Q\d[A-Z0-9_]*|B?F16|F32|F64))$", re.IGNORECASE)
 _ANY_SHARD_SUFFIX_RE = re.compile(r"-\d{4,5}-of-\d{4,5}$", re.IGNORECASE)
 
 _DOCKER_UNAVAILABLE_PATTERNS = (
@@ -337,6 +338,26 @@ async def restart_llama() -> dict[str, Any]:
     return await _up("restart", "--force-recreate")
 
 
+_LONG_LOG_LINE = 65536
+
+
+def _log_text(line: bytes) -> str:
+    return line.rstrip(b"\r").rsplit(b"\r", 1)[-1].decode("utf-8", errors="replace")
+
+
+async def _log_lines(stream: asyncio.StreamReader) -> AsyncGenerator[str, None]:
+    pending = b""
+    while chunk := await stream.read(_LONG_LOG_LINE):
+        *lines, pending = (pending + chunk).split(b"\n")
+        for line in lines:
+            yield _log_text(line)
+        if len(pending) >= _LONG_LOG_LINE:
+            yield _log_text(pending)
+            pending = b""
+    if pending:
+        yield _log_text(pending)
+
+
 async def stream_llama_logs(
     tail: int = 200,
     get_progress: Callable[[], Awaitable[dict[str, Any]]] | None = None,
@@ -372,11 +393,8 @@ async def stream_llama_logs(
         async def _read_stdout() -> None:
             try:
                 assert proc is not None and proc.stdout is not None
-                while True:
-                    line_b = await proc.stdout.readline()
-                    if not line_b:
-                        break
-                    await queue.put(line_b.decode("utf-8", errors="replace").rstrip("\r\n"))
+                async for line in _log_lines(proc.stdout):
+                    await queue.put(line)
             finally:
                 await queue.put(None)
 
@@ -642,13 +660,12 @@ def _is_mmproj_filename(filename: str) -> bool:
     return low.startswith(("mmproj-", "mmproj_")) or low in ("mmproj.gguf", "mmproj.gguf.incomplete")
 
 
+def _model_stem(filename: str) -> str:
+    return _ANY_SHARD_SUFFIX_RE.sub("", re.sub(r"(\.gguf)?(\.incomplete)?$", "", filename, count=1, flags=re.IGNORECASE))
+
+
 def _infer_quant_id_from_filename(filename: str, model_repo: str) -> str:
-    stem = filename
-    if stem.lower().endswith(".incomplete"):
-        stem = stem[: -len(".incomplete")]
-    if stem.lower().endswith(".gguf"):
-        stem = stem[: -len(".gguf")]
-    stem = _ANY_SHARD_SUFFIX_RE.sub("", stem)
+    stem = _model_stem(filename)
 
     repo_tail = model_repo.split("/")[-1].strip()
     repo_base = re.sub(r"-gguf$", "", repo_tail, flags=re.IGNORECASE)
@@ -666,6 +683,37 @@ def _infer_quant_id_from_filename(filename: str, model_repo: str) -> str:
             return pid
 
     return stem
+
+
+def _tree_entry_quant_id(path_str: str, model_repo: str) -> str:
+    parts = [p for p in path_str.strip("/").split("/") if p]
+    if not parts:
+        return ""
+    *folders, filename = parts
+    inferred = _infer_quant_id_from_filename(filename, model_repo)
+    if not folders:
+        return inferred
+    folder = folders[0]
+    stem = _model_stem(filename).lower()
+    quant = _QUANT_TAIL_RE.search(stem)
+    if quant is None or re.search(rf"(?:^|[-_.]){re.escape(quant.group(1))}(?:$|[-_.])", folder.lower()):
+        return folder
+    return inferred if folder.lower() == "gguf" or folder.lower() in stem else f"{folder}-{inferred}"
+
+
+def quant_files(snapshot: Path, model_repo: str) -> dict[str, list[Path]]:
+    found: dict[str, list[Path]] = {}
+    for path in sorted(snapshot.rglob("*")):
+        inside = path.relative_to(snapshot)
+        name = path.name.lower()
+        if (path.is_dir() and not path.is_symlink()) or _is_mmproj_filename(name):
+            continue
+        if inside.parts[0].startswith(".") or not name.endswith((".gguf", ".gguf.incomplete")):
+            continue
+        qid = _tree_entry_quant_id(inside.as_posix(), model_repo)
+        if qid:
+            found.setdefault(qid, []).append(path)
+    return found
 
 
 def _inspect_quant_entries(entries: list[Path]) -> dict[str, Any]:
@@ -770,29 +818,10 @@ def _discover_hf_cache_quants(models_dir: Path, model_repo: str) -> dict[str, di
         if not snap_dir.is_dir() or snap_dir.name.startswith("."):
             continue
 
-        grouped_entries: dict[str, list[Path]] = {}
         try:
-            children = sorted(snap_dir.iterdir(), key=lambda p: p.name)
+            grouped_entries = quant_files(snap_dir, model_repo)
         except OSError:
             continue
-
-        for entry in children:
-            if entry.name.startswith("."):
-                continue
-            if entry.is_dir():
-                try:
-                    sub_entries = [p for p in entry.rglob("*") if not p.is_dir()]
-                except OSError:
-                    sub_entries = []
-                grouped_entries.setdefault(entry.name, []).extend(sub_entries)
-            elif entry.is_file() or entry.is_symlink():
-                fname_low = entry.name.lower()
-                if _is_mmproj_filename(entry.name):
-                    continue
-                if fname_low.endswith(".gguf") or fname_low.endswith(".gguf.incomplete"):
-                    qid = _infer_quant_id_from_filename(entry.name, model_repo)
-                    if qid:
-                        grouped_entries.setdefault(qid, []).append(entry)
 
         is_pref = int(bool(preferred_rev and snap_dir.name == preferred_rev))
         for qid, entries in grouped_entries.items():
@@ -1111,7 +1140,8 @@ def fit_context(
     vram_max_ctx: int | None = None
     gpu_offload_credit_mib = 0.0
     if vram_total_mib_f is not None:
-        vram_usable_mib = max(0.0, vram_total_mib_f - taken.get("vram_mib", 0.0) - fit_target_mib)
+        headroom_mib = fit_target_mib * int(gpu.get("count") or 1)
+        vram_usable_mib = max(0.0, vram_total_mib_f - taken.get("vram_mib", 0.0) - headroom_mib)
         vram_avail_for_ctx_mib = max(0.0, vram_usable_mib - gpu_base_mib)
         vram_max_ctx = int((vram_avail_for_ctx_mib / kv_mib_per_1k) * 1024)
         gpu_offload_credit_mib = min(vram_usable_mib, gpu_base_mib + 1500)
@@ -1324,16 +1354,6 @@ async def _fetch_hf_repo_tree(model_repo: str) -> list[dict[str, Any]] | None:
     except Exception:
         _hf_tree_cache[repo_key] = (now, None)
         return None
-
-
-def _tree_entry_quant_id(path_str: str, model_repo: str) -> str:
-    parts = [p for p in path_str.strip("/").split("/") if p]
-    if not parts:
-        return ""
-    filename = parts[-1]
-    if len(parts) >= 2:
-        return parts[0]
-    return _infer_quant_id_from_filename(filename, model_repo)
 
 
 def _scan_active_download_blobs(repo_cache_dir: Path, skip_oids: Collection[str] = ()) -> list[dict[str, Any]]:

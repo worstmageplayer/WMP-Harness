@@ -515,6 +515,7 @@ def snapshot() -> dict[str, Any]:
             {"id": group, "points": tasks[0].points, "tasks": [{"id": t.id, "name": t.name, "version": t.version} for t in tasks]} for group, tasks in TASKS.items()
         ],
         "results": _load()["results"],
+        "keep_results": KEEP_RESULTS,
     }
 
 

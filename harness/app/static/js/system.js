@@ -50,10 +50,12 @@ export async function refreshTaskManager() {
       tm.processes = pData.processes || [];
       renderProcessTable();
     }
+    const failed = [telRes, procRes].find((res) => !res.ok);
+    if (failed) throw new Error(`HTTP ${failed.status}`);
     const now = new Date();
     $("#tm-updated-label").textContent = `Updated ${now.toLocaleTimeString()}`;
   } catch (err) {
-    $("#tm-updated-label").textContent = `Telemetry error: ${err.message}`;
+    $("#tm-updated-label").textContent = `Could not refresh: ${err.message}`;
   }
 }
 
@@ -162,6 +164,8 @@ function updateSortIndicators() {
     const k = th.dataset.sort;
     const isActive = k === tm.sortKey;
     th.classList.toggle("active-sort", isActive);
+    if (isActive) th.setAttribute("aria-sort", tm.sortDir === "asc" ? "ascending" : "descending");
+    else th.removeAttribute("aria-sort");
     const ind = th.querySelector(".sort-ind");
     if (ind) {
       ind.textContent = isActive ? (tm.sortDir === "asc" ? "▲" : "▼") : "";
@@ -315,7 +319,8 @@ export function initSystem() {
     tm.autoRefresh = !tm.autoRefresh;
     const btn = $("#btn-tm-autorefresh");
     btn.classList.toggle("active", tm.autoRefresh);
-    btn.textContent = tm.autoRefresh ? "Auto-Refresh (2s)" : "Paused";
+    btn.setAttribute("aria-pressed", String(tm.autoRefresh));
+    btn.textContent = tm.autoRefresh ? "Auto-refresh on" : "Auto-refresh off";
     if (tm.autoRefresh) {
       refreshTaskManager();
       startTaskManagerPolling();

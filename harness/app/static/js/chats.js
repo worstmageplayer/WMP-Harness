@@ -165,6 +165,7 @@ async function deleteConversation(convId, ev) {
 
 export function renderConversationList() {
   const list = $("#conv-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement.closest(".conv-open")?.dataset.chat : null;
   list.innerHTML = "";
 
   const q = convSearch.trim().toLowerCase();
@@ -173,7 +174,7 @@ export function renderConversationList() {
     : state.conversations;
 
   if (!filtered.length) {
-    list.innerHTML = `<div class="empty-muted" style="padding: 12px 10px;">${q ? "No matching chats." : "No conversations yet."}</div>`;
+    list.innerHTML = `<div class="empty-muted">${q ? "No matches" : "No chats"}</div>`;
     return;
   }
 
@@ -204,8 +205,10 @@ export function renderConversationList() {
       const item = document.createElement("div");
       item.className = `conv-item ${c.id === state.activeConvId ? "active" : ""}`;
       item.innerHTML = `
-        <span class="conv-item-title">${escapeHtml(c.title)}</span>
-        ${state.runningChats.has(c.id) ? `<span class="conv-item-state">Replying</span>` : ""}
+        <button type="button" class="conv-open" data-chat="${escapeHtml(c.id)}" ${c.id === state.activeConvId ? `aria-current="true"` : ""}>
+          <span class="conv-item-title">${escapeHtml(c.title)}</span>
+          ${state.runningChats.has(c.id) ? `<span class="conv-item-state">Replying</span>` : ""}
+        </button>
         <button type="button" class="conv-del-btn" title="Delete chat" aria-label="Delete chat">${iconSvg("trash-2")}</button>
       `;
       item.onclick = () => selectConversation(c.id);
@@ -216,6 +219,7 @@ export function renderConversationList() {
 
   appendGroup("Today", todayItems);
   appendGroup("Earlier", earlierItems);
+  if (focused) list.querySelector(`.conv-open[data-chat="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
 const waitingTitles = new Set();

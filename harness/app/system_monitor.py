@@ -3,6 +3,7 @@ import os
 import signal
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +222,7 @@ def _normalize_app_group(name: str, exe: str, cmdline: list[str]) -> str:
 def _query_gpu_sync() -> dict[str, Any]:
     fallback: dict[str, Any] = {
         "available": False,
+        "count": 0,
         "name": None,
         "gpu_util_pct": None,
         "vram_used_mib": None,
@@ -248,20 +250,32 @@ def _query_gpu_sync() -> dict[str, Any]:
     if res.returncode != 0 or not res.stdout.strip():
         return fallback
 
-    first_line = res.stdout.strip().splitlines()[0]
-    parts = [p.strip() for p in first_line.split(",")]
-    if len(parts) < 7:
+    cards = [[p.strip() for p in line.split(",")] for line in res.stdout.strip().splitlines()]
+    cards = [card for card in cards if len(card) >= 7]
+    if not cards:
         return fallback
 
-    name = parts[0] or "NVIDIA GPU"
-    gpu_util = _parse_float(parts[1])
-    vram_used = _parse_float(parts[2])
-    vram_total = _parse_float(parts[3])
-    temp_c = _parse_float(parts[4])
-    power_w = _parse_float(parts[5])
-    power_limit = _parse_float(parts[6])
-    if power_limit is None and len(parts) >= 8:
-        power_limit = _parse_float(parts[7])
+    def values(column: int, other: int | None = None) -> list[float]:
+        found = [_parse_float(card[column]) for card in cards]
+        if other is not None:
+            found = [
+                _parse_float(card[other]) if value is None and len(card) > other else value
+                for card, value in zip(cards, found)
+            ]
+        return [value for value in found if value is not None]
+
+    def total(numbers: list[float]) -> float | None:
+        return sum(numbers) if numbers else None
+
+    names = Counter(card[0] or "NVIDIA GPU" for card in cards)
+    name = " + ".join(f"{count} × {card}" if count > 1 else card for card, count in names.items())
+    busy = values(1)
+    gpu_util = sum(busy) / len(busy) if busy else None
+    vram_used = total(values(2))
+    vram_total = total(values(3))
+    temp_c = max(values(4), default=None)
+    power_w = total(values(5))
+    power_limit = total(values(6, 7))
 
     vram_pct: float | None = None
     if vram_used is not None and vram_total is not None and vram_total > 0:
@@ -269,6 +283,7 @@ def _query_gpu_sync() -> dict[str, Any]:
 
     return {
         "available": True,
+        "count": len(cards),
         "name": name,
         "gpu_util_pct": round(gpu_util, 1) if gpu_util is not None else None,
         "vram_used_mib": round(vram_used, 1) if vram_used is not None else None,
@@ -281,39 +296,9 @@ def _query_gpu_sync() -> dict[str, Any]:
 
 
 def _query_gpu_pid_vram_sync() -> dict[int, float]:
-    """Merge per-PID GPU VRAM (MiB) from compute-apps and pmon (compute + graphics)."""
-    compute_map: dict[int, float] = {}
+    compute_map = _query_compute_vram_sync()
     pmon_map: dict[int, float] = {}
 
-    # 1. Compute apps CSV
-    try:
-        res = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-compute-apps=pid,used_gpu_memory",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            for line in res.stdout.strip().splitlines():
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) < 2:
-                    continue
-                try:
-                    pid = int(parts[0])
-                except ValueError:
-                    continue
-                mem = _parse_float(parts[1])
-                if mem is not None and mem > 0:
-                    compute_map[pid] = compute_map.get(pid, 0.0) + mem
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        pass
-
-    # 2. pmon (captures both C compute and G graphics memory per PID)
     try:
         res = subprocess.run(
             ["nvidia-smi", "pmon", "-c", "1", "-s", "m"],

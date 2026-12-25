@@ -116,11 +116,28 @@ class ModelTabTests(PageCase):
         self.page.wait_hidden("#settings-modal")
         self.assertTrue(any("--force-recreate" in call for call in self.h.docker_calls()[before:]))
 
+    def test_an_empty_number_is_not_saved(self) -> None:
+        self._open_settings()
+        self.page.fill("#set-ctx-size", "")
+        self.page.click("#btn-settings-save")
+        self.page.wait_visible(".toast", "Context size must be")
+        self.assertTrue(self.page.visible("#settings-modal"))
+        self.page.click("#btn-settings-close")
+
+    def test_the_running_model_is_not_called_missing(self) -> None:
+        status = self.h.call("GET", "/api/status")
+        rows = [{**r, "state": "missing"} for r in status["library"]]
+        self.page.answer("/api/status", {**status, "library": rows})
+        self.page.wait_visible(".mitem", "Not downloaded")
+        self.assertIn("Running", self._row("Test-Model"))
+        self.assertNotIn("Not downloaded", self._row("Test-Model"))
+
     def test_largest_context_that_fits(self) -> None:
         fit = self.h.call("GET", "/api/settings/max-context")
         self._open_settings()
         self.page.click("#btn-ctx-max-fit")
         self.page.wait(f"document.querySelector('#set-ctx-size').value === '{fit['max_fit_ctx']}'", "the largest size")
+        self.assertFalse(self.page.visible(f"#ctx-quick-chips [data-ctx='{fit['max_fit_ctx']}']"))
         smallest = min(fit["presets"])
         self.page.click(f"#ctx-quick-chips [data-ctx='{smallest}']")
         self.assertEqual(self.page.value("#set-ctx-size"), str(smallest))
@@ -193,6 +210,18 @@ class SandboxViewTests(PageCase):
 
 
 class SystemViewTests(PageCase):
+    def test_a_failed_refresh_is_not_called_updated(self) -> None:
+        self.page.click("#nav-tm")
+        self.page.wait_visible("#tm-updated-label", "Updated")
+        self.page.js("window.fetch = async () => new Response('{}', { status: 500 })")
+        self.page.wait_visible("#tm-updated-label", "Could not refresh")
+
+    def test_sorting_with_the_keyboard(self) -> None:
+        self.page.click("#nav-tm")
+        self.page.js("document.querySelector('th[data-sort=cpu_pct] button').focus()")
+        self.page.press("Enter")
+        self.assertEqual(self.page.js("document.querySelector('th[data-sort=cpu_pct]').getAttribute('aria-sort')"), "descending")
+
     def test_process_list(self) -> None:
         seconds = str(1000 + os.getpid())
         proc = subprocess.Popen(["sleep", seconds])
@@ -262,6 +291,14 @@ class FilesAndQuitTests(PageCase):
         self.page.wait_visible("#workspace-list a", "report one.txt")
         link = self.page.js("document.querySelector('#workspace-list a').getAttribute('href')")
         self.assertEqual(self.h.request("GET", link).body, b"hello")
+
+    def test_quit_names_what_is_running(self) -> None:
+        status = self.h.call("GET", "/api/status")
+        self.page.answer("/api/status", {**status, "comparing": True})
+        self.page.wait_visible("#server-banner", "Compare is running")
+        self.page.click("#btn-quit-harness")
+        self.assertEqual(self.page.text("#quit-modal-warn"), "Compare is still running and will stop.")
+        self.page.press("Escape")
 
     def test_quit(self) -> None:
         self.page.click("#btn-quit-harness")

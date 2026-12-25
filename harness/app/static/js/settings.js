@@ -8,6 +8,18 @@ import { fetchStatus } from "./status.js";
 import { loadSettingsHistory } from "./changes.js";
 import { setPresets } from "./params.js";
 
+const CTX_LIMITS = {
+  vram: "Limited by GPU memory",
+  ram: "Limited by RAM",
+  model_ceiling: "The model's own limit",
+};
+
+const NUMBER_FIELDS = [
+  ["CTX_SIZE", "#set-ctx-size", "Context size"],
+  ["VRAM_FIT_TARGET_MIB", "#set-vram-fit", "VRAM headroom"],
+  ["CPU_THREADS", "#set-cpu-threads", "CPU threads"],
+];
+
 const fit = {
   estimate: null,
   timer: null,
@@ -42,13 +54,13 @@ function renderMaxContextEstimate(mc) {
   const maxCtx = Number(mc.max_fit_ctx);
 
   if (maxBtn && Number.isFinite(maxCtx)) {
-    maxBtn.textContent = `Max (Fit · ${formatContextShort(maxCtx)})`;
-    maxBtn.title = `Set Context Size to ${maxCtx.toLocaleString()} tokens (${mc.summary || "hardware fit"})`;
+    maxBtn.textContent = `Max ${formatContextShort(maxCtx)}`;
+    maxBtn.title = `${maxCtx.toLocaleString()} tokens`;
   }
 
   if (hint) {
-    const gpuPrefix = mc.gpu_name ? `${mc.gpu_name} · ` : "";
-    hint.textContent = `${gpuPrefix}${mc.summary || `Max fit: ${maxCtx.toLocaleString()} tokens`}`;
+    hint.textContent = CTX_LIMITS[mc.limiting_factor] || "";
+    hint.title = mc.summary || "";
   }
 
   if (chipsWrap) {
@@ -56,13 +68,12 @@ function renderMaxContextEstimate(mc) {
     const presets = Array.isArray(mc.presets) ? mc.presets : [];
     presets.forEach((val) => {
       const num = Number(val);
-      if (!Number.isFinite(num)) return;
+      if (!Number.isFinite(num) || num === maxCtx) return;
       const chip = document.createElement("button");
       chip.type = "button";
-      const isMax = num === maxCtx;
-      chip.className = isMax ? "ctx-chip is-max" : "ctx-chip";
+      chip.className = "ctx-chip";
       chip.dataset.ctx = String(num);
-      chip.textContent = isMax ? `Max ${formatContextShort(num)}` : formatContextShort(num);
+      chip.textContent = formatContextShort(num);
       chip.title = `${num.toLocaleString()} tokens`;
       chip.onclick = () => {
         const input = $("#set-ctx-size");
@@ -124,7 +135,7 @@ async function applyMaxFitContext() {
     }
     const mc = (await fetchMaxContextEstimate()) || fit.estimate;
     if (!mc || !Number.isFinite(Number(mc.max_fit_ctx))) {
-      showToast("Unable to determine hardware max context fit.", "warn");
+      showToast("Couldn't work out the largest context", "warn");
       return;
     }
     const input = $("#set-ctx-size");
@@ -214,14 +225,27 @@ async function saveHarnessSettingsFields() {
   loadSettingsHistory();
 }
 
+function readNumberFields() {
+  const values = {};
+  for (const [key, sel, label] of NUMBER_FIELDS) {
+    const input = $(sel);
+    const value = Number(input.value);
+    if (!input.value.trim() || !Number.isInteger(value) || value < Number(input.min) || value > Number(input.max)) {
+      const details = input.closest("details");
+      if (details) details.open = true;
+      input.focus();
+      showToast(`${label} must be a whole number from ${Number(input.min).toLocaleString()} to ${Number(input.max).toLocaleString()}`, "err", 5500);
+      return null;
+    }
+    values[key] = value;
+  }
+  return values;
+}
+
 async function saveSettings(applyRestart) {
-  const payload = {
-    CTX_SIZE: parseInt($("#set-ctx-size").value, 10),
-    VRAM_FIT_TARGET_MIB: parseInt($("#set-vram-fit").value, 10),
-    CPU_THREADS: parseInt($("#set-cpu-threads").value, 10),
-    IDLE_STOP_MINUTES: parseInt($("#set-idle-stop").value, 10),
-    apply_restart: applyRestart,
-  };
+  const numbers = readNumberFields();
+  if (!numbers) return;
+  const payload = { ...numbers, IDLE_STOP_MINUTES: parseInt($("#set-idle-stop").value, 10), apply_restart: applyRestart };
 
   if (applyRestart && !(await confirmCutReplies("Restart the model?", "Save and restart"))) return;
   const saveBtn = $("#btn-settings-save");
@@ -241,10 +265,10 @@ async function saveSettings(applyRestart) {
       if (data.restart && data.restart.ok === false) {
         showToast(`Settings saved, but restart failed: ${data.restart.stderr || "Docker error"}`, "warn", 6000);
       } else {
-        showToast("Settings saved & llama-server restarted.", "ok");
+        showToast("Saved and restarted", "ok");
       }
     } else {
-      showToast("Settings saved to .env.", "ok");
+      showToast("Saved", "ok");
     }
     await fetchStatus();
   } catch (err) {

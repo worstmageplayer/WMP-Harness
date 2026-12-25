@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -6,6 +7,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
 ENV_EXAMPLE_FILE = PROJECT_ROOT / ".env.example"
 PID_FILE = PROJECT_ROOT / ".harness.pid"
+
+
+_QUOTED_VALUE_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)\"""")
+
+
+def _env_value(raw: str) -> str:
+    value = raw.strip()
+    quoted = _QUOTED_VALUE_RE.match(value)
+    if quoted:
+        single, double = quoted.groups()
+        return single if single is not None else re.sub(r'\\(["\\$])', r"\1", double)
+    return re.split(r"(?:^|\s)#", value, maxsplit=1)[0].rstrip()
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -30,10 +43,7 @@ def parse_env_file(path: Path) -> dict[str, str]:
         key = key.strip()
         if not key or not key.replace("_", "").isalnum():
             continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        parsed[key] = value
+        parsed[key] = _env_value(value)
     return parsed
 
 

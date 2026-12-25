@@ -546,6 +546,35 @@ class FetchUrlGuardTests(unittest.TestCase):
         )
 
 
+class EnvFileTests(unittest.TestCase):
+    def test_values_are_read_like_docker_reads_them(self):
+        text = (
+            "A=8080 # port\nB='x # y' # note\nC=\"say \\\"hi\\\"\"\nD=a#b\nE=\nF= # nothing\n"
+            "export G=--spec-type draft-mtp\n#H=1\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text(text)
+            values = config.parse_env_file(path)
+        self.assertEqual(
+            values,
+            {"A": "8080", "B": "x # y", "C": 'say "hi"', "D": "a#b", "E": "", "F": "", "G": "--spec-type draft-mtp"},
+        )
+
+
+class LogLineTests(unittest.TestCase):
+    def test_very_long_lines_and_progress_updates(self):
+        async def read():
+            stream = asyncio.StreamReader()
+            stream.feed_data(b"first\r\n10%\r20%\r30%\n" + b"x" * 200_000 + b"\nlast")
+            stream.feed_eof()
+            return [line async for line in docker_control._log_lines(stream)]
+
+        lines = asyncio.run(read())
+        self.assertEqual(lines[:2] + lines[-1:], ["first", "30%", "last"])
+        self.assertEqual(sum(len(line) for line in lines[2:-1]), 200_000)
+
+
 class LocalhostBindingTests(unittest.TestCase):
     def test_launch_binds_loopback(self):
         text = (REPO_ROOT / "launch.sh").read_text(encoding="utf-8")

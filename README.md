@@ -58,7 +58,7 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 ./stop.sh
 ```
 
-> **First run note:** `llama-server` downloads the configured Hugging Face GGUF model shards into `./models/`. Click **Logs** in the sidebar (or run `docker compose logs -f llama-server`) to watch download and GPU offload progress.
+> **First run note:** `llama-server` downloads the configured Hugging Face GGUF model shards into `./models/`. Open **Server logs** in the Model tab (or run `docker compose logs -f llama-server`) to watch download and GPU offload progress.
 
 ---
 
@@ -85,7 +85,7 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 - **Built-In Agent Tools (toggleable per chat):**
   - `web_search` — DuckDuckGo web search (no API key needed)
   - `fetch_url` — fetches and extracts readable text from URLs
-  - `run_python` — executes Python 3 snippets with a 15s timeout inside `./data/workspace`
+  - `run_python` — executes Python 3 snippets with a 30s timeout inside `./data/workspace`
   - `workspace_files` — lists, reads, writes, and edits parts of files inside `./data/workspace`
   - `get_datetime` — current date/time awareness
   - `harness_help` — `harness_help` reads the built-in guide (`harness/app/docs/harness-guide.md`) and `harness_status` reads live settings, so the model can answer questions about the harness itself

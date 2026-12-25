@@ -166,5 +166,5 @@ When a UI issue is raised:
 
 - Keep every existing element id in `index.html`, because the files in `static/js/` look them up directly.
 - Deleting the last chat leaves an unsaved draft. It must not create a new conversation, which would flicker. A draft is saved on its first send.
-- These per-message actions are shown in the UI but have no backend endpoints yet: Edit, Regenerate, Continue and Delete.
+- A reply that ended early has a Continue button (`POST /api/conversations/{id}/messages/{message_id}/continue`). There is no Edit, Regenerate or Delete for single messages.
 - Don't add code comments unless asked.

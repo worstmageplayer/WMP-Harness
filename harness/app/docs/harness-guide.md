@@ -75,7 +75,7 @@ The Model tab controls `llama-server` and shows its state.
 - Logs opens a live log of the server, useful on first run while the model downloads and loads. The very first start also downloads the Docker image, and the status line says so. Settings opens Settings.
 - RAM and VRAM bars show memory use. Below them are the context size, idle stop, API address and API key.
 - Models lists every model and quant in `./models` with its size. The loaded model shows a dot and Running or Loading. A download shows a progress bar with the percent, speed and time left, or Queued, Paused or Failed. Click a model to open its own settings: flags, Images and Delete.
-- Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads. Downloads run one at a time and later ones wait as Queued. A download refuses to start if the disk is too full, counting the ones already queued. Gated repos need `HF_TOKEN` in `.env`.
+- Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads. Downloads run one at a time and later ones wait as Queued. A download refuses to start if the disk is too full, counting the ones already queued. A dropped connection is retried by itself, and every file is checked against its checksum on Hugging Face; a damaged one has to be downloaded again. Gated repos need `HF_TOKEN` in `.env`.
 - While a model downloads its button is Pause, which stops a download or takes it out of the queue, and then Resume, which carries on from where it stopped, also after a restart of the harness. Delete turns into Confirm delete for 5 seconds; press it again to remove that quant's files, or press Esc or click elsewhere to cancel. It also stops a download in progress. It can't delete the current model, the one that is running or was started last; start another one first.
 - Extra llama-server flags belong to the model you opened, so each model keeps its own. Changes save when you leave the field. For the running model they apply on the next restart.
 - Images lets that model see attached images. Turning it on downloads the repo's vision file (mmproj) if it has one, with progress and speed next to the switch. It applies on the next start or restart and uses some extra memory. It is on and can't be changed for the active model when llama-server fetched the model itself, because it then loads the vision file on its own.
@@ -86,7 +86,7 @@ The Model tab controls `llama-server` and shows its state.
 ## Settings
 Settings opens from the gear in the Model tab. Most fields edit `.env`.
 - Preset for new chats and Auto chat titles (name new chats from the first reply).
-- Context size: tokens the model can see. More context uses more VRAM and RAM. "Max that fits" estimates the largest size that fits from free VRAM and RAM, the quant size and the limits in the model file, and the chips offer common sizes.
+- Context size: tokens the model can see. More context uses more VRAM and RAM. The Max button sets the largest size that fits, worked out from free VRAM and RAM, the quant size and the limits in the model file. The text under it says what limits it. The chips offer smaller common sizes.
 - Advanced: VRAM headroom (MiB left free for the desktop), CPU threads, and Stop when idle (stops llama-server after the chosen number of minutes with no activity from chats or other apps, to free VRAM). HF token shows whether a Hugging Face token is set for gated models.
 - Save writes the settings. Save and restart also restarts the server so they take effect.
 
@@ -109,11 +109,11 @@ The Files tab shows `./data/workspace`, the folder the Python and workspace tool
 ## System
 The System view is a live hardware and process monitor.
 - Memory: a bar split into Apps (memory apps hold and can't give back), Model (the model file llama-server keeps in RAM; Linux counts it as cache, and if apps need that space it is dropped and replies slow down), Other cache and Free, plus Swap.
-- GPU memory: Model (llama-server's VRAM), Other and Free, with how busy the GPU is, its temperature and power draw.
+- GPU memory: with several cards, all of them added together. Model (llama-server's VRAM), Other and Free, with how busy the GPU is, its temperature and power draw.
 - CPU: one tile per physical core with a bar per thread. Performance and efficiency cores have different colours.
 - The process table can be searched and sorted. Apps groups an app's processes into one row; Processes lists each one with its PID. Show system adds root and other users' processes, which are read-only. Memory is what the app holds on its own; llama-server also shows the model file it keeps in RAM. CPU is a share of the whole CPU.
 - End task sends SIGTERM and Kill sends SIGKILL. Each turns into a Confirm button for 5 seconds; let it run out, press Esc or click elsewhere to cancel. Only your own user's processes can be stopped; system and desktop processes are protected.
-- Auto-refresh keeps the view updating every few seconds; Refresh updates it once.
+- Auto-refresh on updates the view every 2 seconds, press it to pause (Auto-refresh off). Refresh updates it once.
 
 ## Compare
 The Compare view runs the same set of tasks on each model, quant or set of flags and shows which one does best on this machine.
@@ -126,11 +126,12 @@ The Compare view runs the same set of tasks on each model, quant or set of flags
 - Hard and Trust tasks give points for each part that is right and have a longer time limit. Work finished before the limit still scores, and Too slow marks a task that ran out of time.
 - Model code runs in the Python sandbox, so bubblewrap must be installed.
 - While it runs, the box under the progress bar shows the model's thinking, tool calls and answers for the current attempt, with its speed and the time used out of the limit. The running model's row and its current task fill in as it goes.
-- Results shows the score, the time for all tasks together, writing and prompt speed, VRAM, RAM and load time. The best score comes first, and the faster model wins a tie. Click a task with missed points to see what each model missed. A result that lacks some of the tasks, or was scored by older rules, has no percentage and comes last. Tasks shows the points per group, and a tick, Wrong or Too slow, or the points, and the time for each task. With several runs per task, each run has its own mark in Easy, and points and times are averages.
+- Results shows the score, the time for all tasks together, writing and prompt speed, VRAM, RAM and load time. The best score comes first, and the faster model wins a tie. Click a task with missed points to see what each model missed. A result that lacks some of the tasks, or was scored by older rules, has no percentage and comes last. Tasks shows the points per group, and a tick, Wrong or Too slow, or the points, and the time for each task. With several runs per task, each run has its own mark in Easy, and points and times are averages. The newest 40 results are kept, and older ones go when a new one is added.
 - llama-server restarts for every row, and chats and the Start, Stop and Restart buttons wait until it is done. Afterwards your own model and flags are loaded again, also if the harness was closed in the middle.
 
 ## Running
 - Start: `./launch.sh` or the desktop shortcut (installed by `./install-desktop.sh`), or `./start.sh`. The UI opens in your browser.
+- Starting it twice at once is fine; the second start waits and opens the same UI.
 - Stop everything: `./stop.sh`, or Quit harness in the sidebar, which stops llama-server and the UI and frees VRAM.
 - Remove: `./uninstall.sh` stops everything and removes the desktop entry.
 - The first start downloads the model into `./models`, which can take a while; watch progress in Logs.
@@ -171,4 +172,4 @@ Reference for the default model, Qwen4-35B-A3B (from the Qwen and Unsloth model 
 - If replies loop or repeat, raise Presence penalty toward 1.5 to 2.
 - Thinking: the Thinking switch sends `enable_thinking` to the chat template. Off makes the model answer directly. Thinking level sends `reasoning_effort`; this model supports Low, High and Extra high. Even with thinking on, it may skip thinking for easy questions.
 - Qwen recommends allowing long outputs for hard reasoning; leaving Max output empty does that.
-- Quants of the Unsloth GGUF (approximate sizes): UD-IQ2_XXS about 22 GB, UD-Q3_K_XL about 31 GB, UD-IQ4_XS about 33 GB, UD-Q4_K_M about 35 GB, UD-Q4_K_XL about 36 GB, Q5_K_M about 42 GB, Q8_0 about 60 GB. Weights that don't fit in VRAM are kept in RAM; because only 3B parameters are active, this model still runs at usable speed when partly in RAM.
+- Quants of the Unsloth GGUF (approximate sizes): UD-IQ2_XXS about 22 GB, UD-Q3_K_XL about 29 GB, UD-IQ4_XS about 33 GB, UD-Q4_K_M about 35 GB, UD-Q4_K_XL about 36 GB, Q5_K_M about 42 GB, Q8_0 about 60 GB. Weights that don't fit in VRAM are kept in RAM; because only 3B parameters are active, this model still runs at usable speed when partly in RAM.

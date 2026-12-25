@@ -65,20 +65,30 @@ class FakeHub:
     def __init__(self) -> None:
         self.ranges: list[str | None] = []
         self.status_override: int | None = None
+        self.failures: list[int | Exception] = []
+        self.damaged: set[str] = set()
+        self.tree = TREE
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == f"/api/models/{REPO}":
             return httpx.Response(200, json={"id": REPO, "sha": REV, "gguf": {"architecture": "qwen4exp"}})
         if path == f"/api/models/{REPO}/tree/{REV}":
-            return httpx.Response(200, json=TREE)
+            return httpx.Response(200, json=self.tree)
         if path.startswith("/api/models/"):
             return httpx.Response(404)
         prefix = f"/{REPO}/resolve/{REV}/"
         if path.startswith(prefix):
             if self.status_override:
                 return httpx.Response(self.status_override)
+            if self.failures:
+                failure = self.failures.pop(0)
+                if isinstance(failure, Exception):
+                    raise failure
+                return httpx.Response(failure)
             data = BLOBS[path[len(prefix) :]]
+            if path[len(prefix) :] in self.damaged:
+                data = b"X" * len(data)
             rng = request.headers.get("Range")
             self.ranges.append(rng)
             if rng:
@@ -118,6 +128,7 @@ class ModelLibraryTests(unittest.TestCase):
             (docker_control, "restart_llama", _fake_restart),
             (model_library, "PROFILES_FILE", self.root / "data" / "models.json"),
             (model_library.system_monitor, "get_gpu_telemetry", _no_gpu),
+            (model_library, "_RETRY_WAITS_S", (0.0, 0.0)),
             (model_library.httpx, "AsyncClient", functools.partial(real_client, transport=httpx.MockTransport(self.hub.handler))),
         ):
             patcher = mock.patch.object(target, attr, value)
@@ -221,6 +232,66 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertEqual(self.hub.ranges[0], "bytes=1000-")
         self.assertEqual(self._row("IQ3_S")["state"], "ready")
         self.assertEqual(json.loads(model_library.PROFILES_FILE.read_text())[REPO.lower()].get("pending"), None)
+
+    def test_short_network_failures_are_retried(self) -> None:
+        self.hub.failures = [503, httpx.ConnectError("no route")]
+        self._download("Q2_K")
+        self.assertEqual(self._row("Q2_K")["state"], "ready")
+        self.assertEqual(model_library._job.done, len(SMALL))
+
+    def test_a_damaged_file_is_refused_and_can_be_downloaded_again(self) -> None:
+        path = "Qwen4-35B-A3B-Uncensored-Q2_K.gguf"
+        self.hub.damaged = {path}
+        self._download("Q2_K")
+        row = self._row("Q2_K")
+        self.assertEqual((row["state"], row["done_bytes"]), ("partial", 0))
+        self.assertIn("damaged", row["error"])
+        self.hub.damaged = set()
+        self._download("Q2_K")
+        self.assertEqual(self._row("Q2_K")["state"], "ready")
+
+    def test_a_damaged_part_from_before_is_noticed(self) -> None:
+        blobs = docker_control._repo_cache_dir(self.models, REPO) / "blobs"
+        blobs.mkdir(parents=True)
+        (blobs / f"{_oid(SMALL)}.incomplete").write_bytes(b"X" * 100)
+        self._download("Q2_K")
+        self.assertIn("damaged", self._row("Q2_K")["error"])
+
+    def test_small_files_use_the_git_checksum(self) -> None:
+        oid = hashlib.sha1(b"blob %d\0" % len(SMALL) + SMALL).hexdigest()
+        checksum = model_library._new_checksum(oid, len(SMALL))
+        checksum.update(SMALL)
+        self.assertEqual(checksum.hexdigest(), oid)
+
+    def test_several_models_in_one_folder_stay_apart(self) -> None:
+        self.hub.tree = [
+            {**TREE[5], "path": "gguf/Qwen4-35B-A3B-Uncensored-Q2_K.gguf"},
+            {**TREE[4], "path": "gguf/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"},
+        ]
+        extra = {"gguf/Qwen4-35B-A3B-Uncensored-Q2_K.gguf": SMALL, "gguf/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf": SHARD2}
+        with mock.patch.dict(BLOBS, extra):
+            info = asyncio.run(model_library.lookup(REPO))
+            self.assertEqual({q["id"]: q["shards"] for q in info["quants"]}, {"Q2_K": 1, "Q4_K_M": 1})
+            self._download("Q2_K")
+            self._download("Q4_K_M")
+        self.assertIn("Q4_K_M.gguf", model_library.model_file_for(REPO, "Q4_K_M"))
+        asyncio.run(model_library.delete_quant(REPO, "Q2_K"))
+        self.assertEqual(self._row("Q4_K_M")["state"], "ready")
+        self.assertEqual(model_library.model_file_for(REPO, "Q2_K"), "")
+        asyncio.run(model_library.delete_quant(REPO, "Q4_K_M"))
+        self.assertFalse(docker_control._repo_cache_dir(self.models, REPO).exists())
+
+    def test_quant_names_from_folders(self) -> None:
+        for path, quant in (
+            ("UD-Q4_K_XL/Model-UD-Q4_K_XL-00001-of-00002.gguf", "UD-Q4_K_XL"),
+            ("BF16/Model-BF16-00001-of-00002.gguf", "BF16"),
+            ("Q8_0/model.gguf", "Q8_0"),
+            ("gguf/Model-Q8_0.gguf", "Q8_0"),
+            ("small/Model-Q8_0.gguf", "small-Q8_0"),
+            ("Model-UD-IQ2_XXS.gguf", "UD-IQ2_XXS"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(docker_control._tree_entry_quant_id(path, "owner/Model-GGUF"), quant)
 
     def test_disk_check_and_queue(self) -> None:
         with mock.patch.object(model_library, "_disk_free", return_value=10):

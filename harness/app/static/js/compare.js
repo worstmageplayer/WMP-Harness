@@ -203,6 +203,9 @@ function renderCompareResults() {
   const rows = ranked.map((t) => t.r);
   $("#compare-results").classList.toggle("hidden", !rows.length);
   if (!rows.length) return;
+  const kept = $("#compare-kept");
+  kept.textContent = `Newest ${cmp.data.keep_results} are kept`;
+  kept.classList.toggle("invisible", results.length < cmp.data.keep_results);
   const num = (v, unit = "") => (v == null ? "—" : `${Number(v).toLocaleString()}${unit}`);
   $("#compare-results-body").innerHTML = ranked
     .map(({ r, got, possible, sec, full }) => {

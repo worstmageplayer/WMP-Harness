@@ -48,30 +48,18 @@ function normalizeAllowedDir(entry) {
   };
 }
 
-function formatBwrapLabel(bwrap) {
-  if (!bwrap) return "Unavailable · Fail-Closed";
-  const ver = String(bwrap.version || "").trim();
-  if (!ver) return "Kernel Enforced · bubblewrap";
-  return ver.toLowerCase().includes("bubblewrap")
-    ? `Kernel Enforced · ${ver}`
-    : `Kernel Enforced · bubblewrap ${ver}`;
-}
-
 function renderBwrap(bwrap) {
   const ok = Boolean(bwrap.available) && bwrap.userns_ok !== false;
   const badge = $("#sb-bwrap-badge");
   badge.className = ok ? "kernel-badge safe" : "kernel-badge danger";
-  badge.innerHTML = ok
-    ? `${iconSvg("shield-check")}<span>${escapeHtml(formatBwrapLabel(bwrap))}</span>`
-    : `${iconSvg("shield-alert")}<span>Unavailable · Fail-Closed</span>`;
-  const okDetail = bwrap.path ? `Binary: ${bwrap.path}` : "User namespaces verified";
-  $("#sb-bwrap-detail").textContent = ok ? okDetail : bwrap.error || "bubblewrap unavailable; sandboxed execution blocked.";
+  badge.innerHTML = `${iconSvg(ok ? "shield-check" : "shield-alert")}<span>${ok ? "Sandbox ready" : "Sandbox unavailable"}</span>`;
+  $("#sb-bwrap-detail").textContent = ok ? `bubblewrap ${String(bwrap.version || "").replace(/^bubblewrap\s*/i, "")}`.trim() : bwrap.error || "";
 }
 
 function renderSecretPatterns(patterns) {
   $("#sb-secret-patterns").innerHTML = patterns.length
     ? patterns.map((p) => `<span class="pattern-pill">${escapeHtml(p)}</span>`).join("")
-    : `<span class="empty-muted">Default secret patterns active</span>`;
+    : `<span class="empty-muted">None</span>`;
 }
 
 function renderRows(sel, items, emptyText, buildRow) {
@@ -93,10 +81,10 @@ function buildAllowedDir(d) {
       <code class="sb-dir-path mono" title="${escapeHtml(d.path)}">${escapeHtml(d.path)}</code>
       <div class="sb-repo-top">
         <span class="${isWarn ? "risk-badge warn" : "risk-badge safe"}" title="${escapeHtml(reasons)}">${isWarn ? "High-Risk" : "Safe"}</span>
-        ${d.exists ? "" : `<span class="risk-badge warn">Missing on disk</span>`}
+        ${d.exists ? "" : `<span class="risk-badge warn">Missing</span>`}
       </div>
     </div>
-    <button type="button" class="btn-danger-ghost btn-sm" title="Remove directory from whitelist">Remove</button>
+    <button type="button" class="btn-danger-ghost btn-sm" title="Remove folder">Remove</button>
   `;
   row.querySelector("button").onclick = () => removeWhitelistDir(d.path);
   return row;
@@ -135,8 +123,7 @@ function renderWorkbenchUsage(st) {
   const bar = $("#sb-wb-bar");
   bar.style.width = `${pct}%`;
   bar.className = `bar-fill bar-ram ${barSeverityClass(pct)}`;
-  $("#sb-wb-prune-policy").textContent = `Prune > ${st.prune_days ?? 3} days`;
-  $("#btn-sb-clear-all").textContent = "Clear All";
+  $("#sb-wb-prune-policy").textContent = `Prune after ${st.prune_days ?? 3} days`;
 }
 
 function workbenchLabels(wb) {
@@ -171,7 +158,7 @@ function buildWorkbench(wb) {
     </div>
     <div class="sb-wb-actions">
       <button type="button" class="btn-ghost btn-sm" data-act="diff">Review</button>
-      <button type="button" class="btn-danger-ghost btn-sm" data-act="delete">Delete Clone</button>
+      <button type="button" class="btn-danger-ghost btn-sm" data-act="delete">Delete</button>
     </div>
   `;
   bindWorkbenchActions(card, name);
@@ -201,10 +188,10 @@ function buildDrawerWorkbench(wb) {
 }
 
 function renderSandboxOffline() {
-  renderBwrap({ error: "Sandbox backend endpoints (/api/sandbox/*) are offline or not mounted." });
-  renderSecretPatterns([".env", "*.pem", "*.key", "id_rsa*"]);
+  renderBwrap({ error: "" });
+  renderSecretPatterns([]);
   for (const sel of ["#sb-whitelist-list", "#sb-repos-list", "#sb-workbenches-list"]) {
-    renderRows(sel, [], "Sandbox backend offline.");
+    renderRows(sel, [], "Unavailable");
   }
 }
 
@@ -219,27 +206,20 @@ function renderSandboxView() {
   const listOf = (key) => (Array.isArray(st[key]) ? st[key] : []);
   renderBwrap(st.bwrap || {});
   renderSecretPatterns(listOf("secret_mask_patterns"));
-  renderRows(
-    "#sb-whitelist-list",
-    listOf("allowed_dirs").map(normalizeAllowedDir),
-    "No directories whitelisted yet. Add a project folder above to grant read-only access.",
-    buildAllowedDir,
-  );
-  renderRows("#sb-repos-list", listOf("repos"), "No Git repositories discovered inside whitelisted folders yet.", buildRepo);
+  renderRows("#sb-whitelist-list", listOf("allowed_dirs").map(normalizeAllowedDir), "No folders", buildAllowedDir);
+  renderRows("#sb-repos-list", listOf("repos"), "No repositories", buildRepo);
   renderWorkbenchUsage(st);
 
   const workbenches = listOf("workbenches");
   const badge = $("#drawer-workbench-badge");
   badge.textContent = String(workbenches.length);
   badge.classList.toggle("hidden", workbenches.length === 0);
-  renderRows("#sb-workbenches-list", workbenches, "No active workbench clones in ./data/workbench/.", buildWorkbench);
+  renderRows("#sb-workbenches-list", workbenches, "No workbenches", buildWorkbench);
 }
 
 function renderDrawerWorkbench() {
   const workbenches = state.sandboxAvailable && state.sandboxStatus ? state.sandboxStatus.workbenches || [] : [];
-  const emptyText = state.sandboxAvailable
-    ? "No active workbench clones. Start a Repo chat to isolate edits here."
-    : "Sandbox API offline. Open Sandbox view once backend is running.";
+  const emptyText = state.sandboxAvailable ? "No workbenches" : "Unavailable";
   renderRows("#drawer-workbench-list", workbenches, emptyText, buildDrawerWorkbench);
 }
 
@@ -254,7 +234,7 @@ function showWhitelistBlocked(reasons) {
   const errBox = $("#sb-whitelist-error");
   const list = Array.isArray(reasons) && reasons.length ? reasons : ["Directory is blocked by security policy."];
   errBox.innerHTML = `
-    <strong>Directory Blocked</strong>
+    <strong>This folder can't be added</strong>
     <ul>${list.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
   `;
   errBox.classList.remove("hidden");
@@ -276,7 +256,7 @@ async function handleWhitelistAdd() {
   const input = $("#sb-whitelist-input");
   const rawPath = input.value.trim();
   if (!rawPath) {
-    showToast("Enter a directory path to check and whitelist.", "warn");
+    showToast("Enter a folder path", "warn");
     return;
   }
 
@@ -325,7 +305,7 @@ async function handleWhitelistAdd() {
     renderSandboxView();
     renderDrawerWorkbench();
     await fetchStatus();
-    showToast(`Whitelisted ${resolvedPath} (read-only).`, "ok");
+    showToast(`Added ${resolvedPath}`, "ok");
   } catch (err) {
     showWhitelistBlocked([`Request failed: ${err.message}`]);
   } finally {
@@ -353,7 +333,7 @@ async function confirmRiskyWhitelist() {
     renderSandboxView();
     renderDrawerWorkbench();
     await fetchStatus();
-    showToast(`Granted read-only access to ${path}.`, "warn", 4800);
+    showToast(`Added ${path}`, "warn", 4800);
   } catch (err) {
     showToast(`Failed to confirm directory: ${err.message}`, "err");
   } finally {
@@ -375,7 +355,7 @@ async function removeWhitelistDir(dirPath) {
     renderSandboxView();
     renderDrawerWorkbench();
     await fetchStatus();
-    showToast(`Removed ${dirPath} from whitelist.`, "info");
+    showToast(`Removed ${dirPath}`, "info");
   } catch (err) {
     showToast(`Remove error: ${err.message}`, "err");
   }
@@ -430,7 +410,7 @@ async function pruneWorkbenches({ all = false, repoName = null }) {
     await fetchStatus();
     const removedCount = Array.isArray(data.removed) ? data.removed.length : 0;
     showToast(
-      removedCount > 0 ? `Removed ${removedCount} workbench clone${removedCount === 1 ? "" : "s"}.` : "No stale workbenches to prune.",
+      removedCount > 0 ? `Removed ${removedCount} workbench clone${removedCount === 1 ? "" : "s"}.` : "Nothing to prune",
       "ok"
     );
   } catch (err) {

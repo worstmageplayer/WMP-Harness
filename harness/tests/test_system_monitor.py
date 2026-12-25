@@ -1,8 +1,10 @@
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 HARNESS_DIR = Path(__file__).resolve().parents[1]
 if str(HARNESS_DIR) not in sys.path:
@@ -74,6 +76,27 @@ class MemorySplitTests(unittest.TestCase):
     def test_model_process_name(self):
         self.assertTrue(system_monitor._is_model_process("llama-server"))
         self.assertFalse(system_monitor._is_model_process("chrome"))
+
+
+class GpuTests(unittest.TestCase):
+    def _gpu(self, stdout: str) -> dict:
+        done = subprocess.CompletedProcess([], 0, stdout=stdout, stderr="")
+        with mock.patch.object(system_monitor.subprocess, "run", return_value=done):
+            return system_monitor._query_gpu_sync()
+
+    def test_several_cards_are_added_up(self):
+        gpu = self._gpu("RTX 4090, 80, 1000, 24000, 60, 200, 450, 450\nRTX 3060, 20, 500, 12000, 70, 50, [N/A], 170\n")
+        self.assertEqual((gpu["count"], gpu["name"]), (2, "RTX 4090 + RTX 3060"))
+        self.assertEqual((gpu["vram_used_mib"], gpu["vram_total_mib"]), (1500.0, 36000.0))
+        self.assertEqual((gpu["gpu_util_pct"], gpu["temp_c"]), (50.0, 70.0))
+        self.assertEqual((gpu["power_w"], gpu["power_limit_w"]), (250.0, 620.0))
+
+    def test_equal_cards_are_counted(self):
+        gpu = self._gpu("RTX 3090, 1, 1, 24000, 40, 20, 350\nRTX 3090, 1, 1, 24000, 40, 20, 350\n")
+        self.assertEqual(gpu["name"], "2 × RTX 3090")
+
+    def test_unreadable_answer_means_no_card(self):
+        self.assertFalse(self._gpu("something else\n")["available"])
 
 
 if __name__ == "__main__":

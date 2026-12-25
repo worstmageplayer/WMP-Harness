@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,8 @@ _DISK_MARGIN_BYTES = 1024**3
 _OS_RESERVE_GB = 5.0
 _CHUNK = 1 << 20
 _SPEED_WINDOW_S = 15.0
+_RETRY_WAITS_S = (1.0, 3.0, 10.0, 30.0, 60.0)
+_RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 _HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _REPO_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -34,6 +37,10 @@ _INFO_TTL_S = 600.0
 
 
 class LibraryError(ValueError):
+    pass
+
+
+class _TryAgain(LibraryError):
     pass
 
 
@@ -346,6 +353,7 @@ class _Job:
         self.files = files
         self.total = sum(int(f["size"]) for f in files)
         self.done = 0
+        self.finished = 0
         self.error: str | None = None
         self.cancel = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
@@ -366,6 +374,10 @@ class _Job:
             return 0.0
         t0, b0 = self.samples[0]
         return (self.done - b0) / (now - t0) if now - t0 >= 0.5 else 0.0
+
+    def rewind(self) -> None:
+        self.done = self.finished
+        self.samples.clear()
 
     def skip(self, size: int) -> None:
         self.done += size
@@ -426,7 +438,41 @@ def _link(repo_dir: Path, rev: str, path: str, oid: str) -> None:
     os.symlink(target, link)
 
 
+def _new_checksum(oid: str, size: int) -> Any:
+    return hashlib.sha256() if len(oid) == 64 else hashlib.sha1(b"blob %d\0" % size)
+
+
+def _checksum_of(part: Path, oid: str, size: int, stop: asyncio.Event) -> Any:
+    checksum = _new_checksum(oid, size)
+    with open(part, "rb") as fh:
+        while not stop.is_set() and (chunk := fh.read(_CHUNK)):
+            checksum.update(chunk)
+    return checksum
+
+
 async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: dict[str, Any]) -> bool:
+    before = job.done
+    failures = 0
+    while True:
+        try:
+            return await _fetch_file_once(client, job, repo_dir, f)
+        except (httpx.HTTPError, _TryAgain):
+            if job.done > before + _CHUNK:
+                failures = 0
+            if failures == len(_RETRY_WAITS_S):
+                raise
+            wait = _RETRY_WAITS_S[failures]
+            failures += 1
+            before = max(before, job.done)
+            job.rewind()
+            try:
+                await asyncio.wait_for(job.cancel.wait(), timeout=wait)
+                return False
+            except asyncio.TimeoutError:
+                continue
+
+
+async def _fetch_file_once(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: dict[str, Any]) -> bool:
     blobs = repo_dir / "blobs"
     blob = blobs / f["oid"]
     size = int(f["size"])
@@ -438,6 +484,11 @@ async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: d
     if have > size:
         part.unlink()
         have = 0
+    checksum = _new_checksum(f["oid"], size)
+    if have:
+        checksum = await asyncio.to_thread(_checksum_of, part, f["oid"], size, job.cancel)
+        if job.cancel.is_set():
+            return False
     if have < size:
         url = f"{HF_BASE}/{job.repo}/resolve/{quote(job.rev, safe='')}/{quote(f['path'])}"
         headers = _hf_headers()
@@ -447,6 +498,9 @@ async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: d
         async with client.stream("GET", url, headers=headers) as resp:
             if resp.status_code == 200 and have:
                 have = 0
+                checksum = _new_checksum(f["oid"], size)
+            elif resp.status_code in _RETRY_STATUSES:
+                raise _TryAgain(f"Download failed: HTTP {resp.status_code}")
             elif resp.status_code not in (200, 206):
                 raise LibraryError(f"Download failed: HTTP {resp.status_code}")
             job.skip(have)
@@ -454,13 +508,15 @@ async def _fetch_file(client: httpx.AsyncClient, job: _Job, repo_dir: Path, f: d
                 async for chunk in resp.aiter_bytes(_CHUNK):
                     if job.cancel.is_set():
                         return False
+                    await asyncio.to_thread(checksum.update, chunk)
                     fh.write(chunk)
                     job.done += len(chunk)
                     job.tick()
     else:
         job.skip(have)
-    if part.stat().st_size != size:
-        raise LibraryError(f"{f['path']} came out the wrong size")
+    if part.stat().st_size != size or checksum.hexdigest() != f["oid"]:
+        part.unlink()
+        raise LibraryError(f"{f['path']} arrived damaged. Download it again")
     os.replace(part, blob)
     return True
 
@@ -474,6 +530,7 @@ async def _run(job: _Job) -> None:
             for f in job.files:
                 if not await _fetch_file(client, job, repo_dir, f):
                     return
+                job.finished += int(f["size"])
                 _link(repo_dir, job.rev, f["path"], f["oid"])
         refs = repo_dir / "refs"
         refs.mkdir(parents=True, exist_ok=True)
@@ -544,20 +601,6 @@ async def pause_download(repo: str, quant: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-def _quant_paths(snap: Path, repo: str, quant: str) -> list[Path]:
-    found: list[Path] = []
-    sub = snap / quant
-    if sub.is_dir() and not sub.is_symlink():
-        found.append(sub)
-    for entry in snap.iterdir():
-        if entry.is_dir() and not entry.is_symlink():
-            continue
-        if entry.name.lower().endswith((".gguf", ".gguf.incomplete")) and not dc._is_mmproj_filename(entry.name):
-            if dc._infer_quant_id_from_filename(entry.name, repo) == quant:
-                found.append(entry)
-    return found
-
-
 def _remaining_blob_refs(repo_dir: Path) -> set[str]:
     refs: set[str] = set()
     snaps = repo_dir / "snapshots"
@@ -596,11 +639,12 @@ async def delete_quant(repo: str, quant: str) -> dict[str, Any]:
             for snap in snaps.iterdir():
                 if not snap.is_dir():
                     continue
-                for path in _quant_paths(snap, repo, quant):
-                    if path.is_dir() and not path.is_symlink():
-                        shutil.rmtree(path)
-                    else:
-                        path.unlink()
+                for path in dc.quant_files(snap, repo).get(quant, []):
+                    path.unlink()
+                    for folder in path.parents:
+                        if folder == snap or any(folder.iterdir()):
+                            break
+                        folder.rmdir()
         after = _remaining_blob_refs(repo_dir)
         blobs = repo_dir / "blobs"
         manifest = _pending(repo).get(quant) or {}
@@ -711,10 +755,7 @@ def model_file_for(repo: str, quant: str) -> str:
         preferred = refs_main.read_text(encoding="utf-8", errors="replace").strip()
     snap_dirs = sorted((p for p in snaps.iterdir() if p.is_dir()), key=lambda p: p.name != preferred)
     for snap in snap_dirs:
-        files: list[Path] = []
-        for path in _quant_paths(snap, repo, quant):
-            files.extend(sorted(path.rglob("*.gguf")) if path.is_dir() else [path])
-        files = [f for f in files if f.name.lower().endswith(".gguf") and f.exists() and not dc._is_mmproj_filename(f.name)]
+        files = [f for f in dc.quant_files(snap, repo).get(quant, []) if f.name.lower().endswith(".gguf") and f.exists()]
         if files:
             first = sorted(files, key=lambda f: f.name)[0]
             try:

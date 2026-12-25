@@ -45,7 +45,7 @@
           <span class="status-dot loading" id="status-dot" aria-hidden="true"></span>
           <span class="status-model" id="status-model"></span><span class="status-label" id="status-label">Connecting</span>
         </button>
-        <button type="button" id="btn-export" class="btn-quiet" disabled title="Export as Markdown">Export</button>
+        <button type="button" id="btn-export" class="btn-quiet" disabled title="Export as Markdown" aria-label="Export"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/></svg><span>Export</span></button>
         <button type="button" id="btn-toggle-drawer" class="btn-quiet active" title="Show or hide the side panel">Panel</button>
       </header>
 
@@ -231,7 +231,7 @@
 
       <div class="panel hidden" id="tab-panel-workbench">
         <div class="group">
-          <div class="workbench-drawer-list" id="drawer-workbench-list"><p class="muted">No workbenches.</p></div>
+          <div class="workbench-drawer-list" id="drawer-workbench-list"><p class="empty-muted">No workbenches</p></div>
           <button type="button" id="btn-drawer-manage-whitelist" class="btn-link">Manage sandbox</button>
         </div>
       </div>
@@ -239,7 +239,7 @@
       <div class="panel hidden" id="tab-panel-workspace">
         <div class="group">
           <label class="btn">Upload<input type="file" id="workspace-upload-input" hidden multiple /></label>
-          <div class="workspace-list" id="workspace-list"><p class="muted">No files.</p></div>
+          <div class="workspace-list" id="workspace-list"><p class="empty-muted">No files</p></div>
         </div>
       </div>
     </aside>
@@ -286,12 +286,12 @@
               <button type="button" id="btn-sb-confirm-risky" class="btn" disabled>Allow</button>
             </div>
           </div>
-          <div class="list" id="sb-whitelist-list"><p class="muted">No folders.</p></div>
+          <div class="list" id="sb-whitelist-list"><p class="empty-muted">No folders</p></div>
         </section>
 
         <section class="section">
           <h2>Repositories</h2>
-          <div class="list" id="sb-repos-list"><p class="muted">No repositories found.</p></div>
+          <div class="list" id="sb-repos-list"><p class="empty-muted">No repositories</p></div>
         </section>
 
         <section class="section">
@@ -305,7 +305,7 @@
             <span class="label">Disk <span class="muted" id="sb-wb-usage">0 / 2048 MB</span></span>
             <span class="meter"><span class="meter-fill" id="sb-wb-bar" style="width:0%"></span></span>
           </div>
-          <div class="list" id="sb-workbenches-list"><p class="muted">No workbenches.</p></div>
+          <div class="list" id="sb-workbenches-list"><p class="empty-muted">No workbenches</p></div>
         </section>
       </div>
     </main>
@@ -318,7 +318,7 @@
         <h1 class="view-title">System</h1>
         <span class="muted" id="tm-updated-label"></span>
         <div class="bar-spacer"></div>
-        <button type="button" id="btn-tm-autorefresh" class="btn-quiet active" title="Refresh every 2 seconds">Auto-refresh</button>
+        <button type="button" id="btn-tm-autorefresh" class="btn-quiet active" aria-pressed="true" title="Every 2 seconds">Auto-refresh on</button>
         <button type="button" id="btn-tm-refresh" class="btn-quiet">Refresh</button>
       </header>
 
@@ -357,10 +357,10 @@
             <colgroup><col /><col class="tm-col-num" /><col class="tm-col-num" /><col class="tm-col-cpu" /><col class="tm-col-act" /></colgroup>
             <thead>
               <tr>
-                <th class="sortable" data-sort="name">Name <span class="sort-ind"></span></th>
-                <th class="sortable num active-sort" data-sort="ram_mib">Memory <span class="sort-ind">▼</span></th>
-                <th class="sortable num" data-sort="vram_mib">GPU memory <span class="sort-ind"></span></th>
-                <th class="sortable num" data-sort="cpu_pct">CPU <span class="sort-ind"></span></th>
+                <th class="sortable" data-sort="name"><button type="button" class="sort-btn"><span>Name</span><span class="sort-ind"></span></button></th>
+                <th class="sortable num active-sort" data-sort="ram_mib"><button type="button" class="sort-btn"><span>Memory</span><span class="sort-ind">▼</span></button></th>
+                <th class="sortable num" data-sort="vram_mib"><button type="button" class="sort-btn"><span>GPU memory</span><span class="sort-ind"></span></button></th>
+                <th class="sortable num" data-sort="cpu_pct"><button type="button" class="sort-btn"><span>CPU</span><span class="sort-ind"></span></button></th>
                 <th class="col-actions"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -405,7 +405,7 @@
 
         <div class="compare-results hidden" id="compare-results">
           <section class="section">
-            <h2>Results</h2>
+            <div class="row"><h2 class="grow">Results</h2><span class="muted invisible" id="compare-kept"></span></div>
             <div class="table-wrap">
               <table class="table cmp-table">
                 <colgroup><col /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-prompt" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-num" /><col class="cmp-col-act" /></colgroup>
@@ -504,7 +504,7 @@
         <div class="bar-spacer"></div>
         <button type="button" id="btn-settings-close" class="btn-quiet" aria-label="Close">Close</button>
       </div>
-      <form id="settings-form" class="modal-body">
+      <form id="settings-form" class="modal-body" novalidate>
         <div class="field">
           <label class="label" for="set-ctx-size">Context size</label>
           <div class="row">
@@ -670,7 +670,7 @@
     <div class="qm">
       <h2 id="quit-modal-title">Quit WMP Harness?</h2>
       <p class="qm-body" id="quit-modal-desc">Stops llama-server and closes this UI.</p>
-      <p class="qm-warn hidden" id="quit-modal-warn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><span>A reply is still generating and will be cut off.</span></p>
+      <p class="qm-warn hidden" id="quit-modal-warn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><span id="quit-modal-warn-text"></span></p>
       <div class="qm-foot">
         <span class="qm-status" id="quit-modal-status" role="status" aria-live="polite"></span>
         <button type="button" id="btn-quit-cancel" class="btn">Cancel</button>

@@ -5,7 +5,9 @@ import { stopTaskManagerPolling } from "./system.js";
 
 function openQuitModal() {
   if (state.shuttingDown) return;
-  $("#quit-modal-warn").classList.toggle("hidden", !state.runningChats.size && !state.comparing);
+  const warning = state.runningChats.size ? "A reply is still running and will be cut off." : state.comparing ? "Compare is still running and will stop." : "";
+  $("#quit-modal-warn").classList.toggle("hidden", !warning);
+  $("#quit-modal-warn-text").textContent = warning;
   $("#quit-modal-status").textContent = "";
   $("#btn-quit-cancel").disabled = false;
   $("#btn-quit-confirm").disabled = false;

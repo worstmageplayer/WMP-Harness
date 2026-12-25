@@ -1,4 +1,3 @@
-import { getActiveModelLabel } from "./state.js";
 import { $, escapeHtml, iconSvg } from "./dom.js";
 import { showToast, showUndoToast } from "./toast.js";
 import { extractErrorDetail, undoDelete } from "./api.js";
@@ -19,7 +18,7 @@ export async function loadWorkspaceFiles() {
     }
 
     if (!files.length) {
-      list.innerHTML = `<div class="empty-muted">No files yet. Ask ${escapeHtml(getActiveModelLabel())} to create a script or upload one above.</div>`;
+      list.innerHTML = `<div class="empty-muted">No files</div>`;
       return;
     }
     list.innerHTML = "";

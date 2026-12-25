@@ -33,7 +33,7 @@ async def _why_not_ready(state: str, docker: dict[str, Any]) -> dict[str, str]:
     if image["active"]:
         return {
             "state": "loading",
-            "detail": "Downloading the Docker image for llama-server. It is several GB and only needed once.",
+            "detail": "Downloading the Docker image (several GB, once).",
         }
     if docker.get("failed"):
         error = await last_start_error()
@@ -44,7 +44,7 @@ async def _why_not_ready(state: str, docker: dict[str, Any]) -> dict[str, str]:
         detail = f"llama-server failed to start: {error}" if error else "llama-server is stopped."
         return {"state": "offline", "detail": detail}
     if docker.get("state") == "docker_unavailable" and state == "loading":
-        return {"state": "offline", "detail": "llama-server unreachable (Docker daemon unavailable)."}
+        return {"state": "offline", "detail": "Docker isn't running."}
     return {}
 
 

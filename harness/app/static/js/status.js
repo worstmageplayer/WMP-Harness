@@ -112,9 +112,7 @@ function bannerText(llama, download) {
   if (state.comparing) return "Compare is running";
   if (state.switchingModel) return `Loading ${state.switchingModel}`;
   if (llama.state === "ready") return "";
-  if (llama.state !== "offline") return `${llama.detail} Click View Logs to watch download & GPU offload progress.`;
-  if (String(llama.detail || "").startsWith("llama-server failed")) return llama.detail;
-  return `${llama.detail} Start it from the Model panel.`;
+  return llama.detail;
 }
 
 function renderBanner(llama, download) {

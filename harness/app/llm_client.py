@@ -93,7 +93,7 @@ async def get_llama_status() -> dict[str, Any]:
     model_alias = cfg["model_alias"]
     info: dict[str, Any] = {
         "state": "offline",
-        "detail": "Cannot reach llama-server yet.",
+        "detail": "Cannot reach llama-server.",
         "model": model_alias,
         "n_ctx": None,
         "vision": False,
@@ -109,7 +109,7 @@ async def get_llama_status() -> dict[str, Any]:
                 status_str = data.get("status", "ok")
                 if status_str == "ok":
                     info["state"] = "ready"
-                    info["detail"] = "Model loaded and ready."
+                    info["detail"] = "Ready."
                 else:
                     info["state"] = "loading"
                     info["detail"] = f"Server status: {status_str}"
@@ -117,7 +117,7 @@ async def get_llama_status() -> dict[str, Any]:
                 info["slots_processing"] = data.get("slots_processing")
             elif health.status_code == 503:
                 info["state"] = "loading"
-                info["detail"] = "Downloading or loading model weights into GPU/RAM..."
+                info["detail"] = "Loading the model."
             else:
                 info["state"] = "loading"
                 info["detail"] = f"llama-server returned HTTP {health.status_code}"
@@ -137,7 +137,7 @@ async def get_llama_status() -> dict[str, Any]:
                     pass
     except httpx.ConnectError:
         info["state"] = "loading"
-        info["detail"] = "Waiting for llama-server container (downloading model on first start)..."
+        info["detail"] = "Waiting for llama-server."
     except Exception as exc:
         info["state"] = "offline"
         info["detail"] = str(exc)

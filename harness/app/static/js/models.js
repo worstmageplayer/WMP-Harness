@@ -61,7 +61,7 @@ function libRowDownloadHtml(r) {
 function libRowHtml(r) {
   const sub = [r.quant];
   if (Number(r.size_bytes) > 0) sub.push(formatGb(r.size_bytes));
-  if (r.state === "missing") sub.push("Not downloaded");
+  if (r.state === "missing" && !(r.active && state.dockerRunning && state.llamaState === "ready")) sub.push("Not downloaded");
   return `<svg class="icon chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span class="mname">${escapeHtml(r.alias)}</span><span class="msub">${escapeHtml(sub.join(" · "))}${libRowRunHtml(r)}</span>${libRowDownloadHtml(r)}`;
 }
 

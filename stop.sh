@@ -6,10 +6,8 @@ cd "$SCRIPT_DIR"
 
 PID_FILE="$SCRIPT_DIR/.harness.pid"
 
-if [[ -z "${WEB_PORT:-}" ]]; then
-  WEB_PORT="$(grep -E '^[[:space:]]*WEB_PORT=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '[:space:]"'\''' || true)"
-fi
-SHUTDOWN_URL="http://127.0.0.1:${WEB_PORT:-3000}/api/harness/shutdown"
+source "$SCRIPT_DIR/env.sh"
+SHUTDOWN_URL="http://127.0.0.1:$(env_port WEB_PORT 3000)/api/harness/shutdown"
 
 request_shutdown() {
   if command -v curl >/dev/null 2>&1; then
@@ -39,9 +37,15 @@ if [[ -f "$PID_FILE" ]]; then
   rm -f "$PID_FILE"
 fi
 
+if ! command -v docker >/dev/null 2>&1; then
+  echo "Stopped the harness. Docker isn't installed, so there is no llama-server to stop."
+  exit 0
+fi
+
 echo "Stopping llama-server (llama.cpp CUDA) container..."
-if command -v docker >/dev/null 2>&1; then
-  docker compose down || true
+if ! docker compose down; then
+  echo "Error: llama-server could not be stopped and may still use VRAM and RAM." >&2
+  exit 1
 fi
 
 echo "Stopped. All VRAM and RAM have been freed."

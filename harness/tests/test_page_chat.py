@@ -287,7 +287,11 @@ class ChatListTests(PageCase):
         self.page.fill("#conv-search", "pea")
         self.assertEqual(self.page.js("document.querySelectorAll('.conv-item').length"), 1)
         self.page.fill("#conv-search", "nothing")
-        self.assertEqual(self.page.text("#conv-list"), "No matching chats.")
+        self.assertEqual(self.page.text("#conv-list"), "No matches")
+        self.page.fill("#conv-search", "")
+        self.page.js("document.querySelector('.conv-open').focus()")
+        self.page.press("Enter")
+        self.page.wait("document.activeElement.matches('.conv-open[aria-current]')", "the open chat to keep focus")
         self.page.fill("#conv-search", "")
 
         self.page.click("#chat-title-input")
