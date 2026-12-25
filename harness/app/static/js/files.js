@@ -10,10 +10,11 @@ export async function loadWorkspaceFiles() {
     const data = await res.json();
     const list = $("#workspace-list");
     const files = data.files || [];
+    const total = data.total ?? files.length;
 
     const badge = $("#drawer-workspace-badge");
     if (badge) {
-      badge.textContent = String(files.length);
+      badge.textContent = String(total);
       badge.classList.toggle("hidden", files.length === 0);
     }
 
@@ -45,17 +46,30 @@ export async function loadWorkspaceFiles() {
       };
       list.appendChild(row);
     });
+    if (total > files.length) {
+      list.insertAdjacentHTML("beforeend", `<div class="empty-muted">Newest ${files.length} of ${total.toLocaleString()} files</div>`);
+    }
   } catch {}
+}
+
+async function uploadFile(file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const res = await fetch("/api/workspace/upload", { method: "POST", body: fd });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(extractErrorDetail(data, `HTTP ${res.status}`));
+    if (data.path !== file.name) showToast(`Saved as ${data.path}`, "ok");
+  } catch (err) {
+    showToast(`Could not upload ${file.name}: ${err.message}`, "err", 6000);
+  }
 }
 
 export function initFiles() {
   $("#workspace-upload-input").onchange = async (ev) => {
-    const file = ev.target.files[0];
-    if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    await fetch("/api/workspace/upload", { method: "POST", body: fd });
+    const files = [...ev.target.files];
     ev.target.value = "";
+    for (const file of files) await uploadFile(file);
     loadWorkspaceFiles();
   };
 }

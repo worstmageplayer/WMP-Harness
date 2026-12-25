@@ -2,12 +2,12 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from .common import (
+    GitError,
     SandboxPolicyError,
     SandboxUnavailableError,
     is_within,
@@ -105,7 +105,9 @@ def _add_git_state(item: dict[str, Any], folder: Path) -> None:
             if res.returncode == 0:
                 item["commits_ahead"] = int(res.stdout.strip())
                 item["unmerged"] = item["commits_ahead"] > 0 and not _is_merged(item, folder)
-    except (SandboxUnavailableError, subprocess.TimeoutExpired, ValueError):
+    except GitError as exc:
+        item["problem"] = str(exc)
+    except (SandboxUnavailableError, ValueError):
         pass
 
 
@@ -129,6 +131,7 @@ def _describe(folder: Path, meta: dict[str, Any], cutoff: datetime) -> dict[str,
         "commits_ahead": 0,
         "unmerged": False,
         "dirty": False,
+        "problem": "",
         "size_mb": _size_mb(folder),
         "created_at": meta.get("created_at") or updated_at,
         "updated_at": updated_at,

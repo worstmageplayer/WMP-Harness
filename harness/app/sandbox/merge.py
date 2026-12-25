@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Any
 
-from .git import git_branch, git_dirty, git_run, identity_args
+from .git import GIT_TIMED_OUT, git_branch, git_dirty, git_run, identity_args
 from .handoff import open_handoff
 from .review import ImportFailed, branch_bundle, branch_commit, fetch_target, has_commit
 
@@ -68,6 +68,8 @@ def _merge(source_repo: Path, commit_id: str, message: str) -> None:
             conflict=True,
             conflict_output=output,
         )
+    if res.returncode == GIT_TIMED_OUT:
+        raise MergeRefused("Git took too long and was stopped. Check your repo with git status.", output=output)
     raise MergeRefused("Git couldn't merge the changes. Your repo is unchanged.", output=output)
 
 

@@ -7,7 +7,7 @@ import httpx
 import psutil
 
 MAX_REDIRECTS = 5
-TOTAL_SECONDS = 30.0
+TOTAL_SECONDS = 60.0
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 BLOCKED = "Fetching local/internal network addresses is blocked."
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) LocalHarness/1.0"
@@ -23,13 +23,6 @@ class Fetched(NamedTuple):
     charset: str
     data: bytes
     cut: bool
-
-    @property
-    def text(self) -> str:
-        try:
-            return self.data.decode(self.charset, errors="replace")
-        except LookupError:
-            return self.data.decode("utf-8", errors="replace")
 
 
 def _inner_ipv4(ip: Any) -> Any:
@@ -76,7 +69,7 @@ async def _read(resp: httpx.Response, url: httpx.URL, limit: int) -> Fetched:
     return Fetched(
         url=str(url),
         content_type=resp.headers.get("content-type", "").lower(),
-        charset=resp.charset_encoding or "utf-8",
+        charset=resp.charset_encoding or "",
         data=bytes(data[:limit]),
         cut=len(data) > limit,
     )

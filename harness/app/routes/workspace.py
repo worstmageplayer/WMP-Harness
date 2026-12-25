@@ -37,7 +37,8 @@ async def api_extract_attachment(file: UploadFile = File(...)):
 
 @router.get("/api/workspace/files")
 async def api_workspace_files():
-    return {"files": list_workspace_files()}
+    files, total = await asyncio.to_thread(list_workspace_files)
+    return {"files": files, "total": total}
 
 
 @router.post("/api/workspace/upload")
@@ -45,8 +46,13 @@ async def api_workspace_upload(file: UploadFile = File(...)):
     name = Path(file.filename or "uploaded.txt").name
     data = await _read_upload(file)
     with errors_as({ValueError: 400, PermissionError: 400}):
-        await asyncio.to_thread(save_upload, name, data)
-    return {"path": name, "size": len(data)}
+        try:
+            saved = await asyncio.to_thread(save_upload, name, data)
+        except PermissionError:
+            raise
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Couldn't save the file: {exc.strerror or exc}")
+    return {"path": saved, "size": len(data)}
 
 
 @router.get("/api/workspace/files/{file_path:path}")

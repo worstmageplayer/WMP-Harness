@@ -102,6 +102,10 @@ function buildAllowedDir(d) {
   return row;
 }
 
+function problemBadge({ problem }) {
+  return problem ? `<span class="risk-badge warn" title="${escapeHtml(problem)}">Git failed</span>` : "";
+}
+
 function buildRepo(repo) {
   const card = document.createElement("div");
   card.className = "sb-repo-card";
@@ -109,7 +113,8 @@ function buildRepo(repo) {
     <div class="sb-repo-info">
       <div class="sb-repo-top">
         <span class="sb-repo-name">${escapeHtml(repo.name || "Repository")}</span>
-        <span class="risk-badge branch mono">${iconSvg("git-branch")}<span>${escapeHtml(repo.branch || "HEAD")}</span></span>
+        <span class="risk-badge branch mono">${iconSvg("git-branch")}<span>${escapeHtml(repo.branch || "Unknown")}</span></span>
+        ${problemBadge(repo)}
         ${repo.dirty ? `<span class="risk-badge dirty">Dirty</span>` : ""}
         ${repo.has_commits === false ? `<span class="risk-badge warn">No Commits</span>` : ""}
         ${repo.committed_secrets?.length ? `<span class="risk-badge warn" title="${escapeHtml(repo.committed_secrets.join("\n"))}">Secrets in git</span>` : ""}
@@ -139,7 +144,7 @@ function workbenchLabels(wb) {
     name: wb.name || wb.repo_name || "workbench",
     branches: `${escapeHtml(wb.agent_branch || wb.branch || "wmp/task")} -&gt; ${escapeHtml(wb.target_branch || "main")}`,
     size: wb.size_mb != null ? `${Number(wb.size_mb).toFixed(1)} MB` : "—",
-    dirty: wb.dirty ? `<span class="risk-badge dirty">Dirty</span>` : "",
+    dirty: problemBadge(wb) || (wb.dirty ? `<span class="risk-badge dirty">Dirty</span>` : ""),
   };
 }
 
@@ -378,6 +383,7 @@ async function removeWhitelistDir(dirPath) {
 
 function unsavedWork(wb) {
   const parts = [];
+  if (wb.problem) parts.push("changes that couldn't be checked");
   if (wb.dirty) parts.push("uncommitted changes");
   if (wb.unmerged) parts.push(`${wb.commits_ahead} unmerged commit${wb.commits_ahead === 1 ? "" : "s"}`);
   return parts.join(" and ");

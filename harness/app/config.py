@@ -127,6 +127,7 @@ WORKSPACE_DIR = Path(get_env("WORKSPACE_DIR", str(DATA_DIR / "workspace")))
 WORKBENCH_DIR = Path(get_env("WORKBENCH_DIR", str(DATA_DIR / "workbench")))
 SANDBOX_POLICY_PATH = Path(get_env("SANDBOX_POLICY_PATH", str(DATA_DIR / "sandbox_policy.json")))
 DB_PATH = DATA_DIR / "harness.db"
+OWN_FILE_PREFIX = ".wmp-tmp-"
 
 THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 

@@ -6,7 +6,7 @@ from typing import Any
 
 from ..capped import TooMuchOutput, run_capped
 from .bwrap import bwrap_command, refuse_if_not_started, with_limits
-from .common import SandboxError, SandboxUnavailableError, is_within, meta_dir, resolved, workbench_root, write_json
+from .common import GitError, SandboxError, SandboxUnavailableError, is_within, meta_dir, resolved, workbench_root, write_json
 from .meta import load_meta, meta_path
 from .mounts import readonly_mount_args
 from .secret_files import git_config_has_credentials
@@ -20,6 +20,7 @@ SAFE_GIT_FLAGS = (
     "-c",
     "safe.bareRepository=explicit",
 )
+GIT_TIMED_OUT = 124
 OWN_FILES_SCRIPT = (
     "find . -type f -links +1 -exec sh -c "
     "'for f; do cp -p \"$f\" \"$f.wmp-own\" && mv -f \"$f.wmp-own\" \"$f\" || exit 1; done' sh {} +"
@@ -157,21 +158,24 @@ def git_run(
     clip: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     repo = resolved(repo_dir)
-    if is_within(repo, workbench_root()):
-        if repo.parent == workbench_root():
-            ensure_own_files(repo)
-        return run_in_workbench(
-            repo,
-            ["git", *SAFE_GIT_FLAGS, *args],
-            source_repo=source_repo,
-            timeout=timeout,
-            stdout=stdout,
-            clip=clip,
-        )
-    mounts = _own_mount_args(repo, writable)
-    if readable:
-        mounts.extend(["--ro-bind", str(readable), str(readable)])
-    return _run_in_sandbox(repo, ["git", *SAFE_GIT_FLAGS, *args], mounts, timeout, stdout, clip)
+    try:
+        if is_within(repo, workbench_root()):
+            if repo.parent == workbench_root():
+                ensure_own_files(repo)
+            return run_in_workbench(
+                repo,
+                ["git", *SAFE_GIT_FLAGS, *args],
+                source_repo=source_repo,
+                timeout=timeout,
+                stdout=stdout,
+                clip=clip,
+            )
+        mounts = _own_mount_args(repo, writable)
+        if readable:
+            mounts.extend(["--ro-bind", str(readable), str(readable)])
+        return _run_in_sandbox(repo, ["git", *SAFE_GIT_FLAGS, *args], mounts, timeout, stdout, clip)
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(exc.cmd, GIT_TIMED_OUT, "", f"git took longer than {timeout:.0f} seconds")
 
 
 def identity_args(repo_dir: Path) -> list[str]:
@@ -199,7 +203,11 @@ def git_branch(repo_dir: Path, default: str) -> str:
 
 
 def git_dirty(repo_dir: Path) -> bool:
-    return bool(git_run(repo_dir, "status", "--porcelain").stdout.strip())
+    res = git_run(repo_dir, "status", "--porcelain")
+    if res.returncode != 0:
+        reason = res.stderr.strip() or f"git status ended with code {res.returncode}"
+        raise GitError(f"Couldn't check '{repo_dir.name}' for changes: {reason}")
+    return bool(res.stdout.strip())
 
 
 def git_clone(source_repo: Path, dest_dir: Path) -> subprocess.CompletedProcess[str]:

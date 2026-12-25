@@ -13,6 +13,7 @@ HANDOFF_ERRORS = {
     FileNotFoundError: 404,
     sandbox.SandboxPolicyError: 403,
     sandbox.SandboxUnavailableError: 503,
+    sandbox.SandboxError: 503,
     ValueError: 400,
     sandbox.SandboxError: 409,
 }

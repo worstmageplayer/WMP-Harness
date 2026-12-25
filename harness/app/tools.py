@@ -1,8 +1,10 @@
 import asyncio
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 from urllib.parse import urlparse
 
@@ -10,13 +12,12 @@ import httpx
 from bs4 import BeautifulSoup
 
 from . import harness_help, harness_settings, sandbox, web_fetch
-from .config import WORKSPACE_DIR
-from .file_extract import MAX_UPLOAD_BYTES, extract_text_from_bytes
+from .config import OWN_FILE_PREFIX, WORKSPACE_DIR
+from .file_extract import MAX_UPLOAD_BYTES, decode_bytes, extract_text_from_bytes
 from .safe_files import read_bytes, write_bytes
 from .text_edit import replace_in_file
 
-MAX_PAGE_BYTES = 1_000_000
-
+MAX_LISTED_FILES = 300
 _HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
 
 _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
@@ -429,7 +430,7 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
             "type": "function",
             "function": {
                 "name": "workspace_read",
-                "description": "Read a text, PDF, DOCX, or ODT file from the shared workspace directory.",
+                "description": "Read a text, PDF, DOCX, ODT, or RTF file from the shared workspace directory.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -599,7 +600,7 @@ async def _ddg_html_fallback(query: str, max_results: int) -> list[dict[str, str
 
 
 async def _tool_web_search(query: str, max_results: int = 5) -> str:
-    max_results = max(1, min(int(max_results or 5), 8))
+    max_results = max(1, min(max_results, 8))
     results: list[dict[str, str]] = []
     try:
         results = await asyncio.to_thread(_ddgs_sync, query, max_results)
@@ -614,28 +615,42 @@ async def _tool_web_search(query: str, max_results: int = 5) -> str:
     return json.dumps(results, indent=2, ensure_ascii=False)
 
 
+MAX_PAGE_BYTES = 10 * 1024 * 1024
+MAX_PAGE_CHARS = 12000
+
+
+def _page_text(name: str, content_type: str, charset: str | None, data: bytes) -> str:
+    if "html" in content_type or b"<html" in data[:500].lower():
+        soup = BeautifulSoup(data, "html.parser", from_encoding=charset)
+        for tag in soup(["script", "style", "noscript", "svg", "nav", "footer"]):
+            tag.decompose()
+        return re.sub(r"\n{3,}", "\n\n", soup.get_text("\n", strip=True))
+    if content_type.startswith("text/") and charset:
+        try:
+            return data.decode(charset, errors="replace")
+        except LookupError:
+            pass
+    return extract_text_from_bytes(name, data)["content"] if data else ""
+
+
 async def _tool_fetch_url(url: str) -> str:
     if urlparse(url).scheme not in ("http", "https"):
         return "Error: URL must start with http:// or https://"
     try:
         page = await web_fetch.fetch(url, MAX_PAGE_BYTES)
+        if page.cut and page.data.startswith(b"%PDF-"):
+            return f"Error: this PDF is larger than {MAX_PAGE_BYTES // 1024**2} MB"
+        name = Path(urlparse(page.url).path).name or "page.txt"
+        text = await asyncio.to_thread(_page_text, name, page.content_type, page.charset or None, page.data)
     except web_fetch.BlockedAddress as exc:
         return f"Error: {exc}"
+    except TimeoutError:
+        return f"Failed to fetch URL: it took longer than {web_fetch.TOTAL_SECONDS:.0f} seconds"
     except Exception as exc:
         return f"Failed to fetch URL: {str(exc) or type(exc).__name__}"
 
-    raw = page.text[:250_000]
-    if "html" in page.content_type or "<html" in raw[:500].lower():
-        soup = BeautifulSoup(raw, "html.parser")
-        for tag in soup(["script", "style", "noscript", "svg", "nav", "footer"]):
-            tag.decompose()
-        text = soup.get_text("\n", strip=True)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-    else:
-        text = raw
-
-    if len(text) > 12000:
-        text = text[:12000] + "\n\n[...truncated to 12,000 characters...]"
+    if len(text) > MAX_PAGE_CHARS:
+        text = text[:MAX_PAGE_CHARS] + f"\n\n[...truncated to {MAX_PAGE_CHARS:,} characters...]"
     return text or "(Page returned no readable text)"
 
 
@@ -644,34 +659,48 @@ async def _tool_run_python(code: str, workspace: Path | None = None) -> str:
     return json.dumps(out, indent=2, ensure_ascii=False)
 
 
-def save_upload(name: str, data: bytes) -> None:
-    write_bytes(_workspace_root(), safe_workspace_path(name), data)
+def save_upload(name: str, data: bytes) -> str:
+    first = Path(name)
+    saved, number = name, 1
+    while True:
+        try:
+            write_bytes(_workspace_root(), safe_workspace_path(saved), data, only_new=True)
+            return saved
+        except FileExistsError:
+            number += 1
+            saved = f"{first.stem} ({number}){first.suffix}"
 
 
-def list_workspace_files(workspace: Path | None = None) -> list[dict[str, Any]]:
+def list_workspace_files(workspace: Path | None = None) -> tuple[list[dict[str, Any]], int]:
     base = workspace or WORKSPACE_DIR
     base.mkdir(parents=True, exist_ok=True)
-    items: list[dict[str, Any]] = []
     root = base.resolve()
-    for p in sorted(root.rglob("*")):
-        if p.is_file() and not p.name.startswith("tmp"):
-            rel = str(p.relative_to(root))
-            stat = p.stat()
-            items.append(
-                {
-                    "path": rel,
-                    "size": stat.st_size,
-                    "modified": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
-                }
-            )
-    return items
+    found: list[tuple[float, int, str]] = []
+    for folder, _, names in os.walk(root):
+        for name in names:
+            path = Path(folder) / name
+            if name.startswith(OWN_FILE_PREFIX):
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if S_ISREG(stat.st_mode):
+                found.append((stat.st_mtime, stat.st_size, str(path.relative_to(root))))
+    newest = sorted(found, reverse=True)[:MAX_LISTED_FILES]
+    files = [
+        {"path": path, "size": size, "modified": datetime.fromtimestamp(modified, tz=timezone.utc).isoformat()}
+        for modified, size, path in sorted(newest, key=lambda item: item[2])
+    ]
+    return files, len(found)
 
 
 async def _tool_workspace_list(workspace: Path | None = None) -> str:
-    files = list_workspace_files(workspace)
+    files, total = await asyncio.to_thread(list_workspace_files, workspace)
     if not files:
         return "Workspace is currently empty."
-    return json.dumps(files, indent=2)
+    listed = json.dumps(files, indent=2)
+    return listed if total == len(files) else f"{listed}\n\n[The newest {len(files)} of {total:,} files are listed.]"
 
 
 async def _tool_workspace_read(path: str, workspace: Path | None = None) -> str:
@@ -679,12 +708,12 @@ async def _tool_workspace_read(path: str, workspace: Path | None = None) -> str:
     if not target.exists() or not target.is_file():
         return f"Error: File '{path}' does not exist in workspace."
     data, size = await asyncio.to_thread(read_bytes, _workspace_root(workspace), target, MAX_UPLOAD_BYTES)
-    if target.suffix.lower() in (".pdf", ".docx", ".odt"):
+    if target.suffix.lower() in (".pdf", ".docx", ".odt", ".rtf"):
         if size > len(data):
             return f"Error: '{path}' is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB, so its text can't be extracted."
         extracted = await asyncio.to_thread(extract_text_from_bytes, target.name, data, max_chars=32000)
         return extracted["content"]
-    text = data.decode("utf-8", errors="replace")
+    text = decode_bytes(data)
     if len(text) > 32000:
         total = f"{len(text):,} characters" if size == len(data) else f"{size:,} bytes"
         text = (
@@ -709,6 +738,13 @@ async def _tool_workspace_edit(
         return f"Error: File '{path}' does not exist in workspace."
     count = await asyncio.to_thread(replace_in_file, target, old_text, new_text, replace_all, _workspace_root(workspace))
     return f"Replaced {count} {'place' if count == 1 else 'places'} in workspace/{path}"
+
+
+def _number(value: Any, default: int) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _flag(value: Any) -> bool:
@@ -768,7 +804,7 @@ async def execute_tool(
         if name == "web_search":
             return await _tool_web_search(
                 query=str(arguments.get("query", "")),
-                max_results=int(arguments.get("max_results", 5)),
+                max_results=_number(arguments.get("max_results"), 5),
             )
         if name == "fetch_url":
             return await _tool_fetch_url(str(arguments.get("url", "")))
@@ -806,15 +842,15 @@ async def execute_tool(
             res = await asyncio.to_thread(
                 sandbox.sandbox_list_files,
                 str(arguments.get("path", "")),
-                int(arguments.get("max_depth", 2)),
+                _number(arguments.get("max_depth"), 2),
             )
             return json.dumps(res, indent=2, ensure_ascii=False)
         if name == "sandbox_read_file":
             res = await asyncio.to_thread(
                 sandbox.sandbox_read_file,
                 str(arguments.get("path", "")),
-                int(arguments.get("start_line", 1)),
-                int(arguments.get("end_line", 300)),
+                _number(arguments.get("start_line"), 1),
+                _number(arguments.get("end_line"), 300),
             )
             return json.dumps(res, indent=2, ensure_ascii=False)
         if name == "sandbox_write_file":
@@ -837,7 +873,7 @@ async def execute_tool(
             res = await sandbox.sandbox_shell(
                 repo_name=str(arguments.get("repo_name", "")),
                 command=str(arguments.get("command", "")),
-                timeout=int(arguments.get("timeout", 60)),
+                timeout=_number(arguments.get("timeout"), 60),
             )
             return json.dumps(res, indent=2, ensure_ascii=False)
         if name == "sandbox_handoff":

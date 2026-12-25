@@ -4,6 +4,8 @@ import secrets
 import stat
 from pathlib import Path
 
+from .config import OWN_FILE_PREFIX
+
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
@@ -56,10 +58,10 @@ def read_bytes(root: Path, path: Path, limit: int) -> tuple[bytes, int]:
         return fh.read(limit), os.fstat(fd).st_size
 
 
-def write_bytes(root: Path, path: Path, data: bytes) -> None:
+def write_bytes(root: Path, path: Path, data: bytes, only_new: bool = False) -> None:
     folder = _open_folder(root, path, create=True)
     try:
-        fd = _open_file(folder, path, os.O_WRONLY | os.O_CREAT)
+        fd = _open_file(folder, path, os.O_WRONLY | os.O_CREAT | (os.O_EXCL if only_new else 0))
     finally:
         os.close(folder)
     with os.fdopen(fd, "wb") as fh:
@@ -69,7 +71,7 @@ def write_bytes(root: Path, path: Path, data: bytes) -> None:
 
 def replace_bytes(root: Path, path: Path, old: bytes, new: bytes) -> None:
     folder = _open_folder(root, path, create=False)
-    tmp = f"tmp{secrets.token_hex(8)}"
+    tmp = f"{OWN_FILE_PREFIX}{secrets.token_hex(8)}"
     try:
         with os.fdopen(_open_file(folder, path, os.O_RDONLY), "rb") as fh:
             if fh.read(len(old) + 1) != old:

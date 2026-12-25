@@ -101,7 +101,10 @@ def _plan(source: Path, task_slug: str) -> Clone:
 
 
 def _stop_if_dirty(clone: Clone) -> None:
-    changes = git_run(clone.path, "status", "--porcelain").stdout.strip()
+    status = git_run(clone.path, "status", "--porcelain")
+    if status.returncode != 0:
+        raise SetupStopped("error", f"Couldn't check '{clone.name}' for changes: {status.stderr.strip()}", repo_name=clone.name)
+    changes = status.stdout.strip()
     if not changes:
         return
     git_run(clone.path, "fetch", "origin", clone.target_branch, source_repo=clone.source_repo)

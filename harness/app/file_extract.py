@@ -1,8 +1,12 @@
+import codecs
 import io
+import re
 import shutil
+import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +57,8 @@ def _extract_pdf_pdftotext(data: bytes) -> tuple[str, int]:
             )
         except TooMuchOutput as exc:
             raise ValueError(f"Could not read PDF: {exc}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Could not read PDF: it took longer than a minute.") from exc
 
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
@@ -124,16 +130,16 @@ def _read_member(archive: zipfile.ZipFile, name: str) -> bytes:
     return data
 
 
-def _extract_docx(data: bytes) -> str:
+def _zipped_xml(data: bytes, part: str, kind: str) -> ET.Element:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            if "word/document.xml" not in zf.namelist():
-                raise ValueError("Invalid DOCX file: missing word/document.xml.")
-            xml_bytes = _read_member(zf, "word/document.xml")
-    except zipfile.BadZipFile as exc:
-        raise ValueError("Could not read DOCX file: invalid archive.") from exc
+            return ET.fromstring(_read_member(zf, part))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
+        raise ValueError(f"Could not read {kind} file: it is damaged or protected.") from exc
 
-    root = ET.fromstring(xml_bytes)
+
+def _extract_docx(data: bytes) -> str:
+    root = _zipped_xml(data, "word/document.xml", "DOCX")
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     paragraphs: list[str] = []
     for p in root.iter(f"{ns}p"):
@@ -145,15 +151,7 @@ def _extract_docx(data: bytes) -> str:
 
 
 def _extract_odt(data: bytes) -> str:
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            if "content.xml" not in zf.namelist():
-                raise ValueError("Invalid ODT file: missing content.xml.")
-            xml_bytes = _read_member(zf, "content.xml")
-    except zipfile.BadZipFile as exc:
-        raise ValueError("Could not read ODT file: invalid archive.") from exc
-
-    root = ET.fromstring(xml_bytes)
+    root = _zipped_xml(data, "content.xml", "ODT")
     text_ns = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
     paragraphs: list[str] = []
     for elem in root.iter():
@@ -164,16 +162,74 @@ def _extract_odt(data: bytes) -> str:
     return "\n\n".join(paragraphs)
 
 
-def _decode_text(data: bytes, ext: str) -> str:
-    if b"\x00" in data[:8192]:
-        label = ext or "binary"
-        raise ValueError(
-            f"Unsupported binary file ({label}). Upload a PDF, DOCX, ODT, or text/code file."
-        )
+_RTF_TOKEN = re.compile(r"\\([a-z]+)(-?\d+)? ?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|[\r\n]+|([^\\{}\r\n]+)", re.IGNORECASE)
+_RTF_BREAKS = {"par": "\n", "line": "\n", "row": "\n", "sect": "\n\n", "page": "\n\n", "tab": "\t", "cell": "\t"}
+_RTF_MARKS = {"emdash": "\u2014", "endash": "\u2013", "bullet": "\u2022", "lquote": "\u2018", "rquote": "\u2019", "ldblquote": "\u201c", "rdblquote": "\u201d"}
+_RTF_HIDDEN = {"fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer", "listtable", "listoverridetable"}
+
+
+def _rtf_codepage(source: str) -> str:
+    found = re.search(r"\\ansicpg(\d+)", source)
+    try:
+        return codecs.lookup(f"cp{found[1]}").name if found else "cp1252"
+    except LookupError:
+        return "cp1252"
+
+
+def _extract_rtf(data: bytes) -> str:
+    source = data.decode("latin-1")
+    codepage = _rtf_codepage(source)
+    out: list[str] = []
+    outer: list[tuple[bool, int]] = []
+    hidden, fallback, skip = False, 1, 0
+    for word, number, code, symbol, brace, text in _RTF_TOKEN.findall(source):
+        word = word.lower()
+        if brace == "{":
+            outer.append((hidden, fallback))
+        elif brace == "}":
+            hidden, fallback = outer.pop() if outer else (False, 1)
+            skip = 0
+        elif symbol == "*" or word in _RTF_HIDDEN:
+            hidden = True
+        elif word == "uc":
+            fallback = int(number or 1)
+        elif hidden:
+            continue
+        elif word == "u" and number:
+            out.append(chr(int(number) % 65536))
+            skip = fallback
+        elif word:
+            out.append(_RTF_BREAKS.get(word) or _RTF_MARKS.get(word, ""))
+        elif code and skip:
+            skip -= 1
+        elif code:
+            out.append(bytes([int(code, 16)]).decode(codepage, errors="replace"))
+        elif symbol:
+            out.append({"~": " ", "_": "-", "-": ""}.get(symbol, symbol))
+        elif text:
+            out.append(text[skip:])
+            skip = max(0, skip - len(text))
+    joined = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return joined.strip()
+
+
+def decode_bytes(data: bytes) -> str:
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("latin-1")
+
+
+def _decode_text(data: bytes, ext: str) -> str:
+    text = decode_bytes(data)
+    if "\x00" in text[:8192]:
+        label = ext or "binary"
+        raise ValueError(
+            f"Unsupported binary file ({label}). Upload a PDF, DOCX, ODT, RTF, or text/code file."
+        )
+    return text
 
 
 def extract_text_from_bytes(
@@ -209,9 +265,14 @@ def extract_text_from_bytes(
         text = _extract_odt(data)
         if not text.strip():
             raise ValueError(f"No readable text found in '{clean_name}'.")
+    elif ext == ".rtf" or data.startswith(b"{\\rtf"):
+        kind = "rtf"
+        text = _extract_rtf(data)
+        if not text:
+            raise ValueError(f"No readable text found in '{clean_name}'.")
     elif ext in _BINARY_EXTS:
         raise ValueError(
-            f"Unsupported file type ({ext}). Upload a PDF, DOCX, ODT, or text/code file."
+            f"Unsupported file type ({ext}). Upload a PDF, DOCX, ODT, RTF, or text/code file."
         )
     else:
         kind = "text"

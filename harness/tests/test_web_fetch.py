@@ -52,7 +52,7 @@ class WebFetchTests(unittest.TestCase):
 
     def test_connects_to_the_address_that_was_checked(self) -> None:
         found = self._fetch("https://site.example/a?b=1", [httpx.Response(200, text="hello", headers={"content-type": "text/html"})])
-        self.assertEqual((found.text, found.url, found.cut), ("hello", "https://site.example/a?b=1", False))
+        self.assertEqual((found.data, found.url, found.cut), (b"hello", "https://site.example/a?b=1", False))
         request: Any = self.asked[0]
         self.assertEqual(str(request.url), "https://93.184.215.14/a?b=1")
         self.assertEqual(request.headers["host"], "site.example")

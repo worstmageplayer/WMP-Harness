@@ -8,8 +8,11 @@ from typing import Any
 from .. import config
 
 
-
 class SandboxError(Exception):
+    pass
+
+
+class GitError(SandboxError):
     pass
 
 

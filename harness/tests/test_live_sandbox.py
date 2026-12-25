@@ -82,6 +82,16 @@ class FolderTests(LiveSandboxCase):
         self.assertIn("does not exist", self.tool("list_files", path=str(repo / "none")))
 
 
+    def test_a_broken_repository_only_marks_itself(self) -> None:
+        good, bad = self.h.make_repo("mixed/good", FILES), self.h.make_repo("mixed/bad", FILES)
+        self.allow(good.parent)
+        (bad / ".git" / "index").write_bytes(b"garbage")
+        found = {r["name"]: r for r in self.h.call("GET", "/api/sandbox/status")["repos"]}
+        self.assertEqual((found["good"]["problem"], found["good"]["branch"]), ("", "main"))
+        self.assertIn("Couldn't check 'bad' for changes", found["bad"]["problem"])
+        self.h.call("DELETE", f"/api/sandbox/whitelist?path={quote(str(good.parent))}")
+
+
 class WorkbenchTests(LiveSandboxCase):
     def test_from_setup_to_merge(self) -> None:
         repo, made = self.workbench("journey")

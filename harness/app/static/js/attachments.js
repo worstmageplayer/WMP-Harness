@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { $, escapeHtml, iconSvg } from "./dom.js";
+import { $, escapeHtml, iconSvg, modalIsOpen } from "./dom.js";
 import { scheduleContextUsageRefresh } from "./context.js";
 import { IMAGE_DATA } from "./messages.js";
 
@@ -142,6 +142,26 @@ export function renderAttachmentsBar() {
   });
 }
 
+function initFileDrops() {
+  const composer = $("#chat-form");
+  let depth = 0;
+  const canAttach = () => state.view === "chat" && !modalIsOpen();
+  const onFiles = (name, action) =>
+    window.addEventListener(name, (ev) => {
+      if (![...(ev.dataTransfer?.types || [])].includes("Files")) return;
+      ev.preventDefault();
+      action(ev);
+      composer.classList.toggle("drag-over", depth > 0 && canAttach());
+    });
+  onFiles("dragenter", () => (depth += 1));
+  onFiles("dragleave", () => (depth = Math.max(0, depth - 1)));
+  onFiles("dragover", (ev) => (ev.dataTransfer.dropEffect = canAttach() ? "copy" : "none"));
+  onFiles("drop", (ev) => {
+    depth = 0;
+    if (canAttach()) attachFiles(ev.dataTransfer.files);
+  });
+}
+
 export function initAttachments() {
   $("#btn-dismiss-attachment-notice").onclick = () => showAttachmentNotice("");
   $("#attach-file-input").onchange = async (ev) => {
@@ -150,35 +170,7 @@ export function initAttachments() {
     if (!files.length) return;
     await attachFiles(files);
   };
-  const chatView = $("#chat-view");
-  const composerEl = $("#chat-form");
-  let dragDepth = 0;
-  const hasFiles = (ev) =>
-    ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files");
-  chatView.addEventListener("dragenter", (ev) => {
-    if (!hasFiles(ev)) return;
-    ev.preventDefault();
-    dragDepth += 1;
-    composerEl.classList.add("drag-over");
-  });
-  chatView.addEventListener("dragover", (ev) => {
-    if (!hasFiles(ev)) return;
-    ev.preventDefault();
-    ev.dataTransfer.dropEffect = "copy";
-  });
-  chatView.addEventListener("dragleave", (ev) => {
-    if (!hasFiles(ev)) return;
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) composerEl.classList.remove("drag-over");
-  });
-  chatView.addEventListener("drop", async (ev) => {
-    if (!hasFiles(ev)) return;
-    ev.preventDefault();
-    dragDepth = 0;
-    composerEl.classList.remove("drag-over");
-    const files = Array.from(ev.dataTransfer.files || []);
-    if (files.length) await attachFiles(files);
-  });
+  initFileDrops();
   $("#prompt-input").addEventListener("paste", async (ev) => {
     const files = Array.from(ev.clipboardData?.files || []);
     if (!files.length) return;

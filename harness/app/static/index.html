@@ -75,7 +75,7 @@
         <div class="attachments-bar hidden" id="attachments-bar"></div>
         <form class="composer" id="chat-form">
           <label class="btn-icon" id="attach-file-label" title="Attach files (PDF, DOCX, text, code, images)" aria-label="Attach files">
-            <input type="file" id="attach-file-input" hidden multiple accept=".pdf,.docx,.odt,.txt,.md,.py,.js,.ts,.tsx,.jsx,.json,.yaml,.yml,.toml,.csv,.tsv,.xml,.html,.htm,.css,.sh,.log,.sql,.rs,.go,.c,.cpp,.h,.hpp,.java,.kt,.swift,.rb,.php,.r,.tex,.ini,.cfg,.conf,.rtf,image/png,image/jpeg,image/webp,image/gif,image/bmp" />
+            <input type="file" id="attach-file-input" hidden multiple accept=".pdf,.docx,.odt,.rtf,.txt,.md,.py,.js,.ts,.tsx,.jsx,.json,.yaml,.yml,.toml,.csv,.tsv,.xml,.html,.htm,.css,.sh,.log,.sql,.rs,.go,.c,.cpp,.h,.hpp,.java,.kt,.swift,.rb,.php,.r,.tex,.ini,.cfg,.conf,.rtf,image/png,image/jpeg,image/webp,image/gif,image/bmp" />
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </label>
           <textarea id="prompt-input" rows="1" placeholder="Message"></textarea>
@@ -238,7 +238,7 @@
 
       <div class="panel hidden" id="tab-panel-workspace">
         <div class="group">
-          <label class="btn">Upload<input type="file" id="workspace-upload-input" hidden /></label>
+          <label class="btn">Upload<input type="file" id="workspace-upload-input" hidden multiple /></label>
           <div class="workspace-list" id="workspace-list"><p class="muted">No files.</p></div>
         </div>
       </div>

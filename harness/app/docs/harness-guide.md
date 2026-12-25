@@ -20,7 +20,7 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 - Enter sends, Shift+Enter adds a new line. Stop ends a reply early and keeps what was written.
 - Replies run in the harness, not in the browser page. They keep going when the page is closed or reloaded or another chat is opened, and opening the chat again shows the live reply. Progress is saved after every tool step. Each chat runs one reply at a time.
 - Attach files with the paperclip: PDF, DOCX, ODT, RTF, Markdown, plain text, code, JSON, YAML, CSV and similar. Text is extracted and added to the message. Very large files are refused and very long text is cut short.
-- Images can be attached, pasted or dropped too. They are scaled down before sending. The model needs a vision file for this: turn on Images in the Model tab (see the model topic).
+- Files can also be pasted, or dropped anywhere on the chat page. Images are scaled down before sending. The model needs a vision file for this: turn on Images in the Model tab (see the model topic).
 - Each reply shows the model that wrote it. Above the answer, one collapsed Work row sums up what it did (time, tool calls, thinking time). Open it to see each step in order: its thinking, anything it said, and the tool calls with their arguments and results.
 - While a reply runs, a three-line window shows the latest thinking or the running tool, and the row under the reply shows the phase (Reading prompt with progress, Thinking, Running a tool, Writing), live tok/s and tokens, seconds, and the tool step.
 - Under a finished reply: Copy (the reply as Markdown), and the speed, tokens and time for the whole reply. Click the numbers for prompt speed, input tokens and time to first token. A Continue button appears under a reply that was stopped, failed, was interrupted by a restart, was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place with its tool work intact. Errors show in the same row.
@@ -49,7 +49,7 @@ Parameters:
 Tools are toggled per chat in Parameters > Tools. The model only sees tools that are on, and every tool's description takes some context.
 - Date and time (`get_datetime`): current local and UTC time.
 - Web search (`web_search`): DuckDuckGo search, no API key needed.
-- Fetch webpage (`fetch_url`): downloads a URL and returns its readable text. Addresses on this computer or the home network are refused, also when a page redirects to one.
+- Fetch webpage (`fetch_url`): downloads a URL and returns its readable text, also from PDFs. Very large pages are cut short. Addresses on this computer or the home network are refused, also when a page redirects to one.
 - Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit. Very long output comes back as its start and end with a note in the middle. Code that runs out of time, or prints without end, is stopped, and what it printed until then is kept.
 - Workspace files (`workspace_list`, `workspace_read`, `workspace_write`, `workspace_edit`): files in `./data/workspace`. `workspace_edit` replaces an exact piece of text in a file, so a small change doesn't rewrite the whole file.
 - Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones; `sandbox_edit_file` changes part of a file (see the sandbox topic).
@@ -94,7 +94,7 @@ Settings opens from the gear in the Model tab. Most fields edit `.env`.
 The Sandbox view lets the model read your git repos and propose changes without touching them.
 - Readable folders: type a folder path and press Add folder to let the sandbox see it. Folders that look sensitive (home folder, hidden folders) ask for confirmation, and folders of browsers, mail apps, password managers and the system are refused. Access is always read-only.
 - Secret files such as `.env`, SSH keys, certificates and token files are hidden from the sandbox ("Masked files"), at any depth. A folder too large to check for them can't be used by the shell tool; allow a smaller one. "Secrets in git" next to a repository means files that look like secrets are committed there, so the workbench has a readable copy. The sandbox has no network.
-- Repositories: git repos found inside the readable folders.
+- Repositories: git repos found inside the readable folders. "Git failed" marks one that git couldn't read; hover over it for the reason.
 - Workbenches: the model copies a repo into `./data/workbench/<repo>` and works on a branch named `wmp/<task>`. All edits, tests and commits happen there. Push, rebase and history rewrites are blocked. Stale workbenches can be pruned with Prune stale. Deleting a workbench with uncommitted changes or unmerged commits asks first. There's a disk cap; `harness_status` part `sandbox` shows both limits.
 - Commands in the sandbox and in the Python tool have limits on time, memory, number of processes and disk space. One that writes too much to the disk is stopped with a message saying so.
 - Review: when the model calls handoff, press Review (on the card in chat, in the Sandbox view or in the Workbench tab) to see the files, commits and changes. The line about tests on the card is what the model says; the harness doesn't check it. Merge puts exactly the commits you were shown into your real repo, only when you press it; if the model changed the branch since, Merge is refused until you press Refresh. If the merge conflicts it is aborted and your repo is unchanged; "Send conflict to chat" asks the model to fix it. Your repo's own git hooks don't run when the harness merges, and git filters set in the repo run without network. The commands under the commits do the same merge by hand, from a file the harness wrote.
@@ -103,8 +103,8 @@ Use the Repo preset for this work.
 
 ## Files
 The Files tab shows `./data/workspace`, the folder the Python and workspace tools use.
-- Upload adds a file, clicking a file downloads it, and the x deletes it. Undo in the message at the bottom right brings it back for a few seconds.
-- Files the model writes with `workspace_write` or Python appear here.
+- Upload adds files (a name that is already there gets a number), clicking a file downloads it, and the x deletes it. Undo in the message at the bottom right brings it back for a few seconds.
+- Files the model writes with `workspace_write` or Python appear here. In a very full folder only the newest files are listed.
 
 ## System
 The System view is a live hardware and process monitor.

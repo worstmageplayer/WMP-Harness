@@ -142,6 +142,7 @@ async def run_python_sandboxed(
 
     with tempfile.NamedTemporaryFile(
         mode="w",
+        prefix=config.OWN_FILE_PREFIX,
         suffix=".py",
         dir=ws_dir,
         delete=False,

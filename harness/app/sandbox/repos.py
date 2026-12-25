@@ -1,9 +1,8 @@
 import os
-import subprocess
 from pathlib import Path
 from typing import Any, Iterator
 
-from .common import SandboxUnavailableError, resolved, workbench_dir
+from .common import SandboxError, SandboxUnavailableError, resolved, workbench_dir
 from .git import git_branch, git_dirty, git_run
 from .meta import load_all_meta
 from .mounts import SKIP_WALK_DIRS
@@ -21,17 +20,26 @@ def committed_secrets(repo: Path) -> list[str]:
 
 def _git_info(repo: Path) -> dict[str, Any]:
     try:
+        dirty = git_dirty(repo)
         has_commits = git_run(repo, "rev-parse", "--verify", "HEAD").returncode == 0
         head = git_run(repo, "rev-parse", "--short", "HEAD") if has_commits else None
         return {
             "branch": git_branch(repo, "DETACHED") if has_commits else "UNBORN",
             "head_sha": head.stdout.strip() if head and head.returncode == 0 else None,
-            "dirty": git_dirty(repo),
+            "dirty": dirty,
             "has_commits": has_commits,
             "committed_secrets": committed_secrets(repo),
+            "problem": "",
         }
-    except (SandboxUnavailableError, subprocess.TimeoutExpired):
-        return {"branch": "UNKNOWN", "head_sha": None, "dirty": False, "has_commits": False, "committed_secrets": []}
+    except (SandboxError, SandboxUnavailableError) as exc:
+        return {
+            "branch": "",
+            "head_sha": None,
+            "dirty": False,
+            "has_commits": True,
+            "committed_secrets": [],
+            "problem": str(exc),
+        }
 
 
 def _find_repos(root: Path) -> Iterator[Path]:
