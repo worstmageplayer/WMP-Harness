@@ -9,6 +9,7 @@ from .common import meta_dir, workbench_root
 from .git import git_branch, git_clone, git_dirty, git_run
 from .meta import save_meta
 from .policy import load_policy
+from .repos import committed_secrets
 from .workbenches import allowed_source_repo, total_size_mb, workbench_name_for
 
 
@@ -89,6 +90,12 @@ def _plan(source: Path, task_slug: str) -> Clone:
     if clone.source_dirty:
         clone.warnings.append(
             f"Source repository has uncommitted changes; the workbench reflects only the last committed state on '{target}'."
+        )
+    secret = committed_secrets(source)
+    if secret:
+        clone.warnings.append(
+            f"The repository has files committed that look like secrets ({', '.join(secret[:5])}), "
+            "so the workbench has a readable copy. Tell the user, and don't open them."
         )
     return clone
 

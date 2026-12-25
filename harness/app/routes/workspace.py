@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 
 from .. import trash
 from ..file_extract import MAX_UPLOAD_BYTES, extract_text_from_bytes
-from ..tools import list_workspace_files, safe_workspace_path
+from ..tools import list_workspace_files, safe_workspace_path, save_upload
 from .common import errors_as
 
 router = APIRouter()
@@ -43,9 +43,9 @@ async def api_workspace_files():
 @router.post("/api/workspace/upload")
 async def api_workspace_upload(file: UploadFile = File(...)):
     name = Path(file.filename or "uploaded.txt").name
-    target = safe_workspace_path(name)
     data = await _read_upload(file)
-    target.write_bytes(data)
+    with errors_as({ValueError: 400, PermissionError: 400}):
+        await asyncio.to_thread(save_upload, name, data)
     return {"path": name, "size": len(data)}
 
 

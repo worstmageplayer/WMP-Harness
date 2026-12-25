@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..safe_files import read_bytes, write_bytes
 from ..text_edit import replace_in_file
 from .common import is_within, resolved, workbench_root
 from .meta import touch_meta
@@ -13,6 +14,7 @@ from .secret_files import is_secret_path
 MAX_ENTRIES = 500
 MAX_READ_LINES = 500
 MAX_READ_CHARS = 24000
+MAX_READ_BYTES = 20_000_000
 
 
 def _size(path: Path) -> int:
@@ -63,13 +65,17 @@ def sandbox_read_file(path: str, start_line: int = 1, end_line: int = 300) -> di
 
     first = max(1, int(start_line or 1))
     last = max(first, min(int(end_line or first + 299), first + MAX_READ_LINES - 1))
-    lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    root = next(root for root in [workbench_root(), *allowed_roots()] if is_within(target, root))
+    data, size = read_bytes(root, target, MAX_READ_BYTES)
+    lines = data.decode("utf-8", errors="replace").splitlines()
     content = "\n".join(lines[first - 1 : last])
     if len(content) > MAX_READ_CHARS:
         content = content[:MAX_READ_CHARS] + (
             f"\n[...only the first {MAX_READ_CHARS:,} characters of these lines are shown. "
             "The file on disk is complete; read a smaller line range to see the rest...]"
         )
+    if size > len(data):
+        content += f"\n[...this file is very large, so only the lines in its first {MAX_READ_BYTES // 1_000_000} MB can be read...]"
     return {
         "path": str(target),
         "start_line": first,
@@ -87,12 +93,12 @@ def _touch_repo_of(target: Path) -> str:
 
 def sandbox_write_file(path: str, content: str) -> dict[str, Any]:
     target = validate_write_path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    data = content.encode("utf-8")
+    write_bytes(workbench_root(), target, data)
     return {
         "path": str(target),
         "repo_name": _touch_repo_of(target),
-        "bytes": len(content.encode("utf-8")),
+        "bytes": len(data),
         "lines": len(content.splitlines()),
     }
 
@@ -101,5 +107,5 @@ def sandbox_edit_file(path: str, old_text: str, new_text: str, replace_all: bool
     target = validate_write_path(path)
     if not target.is_file():
         raise FileNotFoundError(f"File does not exist: {path}")
-    replaced = replace_in_file(target, old_text, new_text, replace_all)
+    replaced = replace_in_file(target, old_text, new_text, replace_all, root=workbench_root())
     return {"path": str(target), "repo_name": _touch_repo_of(target), "replaced": replaced}

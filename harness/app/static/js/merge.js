@@ -218,8 +218,8 @@ function closeHandoffModal() {
 }
 
 async function applyHandoffMerge() {
-  const { repoName, load, busy } = merge;
-  if (!repoName || busy) return;
+  const { repoName, load, busy, diffData } = merge;
+  if (!repoName || busy || !diffData) return;
   const stillOpen = () => merge.load === load;
   const report = (text, kind) => {
     if (stillOpen()) setHandoffStatus(text, kind);
@@ -232,7 +232,11 @@ async function applyHandoffMerge() {
   updateHandoffMerge();
 
   try {
-    const res = await postJson(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/merge`, { confirm: true, allow_dirty: allowDirty });
+    const res = await postJson(`/api/sandbox/handoff/${encodeURIComponent(repoName)}/merge`, {
+      confirm: true,
+      allow_dirty: allowDirty,
+      commit: diffData.commit,
+    });
     const data = await res.json().catch(() => ({}));
     const obj = extractPayloadObj(data);
     if (obj.conflict || obj.output) {

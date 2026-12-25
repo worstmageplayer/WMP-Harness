@@ -138,6 +138,7 @@ def _remove(name: str) -> None:
     if folder.exists():
         shutil.rmtree(folder)
     meta_path(name).unlink(missing_ok=True)
+    (meta_dir() / f"{name}.bundle").unlink(missing_ok=True)
 
 
 def prune_workbenches(all_clones: bool = False, repo_name: str | None = None) -> list[str]:
@@ -154,6 +155,7 @@ def prune_workbenches(all_clones: bool = False, repo_name: str | None = None) ->
     for name in names:
         _remove(name)
     if all_clones and not repo_name:
-        for path in meta_dir().glob("*.json"):
-            path.unlink(missing_ok=True)
+        for pattern in ("*.json", "*.bundle"):
+            for path in meta_dir().glob(pattern):
+                path.unlink(missing_ok=True)
     return names

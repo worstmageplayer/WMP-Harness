@@ -789,6 +789,7 @@
     {
      "active_workbenches": "...",
      "branch": "...",
+     "committed_secrets": "...",
      "dirty": "...",
      "has_commits": "...",
      "head_sha": "...",
@@ -833,6 +834,7 @@
      {
       "active_workbenches": "...",
       "branch": "...",
+      "committed_secrets": "...",
       "dirty": "...",
       "has_commits": "...",
       "head_sha": "...",
@@ -2505,6 +2507,17 @@
     "allow_dirty": {
      "default": false,
      "type": "boolean"
+    },
+    "commit": {
+     "anyOf": [
+      {
+       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "confirm": {
      "default": false,

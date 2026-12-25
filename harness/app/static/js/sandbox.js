@@ -111,6 +111,7 @@ function buildRepo(repo) {
         <span class="risk-badge branch mono">${iconSvg("git-branch")}<span>${escapeHtml(repo.branch || "HEAD")}</span></span>
         ${repo.dirty ? `<span class="risk-badge dirty">Dirty</span>` : ""}
         ${repo.has_commits === false ? `<span class="risk-badge warn">No Commits</span>` : ""}
+        ${repo.committed_secrets?.length ? `<span class="risk-badge warn" title="${escapeHtml(repo.committed_secrets.join("\n"))}">Secrets in git</span>` : ""}
       </div>
       <code class="sb-repo-path mono" title="${escapeHtml(repo.path || "")}">${escapeHtml(repo.path || "")}</code>
     </div>

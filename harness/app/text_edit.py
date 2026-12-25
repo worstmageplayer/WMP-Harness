@@ -1,6 +1,8 @@
-import os
-import tempfile
 from pathlib import Path
+
+from .safe_files import read_bytes, replace_bytes
+
+MAX_EDIT_BYTES = 20_000_000
 
 
 class EditError(ValueError):
@@ -25,19 +27,15 @@ def replace_in_text(text: str, old: str, new: str, replace_all: bool = False) ->
     return text.replace(old, new), count
 
 
-def replace_in_file(path: Path, old: str, new: str, replace_all: bool = False) -> int:
+def replace_in_file(path: Path, old: str, new: str, replace_all: bool = False, root: Path | None = None) -> int:
+    root = root or path.parent
+    data, size = read_bytes(root, path, MAX_EDIT_BYTES)
+    if size > len(data):
+        raise EditError(f"This file is larger than {MAX_EDIT_BYTES // 1_000_000} MB, so it can't be edited")
     try:
-        text = path.read_bytes().decode("utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise EditError("This isn't a UTF-8 text file, so it can't be edited") from exc
     updated, count = replace_in_text(text, old, new, replace_all)
-    fd, tmp = tempfile.mkstemp(prefix="tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(updated.encode("utf-8"))
-        os.chmod(tmp, path.stat().st_mode & 0o777)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    replace_bytes(root, path, data, updated.encode("utf-8"))
     return count

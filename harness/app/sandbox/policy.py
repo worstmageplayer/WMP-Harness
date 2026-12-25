@@ -27,15 +27,43 @@ SENSITIVE_HOME_REL_DIRS = (
     ".ssh",
     ".gnupg",
     ".aws",
+    ".azure",
+    ".gcloud",
     ".kube",
+    ".docker",
     ".password-store",
-    ".local/share/keyrings",
-    ".config/gh",
     ".mozilla",
+    ".librewolf",
+    ".waterfox",
+    ".zen",
+    ".thunderbird",
+    ".var/app",
+    "snap",
+    ".local/share/keyrings",
+    ".local/share/kwalletd",
+    ".local/share/evolution",
+    ".local/share/geary",
+    ".local/share/TelegramDesktop",
+    ".config/gh",
+    ".config/gcloud",
+    ".config/rclone",
+    ".config/op",
     ".config/chromium",
     ".config/google-chrome",
+    ".config/google-chrome-beta",
+    ".config/google-chrome-unstable",
     ".config/BraveSoftware",
-    ".docker",
+    ".config/microsoft-edge",
+    ".config/vivaldi",
+    ".config/opera",
+    ".config/evolution",
+    ".config/keepassxc",
+    ".config/Bitwarden",
+    ".config/1Password",
+    ".config/Signal",
+    ".config/Element",
+    ".config/discord",
+    ".config/Slack",
 )
 HIGH_RISK_HOME_REL_DIRS = (
     "Documents",
@@ -146,6 +174,10 @@ def _home_warnings(path: Path) -> list[str]:
                 warnings.append(f"Directory '~/{rel}' frequently stores application tokens and local state.")
         elif path == target:
             warnings.append(f"Directory '~/{rel}' is a broad personal folder that may contain private files.")
+    if not warnings and is_within(path, home):
+        hidden = next((part for part in path.relative_to(home).parts if part.startswith(".")), "")
+        if hidden:
+            warnings.append(f"'{hidden}' is a hidden folder. Apps often keep private data and tokens in these.")
     return warnings
 
 

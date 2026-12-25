@@ -2,7 +2,7 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import sandbox
 from .common import errors_as
@@ -14,6 +14,7 @@ HANDOFF_ERRORS = {
     sandbox.SandboxPolicyError: 403,
     sandbox.SandboxUnavailableError: 503,
     ValueError: 400,
+    sandbox.SandboxError: 409,
 }
 
 
@@ -34,6 +35,7 @@ class WorkbenchPruneReq(BaseModel):
 class MergeHandoffReq(BaseModel):
     confirm: bool = False
     allow_dirty: bool = False
+    commit: str | None = Field(default=None, pattern="^([0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 @router.get("/api/sandbox/status")
@@ -89,7 +91,7 @@ async def api_sandbox_handoff_diff(repo_name: str):
 @router.post("/api/sandbox/handoff/{repo_name}/merge")
 async def api_sandbox_handoff_merge(repo_name: str, req: MergeHandoffReq):
     with errors_as(HANDOFF_ERRORS):
-        res = await asyncio.to_thread(sandbox.merge_handoff, repo_name, req.confirm, req.allow_dirty)
+        res = await asyncio.to_thread(sandbox.merge_handoff, repo_name, req.confirm, req.allow_dirty, req.commit)
 
     status_code = int(res.pop("status_code", 200))
     if status_code != 200:

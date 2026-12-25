@@ -1,13 +1,9 @@
-import re
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from .common import meta_dir
 from .git import git_branch, git_dirty, git_run, identity_args
-from .handoff import fetch_target, open_handoff
-
-COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+from .handoff import open_handoff
+from .review import ImportFailed, branch_bundle, branch_commit, fetch_target, has_commit
 
 
 class MergeRefused(Exception):
@@ -16,30 +12,26 @@ class MergeRefused(Exception):
         self.answer = {"status_code": 409, "merged": False, "conflict": False, **details, "message": message}
 
 
-def _import_branch(workbench: Path, source_repo: Path, target_branch: str, agent_branch: str) -> str:
-    def refuse(reason: str) -> MergeRefused:
-        return MergeRefused(f"Failed to fetch '{agent_branch}' from workbench: {reason}")
-
-    ref = f"refs/heads/{agent_branch}"
-    tip = git_run(workbench, "rev-parse", "--verify", f"{ref}^{{commit}}")
-    commit_id = tip.stdout.strip()
-    if tip.returncode != 0 or not COMMIT_ID.fullmatch(commit_id):
-        raise refuse(tip.stderr.strip() or "the branch does not exist.")
-    if git_run(source_repo, "cat-file", "-e", f"{commit_id}^{{commit}}").returncode == 0:
-        return commit_id
-
-    fetch_target(workbench, source_repo, target_branch)
-    with tempfile.TemporaryDirectory(prefix="merge-", dir=meta_dir()) as tmp_dir:
-        bundle = Path(tmp_dir) / "branch.bundle"
-        revisions = (ref, f"^refs/remotes/origin/{target_branch}")
-        with bundle.open("wb") as fh:
-            created = git_run(workbench, "bundle", "create", "-", *revisions, timeout=300.0, stdout=fh)
-        if created.returncode != 0:
-            raise refuse(created.stderr.strip() or "git bundle failed.")
-        fetched = git_run(source_repo, "fetch", "--no-tags", str(bundle), ref, timeout=300.0)
+def _import_commit(workbench: Path, source_repo: Path, target_branch: str, agent_branch: str, reviewed: str) -> str:
+    try:
+        commit = branch_commit(workbench, agent_branch)
+        if reviewed and commit != reviewed:
+            raise MergeRefused("The model changed the branch after you opened this. Refresh to see the changes.", changed=True)
+        if has_commit(source_repo, commit):
+            return commit
+        fetch_target(workbench, source_repo, target_branch)
+        with branch_bundle(workbench, agent_branch, target_branch) as bundle:
+            ref = f"refs/heads/{agent_branch}"
+            fetched = git_run(
+                source_repo, "fetch", "--no-tags", str(bundle), ref, timeout=300.0, writable=True, readable=bundle
+            )
         if fetched.returncode != 0:
-            raise refuse(fetched.stderr.strip() or "git fetch failed.")
-    return commit_id
+            raise ImportFailed(fetched.stderr.strip() or "git fetch failed.")
+        if not has_commit(source_repo, commit):
+            raise ImportFailed("the branch changed while it was being read.")
+    except ImportFailed as exc:
+        raise MergeRefused(f"Failed to fetch '{agent_branch}' from workbench: {exc}") from exc
+    return commit
 
 
 def _refuse_unless_ready(workbench: Path, source_repo: Path, target_branch: str, allow_dirty: bool) -> None:
@@ -64,12 +56,12 @@ def _refuse_unless_ready(workbench: Path, source_repo: Path, target_branch: str,
 
 
 def _merge(source_repo: Path, commit_id: str, message: str) -> None:
-    res = git_run(source_repo, *identity_args(source_repo), "merge", "--no-edit", "-m", message, commit_id)
+    res = git_run(source_repo, *identity_args(source_repo), "merge", "--no-edit", "-m", message, commit_id, timeout=300.0, writable=True)
     if res.returncode == 0:
         return
     output = "\n".join(part for part in (res.stdout.strip(), res.stderr.strip()) if part)
     conflicted = bool(git_run(source_repo, "ls-files", "--unmerged").stdout.strip())
-    git_run(source_repo, "merge", "--abort")
+    git_run(source_repo, "merge", "--abort", timeout=300.0, writable=True)
     if conflicted:
         raise MergeRefused(
             "Merge conflicted and was safely aborted — your source repository is untouched.",
@@ -79,7 +71,9 @@ def _merge(source_repo: Path, commit_id: str, message: str) -> None:
     raise MergeRefused("Git couldn't merge the changes. Your repo is unchanged.", output=output)
 
 
-def merge_handoff(repo_name: str, confirm: bool = False, allow_dirty: bool = False) -> dict[str, Any]:
+def merge_handoff(
+    repo_name: str, confirm: bool = False, allow_dirty: bool = False, commit: str | None = None
+) -> dict[str, Any]:
     if not confirm:
         return {
             "status_code": 400,
@@ -91,18 +85,18 @@ def merge_handoff(repo_name: str, confirm: bool = False, allow_dirty: bool = Fal
     agent_branch = str(meta.get("agent_branch") or "") or git_branch(workbench, "")
     try:
         _refuse_unless_ready(workbench, source_repo, target_branch, allow_dirty)
-        commit_id = _import_branch(workbench, source_repo, target_branch, agent_branch)
+        commit_id = _import_commit(workbench, source_repo, target_branch, agent_branch, commit or "")
         _merge(source_repo, commit_id, f"Merge branch '{agent_branch}' of {workbench}")
     except MergeRefused as refused:
         return refused.answer
 
     head = git_run(source_repo, "rev-parse", "--short", "HEAD")
-    commit = head.stdout.strip() if head.returncode == 0 else ""
+    merged = head.stdout.strip() if head.returncode == 0 else ""
     return {
         "status_code": 200,
         "merged": True,
-        "commit": commit,
+        "commit": merged,
         "target_branch": target_branch,
         "agent_branch": agent_branch,
-        "message": f"Merged '{agent_branch}' into '{target_branch}' ({commit}).",
+        "message": f"Merged '{agent_branch}' into '{target_branch}' ({merged}).",
     }

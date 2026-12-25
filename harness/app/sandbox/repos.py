@@ -1,29 +1,37 @@
 import os
+import subprocess
 from pathlib import Path
 from typing import Any, Iterator
 
-from .common import resolved, workbench_dir
+from .common import SandboxUnavailableError, resolved, workbench_dir
 from .git import git_branch, git_dirty, git_run
 from .meta import load_all_meta
 from .mounts import SKIP_WALK_DIRS
 from .policy import allowed_roots, blocked_reasons_for
-from .secret_files import is_secret_path
+from .secret_files import has_known_secret_name, is_secret_path
 
 SEARCH_DEPTH = 3
 
 
+def committed_secrets(repo: Path) -> list[str]:
+    res = git_run(repo, "ls-files", "-z")
+    names = res.stdout.split("\x00") if res.returncode == 0 else []
+    return [name for name in names if has_known_secret_name(name.rsplit("/", 1)[-1])]
+
+
 def _git_info(repo: Path) -> dict[str, Any]:
-    has_commits = git_run(repo, "rev-parse", "--verify", "HEAD").returncode == 0
-    head_sha = None
-    if has_commits:
-        res = git_run(repo, "rev-parse", "--short", "HEAD")
-        head_sha = res.stdout.strip() if res.returncode == 0 else None
-    return {
-        "branch": git_branch(repo, "DETACHED") if has_commits else "UNBORN",
-        "head_sha": head_sha,
-        "dirty": git_dirty(repo),
-        "has_commits": has_commits,
-    }
+    try:
+        has_commits = git_run(repo, "rev-parse", "--verify", "HEAD").returncode == 0
+        head = git_run(repo, "rev-parse", "--short", "HEAD") if has_commits else None
+        return {
+            "branch": git_branch(repo, "DETACHED") if has_commits else "UNBORN",
+            "head_sha": head.stdout.strip() if head and head.returncode == 0 else None,
+            "dirty": git_dirty(repo),
+            "has_commits": has_commits,
+            "committed_secrets": committed_secrets(repo),
+        }
+    except (SandboxUnavailableError, subprocess.TimeoutExpired):
+        return {"branch": "UNKNOWN", "head_sha": None, "dirty": False, "has_commits": False, "committed_secrets": []}
 
 
 def _find_repos(root: Path) -> Iterator[Path]:

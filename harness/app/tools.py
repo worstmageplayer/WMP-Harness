@@ -11,7 +11,8 @@ from bs4 import BeautifulSoup
 
 from . import harness_help, harness_settings, sandbox, web_fetch
 from .config import WORKSPACE_DIR
-from .file_extract import extract_text_from_bytes
+from .file_extract import MAX_UPLOAD_BYTES, extract_text_from_bytes
+from .safe_files import read_bytes, write_bytes
 from .text_edit import replace_in_file
 
 MAX_PAGE_BYTES = 1_000_000
@@ -506,6 +507,10 @@ def get_enabled_tool_schemas(enabled_groups: list[str]) -> list[dict[str, Any]]:
     return schemas
 
 
+def _workspace_root(workspace: Path | None = None) -> Path:
+    return (workspace or WORKSPACE_DIR).resolve()
+
+
 def safe_workspace_path(rel_path: str, workspace: Path | None = None) -> Path:
     base = workspace or WORKSPACE_DIR
     base.mkdir(parents=True, exist_ok=True)
@@ -623,6 +628,10 @@ async def _tool_run_python(code: str, workspace: Path | None = None) -> str:
         return f"Error: {exc}"
 
 
+def save_upload(name: str, data: bytes) -> None:
+    write_bytes(_workspace_root(), safe_workspace_path(name), data)
+
+
 def list_workspace_files(workspace: Path | None = None) -> list[dict[str, Any]]:
     base = workspace or WORKSPACE_DIR
     base.mkdir(parents=True, exist_ok=True)
@@ -653,19 +662,18 @@ async def _tool_workspace_read(path: str, workspace: Path | None = None) -> str:
     target = safe_workspace_path(path, workspace)
     if not target.exists() or not target.is_file():
         return f"Error: File '{path}' does not exist in workspace."
+    data, size = await asyncio.to_thread(read_bytes, _workspace_root(workspace), target, MAX_UPLOAD_BYTES)
     if target.suffix.lower() in (".pdf", ".docx", ".odt"):
-        extracted = await asyncio.to_thread(
-            extract_text_from_bytes,
-            target.name,
-            target.read_bytes(),
-            max_chars=32000,
-        )
+        if size > len(data):
+            return f"Error: '{path}' is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB, so its text can't be extracted."
+        extracted = await asyncio.to_thread(extract_text_from_bytes, target.name, data, max_chars=32000)
         return extracted["content"]
-    text = target.read_text(encoding="utf-8", errors="replace")
+    text = data.decode("utf-8", errors="replace")
     if len(text) > 32000:
+        total = f"{len(text):,} characters" if size == len(data) else f"{size:,} bytes"
         text = (
             text[:32000]
-            + f"\n\n[...only the first 32,000 of {len(text):,} characters are shown. "
+            + f"\n\n[...only the first 32,000 of {total} are shown. "
             "The file on disk is complete; use run_python to read the rest...]"
         )
     return text
@@ -673,8 +681,7 @@ async def _tool_workspace_read(path: str, workspace: Path | None = None) -> str:
 
 async def _tool_workspace_write(path: str, content: str, workspace: Path | None = None) -> str:
     target = safe_workspace_path(path, workspace)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    await asyncio.to_thread(write_bytes, _workspace_root(workspace), target, content.encode("utf-8"))
     return f"Saved {len(content)} characters to workspace/{path}"
 
 
@@ -684,7 +691,7 @@ async def _tool_workspace_edit(
     target = safe_workspace_path(path, workspace)
     if not target.is_file():
         return f"Error: File '{path}' does not exist in workspace."
-    count = await asyncio.to_thread(replace_in_file, target, old_text, new_text, replace_all)
+    count = await asyncio.to_thread(replace_in_file, target, old_text, new_text, replace_all, _workspace_root(workspace))
     return f"Replaced {count} {'place' if count == 1 else 'places'} in workspace/{path}"
 
 
