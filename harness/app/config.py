@@ -105,6 +105,7 @@ def get_runtime_config() -> dict[str, Any]:
         "llama_port": llama_port,
         "web_port": web_port,
         "llama_base_url": llama_base_url,
+        "llama_api_key": get_env("LLAMA_API_KEY"),
     }
 
 

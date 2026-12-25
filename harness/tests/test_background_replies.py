@@ -59,7 +59,7 @@ class BackgroundReplyTests(unittest.IsolatedAsyncioTestCase):
         await db.init_db()
         self.conv_id = (await db.create_conversation(title="t", preset="thinking"))["id"]
         self.base = f"/api/conversations/{self.conv_id}"
-        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
+        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://127.0.0.1")
         self.addAsyncCleanup(self.http.aclose)
         self.addAsyncCleanup(runs.stop_all)
 

@@ -90,6 +90,7 @@ class FakeLlama:
         self.replies: list[dict[str, Any]] = []
         self.answers: list[Any] = []
         self.requests: list[dict[str, Any]] = []
+        self.keys: list[str | None] = []
         self.release = threading.Event()
         self.holding = threading.Event()
         self.vision = False
@@ -134,6 +135,7 @@ class FakeLlama:
                     self._json({"tokens": list(range(max(1, len(body["content"]) // 4)))})
                 elif body.get("stream"):
                     llama.requests.append(body)
+                    llama.keys.append(self.headers["Authorization"])
                     try:
                         llama._stream(self, body)
                     except OSError:

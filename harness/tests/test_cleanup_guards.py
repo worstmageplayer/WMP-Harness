@@ -377,7 +377,7 @@ class RouteGuardTests(unittest.TestCase):
         for p in self.patches:
             p.start()
         _run(db.init_db())
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1")
 
     def tearDown(self):
         self.client.close()

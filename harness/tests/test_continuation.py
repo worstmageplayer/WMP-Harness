@@ -161,7 +161,7 @@ class ContinuationFlowTests(unittest.TestCase):
         db.DB_PATH = tmp_path / "test_harness.db"
         asyncio.run(db.init_db())
         self.conv = asyncio.run(db.create_conversation(title="Big task", preset="thinking"))
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1")
 
     def tearDown(self):
         db.DB_PATH, db.DATA_DIR, db.WORKSPACE_DIR = self._orig

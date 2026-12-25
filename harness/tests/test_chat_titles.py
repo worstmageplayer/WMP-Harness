@@ -127,7 +127,7 @@ class AutoTitleFlowTests(_DbCase):
     def setUp(self):
         super().setUp()
         asyncio.run(db.init_db())
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1")
 
     def _conv_with_exchange(self, title="New chat"):
         conv = asyncio.run(db.create_conversation(title=title))

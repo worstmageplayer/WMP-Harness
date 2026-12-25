@@ -31,6 +31,7 @@ It runs a **local model**, so token usage costs nothing. Don't copy patterns fro
     - `policy.py` has the whitelist and the blocked folders, `secret_files.py` decides what counts as a secret, and `paths.py` checks every path the model reads or writes.
     - `bwrap.py` builds the bwrap command, `mounts.py` the read-only folders with their secrets masked, `shell_rules.py` the command filter, and `runner.py` runs Python and shell commands.
     - `git.py` runs git, `clone.py` sets up and updates a workbench on a `wmp/<slug>` branch, `workbenches.py` lists and prunes them, `handoff.py` describes the work and `merge.py` merges it.
+  - `page_guard.py` keeps other websites out, and `web_fetch.py` downloads web pages and pictures without reaching this computer or the home network. Use it for every address the model or a page can choose.
   - `tools.py` has the agent tools; `text_edit.py` is the find-and-replace behind both edit tools.
   - `compare_tasks.py` holds the Hard and Trust tasks of Compare. To add one, write a function that returns its files, turns and labelled checks worth ten points in total (`points` sets the ones worth more than one, `must` lists what sets the score to zero, `broken` is the label when `setup` fails), add it to `GROUPS`, and add a right solution to `tests/test_compare_tasks.py`. Raise its `version` whenever its prompt or scoring changes, so old scores aren't ranked against new ones.
   - `compare.py` holds the Easy tasks of Compare, the grading and the run loop. It puts the user's model back in `.env` afterwards, also after a crash.
@@ -73,7 +74,7 @@ The live and page tests only use what is visible from outside: routes, files, an
 
 ## Security model
 
-The app binds to `127.0.0.1` only and has **no authentication**, by design. It runs Docker, Python and git, and can kill processes. Never bind it to `0.0.0.0` or add LAN exposure without an authenticated proxy. Don't weaken the sandbox (bwrap isolation, path whitelists, secret masking, guarded process kill) to make a feature easier.
+The app binds to `127.0.0.1` only and has **no authentication**, by design. It runs Docker, Python and git, and can kill processes. Never bind it to `0.0.0.0` or add LAN exposure without an authenticated proxy. `page_guard.py` refuses requests with another Host or Origin and sets the Content-Security-Policy, so the page may only load its own files; don't widen either to make something work. Don't weaken the sandbox (bwrap isolation, path whitelists, secret masking, guarded process kill) to make a feature easier.
 
 The model can write anything inside a workbench, including `.git`, so git must never run on a workbench outside bwrap. Always go through `git_run` in `sandbox/git.py`, which picks bwrap for workbenches and turns off hooks everywhere. Bring commits into the user's repo as a bundle, as `_import_branch` in `sandbox/merge.py` does.
 

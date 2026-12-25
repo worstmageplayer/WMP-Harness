@@ -3,6 +3,7 @@ from collections import deque
 import json
 import os
 import re
+import secrets
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -562,11 +563,7 @@ def _validate_updates(updates: dict[str, Any]) -> dict[str, str]:
     return cleaned
 
 
-def write_env_settings(updates: dict[str, Any]) -> dict[str, Any]:
-    cleaned = _validate_updates(updates)
-    if not cleaned:
-        return read_env_settings()
-
+def _save_env(cleaned: dict[str, str]) -> None:
     if ENV_FILE.is_file():
         existing_lines = ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
     elif ENV_EXAMPLE_FILE.is_file():
@@ -593,20 +590,10 @@ def write_env_settings(updates: dict[str, Any]) -> dict[str, Any]:
 
     content = "\n".join(new_lines).rstrip("\n") + "\n"
 
-    # Atomic write preserving mode if .env already exists
-    existing_mode: int | None = None
-    if ENV_FILE.exists():
-        try:
-            existing_mode = ENV_FILE.stat().st_mode & 0o777
-        except OSError:
-            existing_mode = None
-
     fd, tmp_path = tempfile.mkstemp(prefix=".env.tmp.", dir=str(PROJECT_ROOT))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
-        if existing_mode is not None:
-            os.chmod(tmp_path, existing_mode)
         os.replace(tmp_path, ENV_FILE)
     finally:
         if os.path.exists(tmp_path):
@@ -615,7 +602,20 @@ def write_env_settings(updates: dict[str, Any]) -> dict[str, Any]:
             except OSError:
                 pass
 
+
+def write_env_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    cleaned = _validate_updates(updates)
+    if cleaned:
+        _save_env(cleaned)
     return read_env_settings()
+
+
+def ensure_api_key() -> str:
+    key = get_env("LLAMA_API_KEY")
+    if not key and "LLAMA_API_KEY" not in os.environ:
+        key = secrets.token_hex(24)
+        _save_env({"LLAMA_API_KEY": key})
+    return key
 
 
 def resolve_models_dir(models_dir: Path | None = None) -> Path:

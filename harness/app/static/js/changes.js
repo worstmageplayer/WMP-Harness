@@ -73,6 +73,15 @@ function renderSettingsCard(card, change) {
     li.className = "sc-item";
     const oldPart = it.old ? `<span class="sc-old">${escapeHtml(it.old)}</span><span class="sc-arrow" aria-label="to">→</span>` : "";
     li.innerHTML = `<span class="sc-label">${escapeHtml(it.label)}</span><span class="sc-diff">${oldPart}<span class="sc-new">${escapeHtml(it.new)}</span></span>`;
+    if (it.text && it.text !== it.new) {
+      const full = document.createElement("div");
+      full.className = "sc-text";
+      full.tabIndex = 0;
+      full.setAttribute("role", "region");
+      full.setAttribute("aria-label", `New ${it.label.toLowerCase()}`);
+      full.textContent = it.text;
+      li.appendChild(full);
+    }
     list.appendChild(li);
   });
   const notes = (change.items || []).map((it) => it.note).filter(Boolean);

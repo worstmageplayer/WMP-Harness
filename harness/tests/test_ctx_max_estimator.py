@@ -184,7 +184,7 @@ class MaxContextEstimatorTests(unittest.TestCase):
         self.assertEqual((res["model_max_ctx"], res["max_fit_ctx"]), (1048576, 1048576))
 
     def test_settings_and_max_context_endpoints_hide_hf_token(self):
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://127.0.0.1")
         with mock.patch.dict("os.environ", {"HF_TOKEN": "hf_secret_do_not_leak"}, clear=False):
             r_settings = client.get("/api/settings")
             self.assertEqual(r_settings.status_code, 200)

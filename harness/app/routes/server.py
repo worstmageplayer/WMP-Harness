@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from .. import activity, harness_settings, model_library
 from ..config import get_runtime_config
 from ..docker_control import (
+    ensure_api_key,
     estimate_max_context,
     get_container_status,
     get_download_progress,
@@ -67,6 +68,12 @@ async def api_docker_restart():
     refuse_while_comparing()
     activity.touch()
     return await restart_llama()
+
+
+@router.get("/api/docker/api-key")
+async def api_docker_api_key():
+    with errors_as({OSError: 500}):
+        return {"api_key": await asyncio.to_thread(ensure_api_key)}
 
 
 async def _log_events(tail: int) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:

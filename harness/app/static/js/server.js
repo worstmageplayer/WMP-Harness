@@ -37,6 +37,19 @@ export async function runDockerAction(endpoint, label) {
   }
 }
 
+async function copyApiKey() {
+  try {
+    const res = await fetch("/api/docker/api-key");
+    const data = await res.json();
+    if (!res.ok || !data.api_key) throw new Error("No key is set");
+    await navigator.clipboard.writeText(data.api_key);
+    showToast("Key copied", "ok", 1500);
+  } catch (err) {
+    showToast(`Couldn't copy the key: ${err.message}`, "err");
+  }
+}
+
 export function initServer() {
+  $("#btn-copy-api-key").onclick = copyApiKey;
   $("#btn-docker-restart").onclick = () => runDockerAction("/api/docker/restart", "Restarting llama-server");
 }

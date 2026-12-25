@@ -176,7 +176,7 @@ class ModelSwitcherTests(unittest.TestCase):
             mock.patch.object(docker_control, "PROJECT_ROOT", self.root),
             mock.patch.object(docker_control, "restart_llama", side_effect=_fake_restart),
         ):
-            client = TestClient(app)
+            client = TestClient(app, base_url="http://127.0.0.1")
 
             # Set extra args via /api/settings
             r_set = client.post(

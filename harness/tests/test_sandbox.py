@@ -163,7 +163,7 @@ class WhitelistAndClassificationTests(SandboxTestBase):
         warn_dir = self.root / "broad_dir"
         (warn_dir / ".gnupg").mkdir(parents=True)
 
-        with TestClient(app) as client:
+        with mock.patch("app.main.ensure_api_key"), TestClient(app, base_url="http://127.0.0.1") as client:
             # Check endpoint does not mutate
             chk = client.post("/api/sandbox/whitelist/check", json={"path": str(safe_proj)})
             self.assertEqual(chk.status_code, 200)
@@ -584,7 +584,7 @@ class ProposalSandboxLifecycleTests(SandboxTestBase):
         self.assertIn(f"'{repo}'", card["commands"])
         self.assertNotIn("reset --hard", card["commands"])
 
-        with TestClient(app) as client:
+        with mock.patch("app.main.ensure_api_key"), TestClient(app, base_url="http://127.0.0.1") as client:
             # GET /api/status summary + preset check
             st = client.get("/api/status")
             self.assertEqual(st.status_code, 200)

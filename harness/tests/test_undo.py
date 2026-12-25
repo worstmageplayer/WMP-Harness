@@ -32,11 +32,12 @@ class UndoDeleteTests(unittest.TestCase):
             (tools, "WORKSPACE_DIR", self.workspace),
             (trash, "TRASH_DIR", self.held),
             (main.compare, "recover", lambda: None),
+            (main, "ensure_api_key", lambda: ""),
         ):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        client = TestClient(main.app)
+        client = TestClient(main.app, base_url="http://127.0.0.1")
         self.client = client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)
 

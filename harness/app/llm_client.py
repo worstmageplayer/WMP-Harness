@@ -59,6 +59,17 @@ class ThinkTagSplitter:
         return [("thinking" if self.in_think else "content", rem)]
 
 
+def _auth() -> dict[str, str]:
+    key = get_runtime_config()["llama_api_key"]
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def _refused(status: int, body: str) -> str:
+    if status == 401:
+        return "llama-server was started with another API key. Restart the model in the Model tab."
+    return f"llama-server error ({status}): {body[:500]}"
+
+
 def template_thinking_levels(template: str) -> list[str]:
     if "reasoning_effort" not in template:
         return []
@@ -90,7 +101,7 @@ async def get_llama_status() -> dict[str, Any]:
         "slots_processing": None,
     }
     try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
+        async with httpx.AsyncClient(timeout=2.5, headers=_auth()) as client:
             health = await client.get(f"{llama_base_url}/health")
             if health.status_code == 200:
                 data = health.json()
@@ -139,7 +150,7 @@ _TOKENS = ("llamacpp:prompt_tokens_total", "llamacpp:tokens_predicted_total")
 async def get_llama_usage() -> dict[str, Any] | None:
     base_url = get_runtime_config()["llama_base_url"]
     try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
+        async with httpx.AsyncClient(timeout=2.5, headers=_auth()) as client:
             resp = await client.get(f"{base_url}/metrics")
         values = {
             parts[0]: float(parts[1]) for parts in map(str.split, resp.text.splitlines()) if len(parts) == 2 and parts[0] in (_BUSY, *_TOKENS)
@@ -213,7 +224,7 @@ async def stream_chat_completion(
     splitter = ThinkTagSplitter()
 
     timeout = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers=_auth()) as client:
         async with client.stream(
             "POST",
             f"{llama_base_url}/v1/chat/completions",
@@ -221,7 +232,7 @@ async def stream_chat_completion(
         ) as resp:
             if resp.status_code != 200:
                 err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                raise RuntimeError(f"llama-server error ({resp.status_code}): {err_body[:500]}")
+                raise RuntimeError(_refused(resp.status_code, err_body))
 
             async for line in resp.aiter_lines():
                 if not line or not line.startswith("data:"):
@@ -397,7 +408,7 @@ async def tokenize_texts(texts: list[str]) -> tuple[list[int], bool]:
         return False
 
     try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
+        async with httpx.AsyncClient(timeout=2.5, headers=_auth()) as client:
             results = await asyncio.gather(*(_tok_one(client, i, t) for i, t in enumerate(texts)))
         return counts, all(results)
     except Exception:
@@ -430,7 +441,7 @@ async def chat_completion_once(
 
     timeout = httpx.Timeout(connect=5.0, read=wait_seconds, write=30.0, pool=10.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, headers=_auth()) as client:
             resp = await client.post(f"{llama_base_url}/v1/chat/completions", json=payload)
     except httpx.ReadTimeout as exc:
         raise RuntimeError(f"The model didn't finish within {wait_seconds / 60:.0f} minutes") from exc
@@ -438,7 +449,7 @@ async def chat_completion_once(
         raise RuntimeError(f"llama-server is unreachable: {str(exc) or type(exc).__name__}") from exc
 
     if resp.status_code != 200:
-        raise RuntimeError(f"llama-server error ({resp.status_code}): {resp.text[:500]}")
+        raise RuntimeError(_refused(resp.status_code, resp.text))
 
     try:
         data = resp.json()

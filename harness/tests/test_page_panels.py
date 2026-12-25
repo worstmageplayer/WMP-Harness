@@ -45,6 +45,11 @@ class ModelTabTests(PageCase):
         self.page.click("#btn-docker-restart")
         wait_for(lambda: any("--force-recreate" in call for call in self.h.docker_calls()[before:]), "the restart")
 
+    def test_copy_the_api_key(self) -> None:
+        self.page.click("#btn-copy-api-key")
+        self.page.wait_visible("#toast-container, .toast", "Key copied")
+        self.assertEqual(self.page.clipboard(), self.h.read_env()["LLAMA_API_KEY"])
+
     def test_flags_are_saved_per_model(self) -> None:
         self.page.click(".mpick", "Other")
         self.page.click("#model-flags")

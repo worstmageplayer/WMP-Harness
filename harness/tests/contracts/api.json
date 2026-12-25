@@ -99,7 +99,8 @@
        "new": "...",
        "note": "...",
        "old": "...",
-       "scope": "..."
+       "scope": "...",
+       "text": "..."
       }
      ],
      "reason": "...",
@@ -255,7 +256,8 @@
        "new": "...",
        "note": "...",
        "old": "...",
-       "scope": "..."
+       "scope": "...",
+       "text": "..."
       }
      ],
      "reason": "...",
@@ -277,7 +279,8 @@
       "new": "...",
       "note": "...",
       "old": "...",
-      "scope": "..."
+      "scope": "...",
+      "text": "..."
      }
     ],
     "reason": "...",
@@ -890,7 +893,8 @@
       "new": "...",
       "note": "...",
       "old": "...",
-      "scope": "..."
+      "scope": "...",
+      "text": "..."
      }
     ],
     "reason": "...",
@@ -1292,6 +1296,7 @@
   "GET /api/conversations/{conv_id}": {},
   "GET /api/conversations/{conv_id}/export": {},
   "GET /api/conversations/{conv_id}/stream": {},
+  "GET /api/docker/api-key": {},
   "GET /api/docker/logs": {
    "query": {
     "tail": {
@@ -2392,6 +2397,16 @@
     }
    }
   },
+  "POST /api/picture": {
+   "body": {
+    "url": {
+     "maxLength": 4096,
+     "minLength": 1,
+     "required": true,
+     "type": "string"
+    }
+   }
+  },
   "POST /api/presets": {
    "body": {
     "conversation_id": {
@@ -2646,6 +2661,7 @@
     }
    }
   },
+  "POST /api/undo/{token}": {},
   "POST /api/workspace/upload": {
    "body": {
     "fields": [

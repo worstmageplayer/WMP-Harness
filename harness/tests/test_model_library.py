@@ -338,7 +338,7 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertFalse(model_library.get_profile(REPO).get("vision"))
 
     def test_flags_endpoint_updates_env_only_for_active_model(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://127.0.0.1")
         res = client.post("/api/models/flags", json={"repo": REPO, "extra_args": "--foo 1"})
         self.assertEqual(res.status_code, 200)
         self.assertFalse(res.json()["active"])

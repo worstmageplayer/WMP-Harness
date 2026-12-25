@@ -334,6 +334,22 @@ class SystemAndFileTests(unittest.TestCase):
         h.call("DELETE", "/api/workspace/files/a%20b.txt")
         self.assertEqual(h.request("GET", "/api/workspace/files/a%20b.txt").status, 404)
 
+    def test_the_model_server_gets_a_key(self) -> None:
+        h = self.harness
+        key = h.call("GET", "/api/docker/api-key")["api_key"]
+        self.assertRegex(key, "^[0-9a-f]{48}$")
+        self.assertEqual(h.read_env()["LLAMA_API_KEY"], key)
+        self.assertEqual(h.call("GET", "/api/docker/api-key")["api_key"], key)
+        self.assertNotIn(key, h.request("GET", "/api/status").text)
+        h.call("POST", "/api/docker/restart")
+        h.say(h.new_chat(), "hi")
+        self.assertEqual(h.llama.keys[-1], f"Bearer {key}")
+
+    def test_other_websites_are_refused(self) -> None:
+        for headers in ({"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Sec-Fetch-Site": "cross-site"}):
+            with self.subTest(headers):
+                self.assertEqual(self.harness.request("POST", "/api/docker/stop", headers=headers).status, 403)
+
     def test_unknown_things_are_404(self) -> None:
         for method, path, body in (
             ("GET", "/api/conversations/none", None),

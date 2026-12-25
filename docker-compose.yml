@@ -8,6 +8,7 @@ services:
     environment:
       LLAMA_CACHE: /models
       HF_TOKEN: ${HF_TOKEN:-}
+      LLAMA_API_KEY: ${LLAMA_API_KEY:-}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       MODEL_REPO: ${MODEL_REPO:-unsloth/Qwen4-35B-A3B-GGUF}
       MODEL_QUANT: ${MODEL_QUANT:-UD-Q3_K_XL}
@@ -61,6 +62,7 @@ services:
       - "127.0.0.1:${WEB_PORT:-3000}:3000"
     environment:
       LLAMA_BASE_URL: http://llama-server:8080
+      LLAMA_API_KEY: ${LLAMA_API_KEY:-}
       MODEL_ALIAS: ${MODEL_ALIAS:-Qwen4-35B-A3B}
       MODEL_REPO: ${MODEL_REPO:-unsloth/Qwen4-35B-A3B-GGUF}
       MODEL_QUANT: ${MODEL_QUANT:-UD-Q3_K_XL}

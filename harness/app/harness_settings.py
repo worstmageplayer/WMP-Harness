@@ -208,7 +208,7 @@ async def plan_changes(
     items: list[dict[str, Any]] = []
     errors: list[str] = []
 
-    def item(scope: str, name: str, label: str, old: Any, new: Any, confirm: bool, note: str = "") -> None:
+    def item(scope: str, name: str, label: str, old: Any, new: Any, confirm: bool, note: str = "", text: str = "") -> None:
         if old == new:
             return
         items.append(
@@ -220,6 +220,7 @@ async def plan_changes(
                 "new": _fmt(new),
                 "confirm": confirm,
                 "note": note,
+                "text": text,
             }
         )
 
@@ -258,7 +259,7 @@ async def plan_changes(
                     new = str(value).strip()
                     if not new:
                         raise SettingError("System prompt can't be empty")
-                    item("chat", name, "System prompt", chat_after["system_prompt"], new, True)
+                    item("chat", name, "System prompt", chat_after["system_prompt"], new, True, text=new)
                     chat_after["system_prompt"] = new
                 elif name in NUMBERS:
                     key, label = NUMBERS[name][0], NUMBERS[name][1]

@@ -50,7 +50,7 @@ This installs a single `.desktop` entry (`~/.local/share/applications/wmp-harnes
 
 Endpoints:
 - **WMP Harness Web UI:** `http://127.0.0.1:3000`
-- **OpenAI-Compatible API (for IDE/CLI tools):** `http://127.0.0.1:8080/v1`
+- **OpenAI-Compatible API (for IDE/CLI tools):** `http://127.0.0.1:8080/v1`. Other apps need the API key: press **Copy key** in the Model tab.
 
 To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 
@@ -132,7 +132,9 @@ To stop both the host UI and `llama-server` (freeing all VRAM and RAM):
 
 ## Security Note
 
-WMP Harness binds exclusively to `127.0.0.1` (`WEB_PORT=3000`, `LLAMA_PORT=8080`) with **no built-in authentication** by design, as it manages local Docker containers, processes, Python execution, and git repositories. **Do not expose it directly to a LAN or public network** without placing it behind an authenticated reverse proxy.
+WMP Harness binds exclusively to `127.0.0.1` (`WEB_PORT=3000`, `LLAMA_PORT=8080`) with **no login** by design, as it manages local Docker containers, processes, Python execution, and git repositories. **Do not expose it directly to a LAN or public network** without placing it behind an authenticated reverse proxy.
+
+The Web UI only answers requests from its own page on this computer, so other websites open in your browser can't use it. The model's API needs a key that the harness makes itself and keeps in `.env` (`LLAMA_API_KEY`).
 
 ---
 
@@ -148,7 +150,7 @@ This stops the host harness, runs `docker compose down`, and removes `~/.local/s
 
 ## Optional Dockerized Web UI & Troubleshooting
 
-`harness-web` is also available in `docker-compose.yml` under an opt-in profile if you prefer running the Web UI in Docker instead of the local `.venv`:
+`harness-web` is also available in `docker-compose.yml` under an opt-in profile if you prefer running the Web UI in Docker instead of the local `.venv`. Set `LLAMA_API_KEY` in `.env` to any long random text first, because the container can't write it for you:
 
 ```bash
 docker compose --profile docker-web up -d --build

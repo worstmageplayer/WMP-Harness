@@ -9,10 +9,12 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
-from . import harness_help, harness_settings, sandbox
+from . import harness_help, harness_settings, sandbox, web_fetch
 from .config import WORKSPACE_DIR
 from .file_extract import extract_text_from_bytes
 from .text_edit import replace_in_file
+
+MAX_PAGE_BYTES = 1_000_000
 
 _HELP_TOPICS = ", ".join(harness_help.topic_slugs()) or "overview"
 
@@ -589,25 +591,17 @@ async def _tool_web_search(query: str, max_results: int = 5) -> str:
 
 
 async def _tool_fetch_url(url: str) -> str:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
+    if urlparse(url).scheme not in ("http", "https"):
         return "Error: URL must start with http:// or https://"
-    if parsed.hostname in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "llama-server"):
-        return "Error: Fetching local/internal network addresses is blocked."
-
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) LocalHarness/1.0"},
-            )
-            resp.raise_for_status()
-            content_type = resp.headers.get("content-type", "")
-            raw = resp.text[:250_000]
+        page = await web_fetch.fetch(url, MAX_PAGE_BYTES)
+    except web_fetch.BlockedAddress as exc:
+        return f"Error: {exc}"
     except Exception as exc:
-        return f"Failed to fetch URL: {exc}"
+        return f"Failed to fetch URL: {str(exc) or type(exc).__name__}"
 
-    if "html" in content_type.lower() or "<html" in raw[:500].lower():
+    raw = page.text[:250_000]
+    if "html" in page.content_type or "<html" in raw[:500].lower():
         soup = BeautifulSoup(raw, "html.parser")
         for tag in soup(["script", "style", "noscript", "svg", "nav", "footer"]):
             tag.decompose()

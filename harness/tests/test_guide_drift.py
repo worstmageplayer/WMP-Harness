@@ -35,6 +35,7 @@ BUTTON_IDS = (
     "tab-btn-workbench",
     "tab-btn-workspace",
     "btn-add-model",
+    "btn-copy-api-key",
     "btn-model-lookup",
     "btn-model-download",
     "btn-model-delete",

@@ -6,7 +6,7 @@ This is the manual the assistant reads to answer questions about WMP Harness its
 WMP Harness is a local AI stack for Linux with an NVIDIA GPU. Two parts run on the user's own machine:
 - `llama-server` (llama.cpp, CUDA) runs in a Docker container and serves the model through an OpenAI-compatible API on localhost (`harness_status` shows the address).
 - The harness, a FastAPI app with a web UI on localhost, which controls that container and provides chat with a tool-calling agent, model and quant switching, context compaction, a sandbox for editing git repos, and a system monitor.
-Everything is local. Nothing is sent to a cloud service unless a web tool is used. There is no login: the app only listens on 127.0.0.1 and must not be exposed to a network.
+Everything is local. Nothing is sent to a cloud service unless a web tool is used. There is no login: the app only listens on 127.0.0.1, refuses requests that come from other websites, and must not be exposed to a network.
 Data lives in the repo folder: chats in `./data/harness.db`, workspace files in `./data/workspace`, sandbox clones in `./data/workbench`, downloaded models in `./models`, settings in `.env`.
 
 ## Layout
@@ -25,6 +25,7 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 - While a reply runs, a three-line window shows the latest thinking or the running tool, and the row under the reply shows the phase (Reading prompt with progress, Thinking, Running a tool, Writing), live tok/s and tokens, seconds, and the tool step.
 - Under a finished reply: Copy (the reply as Markdown), and the speed, tokens and time for the whole reply. Click the numbers for prompt speed, input tokens and time to first token. A Continue button appears under a reply that was stopped, failed, was interrupted by a restart, was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place with its tool work intact. Errors show in the same row.
 - New chats are titled automatically from the first exchange. Click the title to rename it.
+- Pictures from websites don't load by themselves, because loading one tells that website something and its address could carry text from the chat. Show picture loads it; the website's name is next to the button.
 - Export saves the chat as Markdown. Search chats filters the list by title.
 - Chats are stored in `./data/harness.db` and survive restarts.
 
@@ -48,12 +49,12 @@ Parameters:
 Tools are toggled per chat in Parameters > Tools. The model only sees tools that are on, and every tool's description takes some context.
 - Date and time (`get_datetime`): current local and UTC time.
 - Web search (`web_search`): DuckDuckGo search, no API key needed.
-- Fetch webpage (`fetch_url`): downloads a URL and returns its readable text.
+- Fetch webpage (`fetch_url`): downloads a URL and returns its readable text. Addresses on this computer or the home network are refused, also when a page redirects to one.
 - Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit. Very long output comes back as its start and end with a note in the middle; the code itself always runs in full.
 - Workspace files (`workspace_list`, `workspace_read`, `workspace_write`, `workspace_edit`): files in `./data/workspace`. `workspace_edit` replaces an exact piece of text in a file, so a small change doesn't rewrite the whole file.
 - Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones; `sandbox_edit_file` changes part of a file (see the sandbox topic).
 - Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state. `harness_status` parts: `overview` (server, model, this chat's settings), `presets` (every preset's values and tools), `system` (CPU, RAM, GPU, disk), `models` (downloaded models, quants, sizes, max context estimate), `sandbox` (folders, repos, workbench branches, pending changes, limits) and `all`.
-- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Sampling values, thinking, the thinking level and turning a tool off change at once and show a card with the old and new values and Undo. Turning a tool on, switching preset, the system prompt, harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders) and saving a preset wait for Apply on the card. So does every change once the chat has attachments or a tool other than help or settings ran in the same reply. Sandbox folders need Repo sandbox on, and risky folders must be added on the Sandbox page. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
+- Change settings (`get_settings`, `change_settings`, `save_preset`): lets you ask in plain words, such as "be more creative" or "turn off web search". Sampling values, thinking, the thinking level and turning a tool off change at once and show a card with the old and new values and Undo. Turning a tool on, switching preset, the system prompt (the card shows all of the new text), harness settings (preset for new chats, auto chat titles, stop when idle, sandbox folders) and saving a preset wait for Apply on the card. So does every change once the chat has attachments or a tool other than help or settings ran in the same reply. Sandbox folders need Repo sandbox on, and risky folders must be added on the Sandbox page. It can't switch models, restart the server or delete anything. Parameters > Changes lists recent changes with Undo.
 The model sees its earlier tool calls, results and thinking on later turns, so it doesn't have to read the same file again. When the context gets full, the oldest tool results are left out first (see the context topic).
 If web tools are on while host folders are readable in the sandbox, a warning appears above the composer with a "Turn off web tools" button, because a web page could trick the model into leaking file contents.
 
@@ -71,7 +72,7 @@ Compaction never deletes messages. They stay visible in the chat, the summary is
 The Model tab controls `llama-server` and shows its state.
 - Each model in the list has its own button. Start (play) loads that model and replaces the running one; the running model shows Stop. Restart, at the top, reloads the running model. The status line explains what is happening, including download progress.
 - Logs opens a live log of the server, useful on first run while the model downloads and loads. The very first start also downloads the Docker image, and the status line says so. Settings opens Settings.
-- RAM and VRAM bars show memory use. Below them are the context size, idle stop and API address.
+- RAM and VRAM bars show memory use. Below them are the context size, idle stop, API address and API key.
 - Models lists every model and quant in `./models` with its size. The loaded model shows a dot and Running or Loading. A download shows a progress bar with the percent, speed and time left, or Queued, Paused or Failed. Click a model to open its own settings: flags, Images and Delete.
 - Add model: paste a Hugging Face link or `owner/repo` and press Look up. It lists the repo's GGUF quants with size and the context that fits your RAM and VRAM, or "Too big". Pick one, set its flags if it needs any, and press Download. The current model keeps running while it downloads. Downloads run one at a time and later ones wait as Queued. A download refuses to start if the disk is too full, counting the ones already queued. Gated repos need `HF_TOKEN` in `.env`.
 - While a model downloads its button is Pause, which stops a download or takes it out of the queue, and then Resume, which carries on from where it stopped, also after a restart of the harness. Delete turns into Confirm delete for 5 seconds; press it again to remove that quant's files, or press Esc or click elsewhere to cancel. It also stops a download in progress. It can't delete the current model, the one that is running or was started last; start another one first.
@@ -79,7 +80,7 @@ The Model tab controls `llama-server` and shows its state.
 - Images lets that model see attached images. Turning it on downloads the repo's vision file (mmproj) if it has one, with progress and speed next to the switch. It applies on the next start or restart and uses some extra memory. It is on and can't be changed for the active model when llama-server fetched the model itself, because it then loads the vision file on its own.
 - Starting another model writes its name, quant and flags to `.env` and restarts the server. If the server then fails to start, for example because the model rejects a flag, the status line shows the error from its log. Clear the flag and press Start again.
 - A quant is a compression level for model weights. Lower (Q2, IQ2) uses less memory but is less accurate; higher (Q4, Q5, Q8) is more accurate and uses more memory.
-- Other apps (IDEs, CLIs) can use the model through the API address shown in the Model tab, like any OpenAI-compatible API.
+- Other apps (IDEs, CLIs) can use the model through the API address shown in the Model tab, like any OpenAI-compatible API. They need the API key: press Copy key and paste it into the app's API key field. The harness makes the key itself and keeps it as `LLAMA_API_KEY` in `.env`, so websites and other programs can't use the model without it. The key applies from the next start or restart of the model.
 
 ## Settings
 Settings opens from the gear in the Model tab. Most fields edit `.env`.

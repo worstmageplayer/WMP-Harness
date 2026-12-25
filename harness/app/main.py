@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +9,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import activity, compare, runs, trash
 from . import database as db
-from .docker_control import cancel_image_download
+from .docker_control import cancel_image_download, ensure_api_key
+from .page_guard import PageGuard
 from .routes import ROUTERS
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -17,6 +18,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    with suppress(OSError):
+        ensure_api_key()
     await db.init_db()
     trash.clear()
     activity.touch()
@@ -40,7 +43,8 @@ class PageFiles(StaticFiles):
         return response
 
 
-app = FastAPI(title="WMP Harness", lifespan=lifespan)
+app = FastAPI(title="WMP Harness", lifespan=lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(PageGuard)
 app.mount("/static", PageFiles(directory=str(STATIC_DIR)), name="static")
 for router in ROUTERS:
     app.include_router(router)
