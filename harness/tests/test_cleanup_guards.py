@@ -176,9 +176,10 @@ class PatientAnswerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class IdleStopTests(unittest.IsolatedAsyncioTestCase):
-    async def _check(self, usages, idle_for=3600.0) -> int:
+    async def _check(self, usages, idle_for=3600.0, state="ready") -> int:
         stop = mock.AsyncMock()
         with (
+            mock.patch.object(activity, "get_llama_status", mock.AsyncMock(return_value={"state": state})),
             mock.patch.object(activity, "get_runtime_config", lambda: {"idle_stop_minutes": 15}),
             mock.patch.object(activity, "get_llama_usage", mock.AsyncMock(side_effect=usages)),
             mock.patch.object(activity, "get_container_status", mock.AsyncMock(return_value={"running": True})),
@@ -203,6 +204,7 @@ class IdleStopTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(name):
                 self.assertEqual(await self._check(usages), stops)
         self.assertEqual(await self._check([quiet], idle_for=60.0), 0)
+        self.assertEqual(await self._check([None], state="loading"), 0)
 
 
 class ComposeActionTests(unittest.TestCase):
@@ -341,8 +343,7 @@ class HistoryMessageTests(unittest.TestCase):
         self.assertEqual(
             history.build_history(self.CONV, " sys "),
             [
-                {"role": "system", "content": "sys"},
-                {"role": "system", "content": "[Compacted Conversation Memory]\nsummary"},
+                {"role": "system", "content": "sys\n\n[Compacted Conversation Memory]\nsummary"},
                 {"role": "user", "content": f"{att_a}\n\nlook"},
                 {"role": "assistant", "content": "seen"},
                 {"role": "user", "content": att_b},
@@ -580,57 +581,58 @@ class SandboxRunTests(unittest.TestCase):
             p.stop()
         self.tmpdir.cleanup()
 
-    def _proc(self, results, returncode=0):
-        proc = mock.AsyncMock()
-        proc.returncode = returncode
-        proc.kill = mock.Mock()
-        proc.communicate = mock.AsyncMock(side_effect=results)
-        return proc
+    def _instead_of_bwrap(self, script):
+        cmd = mock.Mock(return_value=["/bin/sh", "-c", script])
+        return mock.patch.multiple(sandbox.runner, build_python_bwrap_cmd=cmd, build_shell_bwrap_cmd=cmd)
+
+    def _python(self, script, **kwargs):
+        with self._instead_of_bwrap(script):
+            return _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir, **kwargs))
 
     def test_python_output_is_truncated(self):
-        proc = self._proc([(b"o" * 10001, b"e" * 4001)])
-        with mock.patch("asyncio.create_subprocess_exec", return_value=proc) as exec_mock:
-            out = _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir, timeout=30))
-        self.assertEqual(exec_mock.call_args.kwargs["env"], {})
+        out = self._python("printf %010001d 0; printf %04001d 0 >&2")
         self.assertEqual(out["exit_code"], 0)
-        self.assertEqual(out["stdout"], sandbox.runner.clip("o" * 10001, 10000))
-        self.assertEqual(out["stderr"], sandbox.runner.clip("e" * 4001, 4000))
+        self.assertEqual(out["stdout"], sandbox.output.clip("0" * 10001, 10000))
+        self.assertEqual(out["stderr"], sandbox.output.clip("0" * 4001, 4000))
         self.assertEqual(list(self.ws_dir.glob("*.py")), [])
 
-    def test_python_bwrap_failure_is_fail_closed(self):
-        proc = self._proc([(b"", b"bwrap: setting up uid map: Permission denied\n")], returncode=1)
-        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
-            with self.assertRaises(sandbox.SandboxUnavailableError):
-                _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir))
+    def test_long_output_keeps_its_start_and_its_end(self):
+        out = self._python("echo first; head -c 3000000 /dev/zero | tr '\\0' x; echo; echo last; exit 3")
+        self.assertEqual(out["exit_code"], 3)
+        self.assertTrue(out["stdout"].startswith("first\n"))
+        self.assertTrue(out["stdout"].endswith("x\nlast\n"))
+        self.assertIn("characters of output omitted", out["stdout"])
+        self.assertLess(len(out["stdout"]), 11000)
 
-    def test_python_timeout(self):
-        proc = self._proc([asyncio.TimeoutError(), (b"", b"")])
-        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
-            with self.assertRaises(TimeoutError) as ctx:
-                _run(sandbox.run_python_sandboxed("print(1)", workspace_dir=self.ws_dir, timeout=7))
-        self.assertEqual(str(ctx.exception), "Python execution timed out after 7 seconds.")
-        proc.kill.assert_called_once()
+    def test_endless_output_is_stopped(self):
+        with mock.patch.object(sandbox.output, "MAX_OUTPUT_BYTES", 5_000_000):
+            started = time.monotonic()
+            out = self._python("exec yes", timeout=30)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("Stopped because it printed more than", out["stopped"])
+        self.assertIsNone(out["exit_code"])
+        self.assertTrue(out["stdout"].startswith("y\ny\n"))
+        self.assertNotIn("ran in full", out["stdout"])
 
-    def test_shell_output_and_timeout(self):
-        proc = self._proc([(b"s" * 16001, b"")])
-        with mock.patch("asyncio.create_subprocess_exec", return_value=proc) as exec_mock:
-            out = _run(sandbox.sandbox_shell("r1", "ls", timeout=500))
-        self.assertEqual(exec_mock.call_args.kwargs["env"], {})
-        self.assertEqual(out["repo_name"], "r1")
-        self.assertEqual(out["stdout"], sandbox.runner.clip("s" * 16001, 16000))
-        self.assertEqual(out["stderr"], "")
-
-        proc = self._proc([asyncio.TimeoutError(), (b"", b"")])
-        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
-            with self.assertRaises(TimeoutError) as ctx:
-                _run(sandbox.sandbox_shell("r1", "ls", timeout=500))
-        self.assertEqual(str(ctx.exception), "Sandbox shell command timed out after 90s.")
-
-    def test_shell_bwrap_failure_is_fail_closed(self):
-        proc = self._proc([(b"", b"bwrap: Can't mount proc\n")], returncode=1)
-        with mock.patch("asyncio.create_subprocess_exec", return_value=proc):
+    def test_bwrap_failure_is_fail_closed(self):
+        with self.assertRaises(sandbox.SandboxUnavailableError):
+            self._python("echo 'bwrap: setting up uid map: Permission denied' >&2; exit 1")
+        with self._instead_of_bwrap("echo \"bwrap: Can't mount proc\" >&2; exit 1"):
             with self.assertRaises(sandbox.SandboxUnavailableError):
                 _run(sandbox.sandbox_shell("r1", "ls"))
+
+    def test_timeout_keeps_the_output(self):
+        out = self._python("echo so far; exec sleep 30", timeout=1)
+        self.assertEqual(out["stopped"], "Timed out after 1 seconds. This is what it printed until then.")
+        self.assertEqual((out["exit_code"], out["stdout"]), (None, "so far\n"))
+
+    def test_shell_output(self):
+        with self._instead_of_bwrap("printf %016001d 0"):
+            out = _run(sandbox.sandbox_shell("r1", "ls", timeout=500))
+            self.assertEqual(sandbox.runner.build_shell_bwrap_cmd.call_args.kwargs["timeout"], 90)
+        self.assertEqual(out["repo_name"], "r1")
+        self.assertEqual(out["stdout"], sandbox.output.clip("0" * 16001, 16000))
+        self.assertEqual(out["stderr"], "")
 
 
 if __name__ == "__main__":

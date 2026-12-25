@@ -26,7 +26,7 @@ Data lives in the repo folder: chats in `./data/harness.db`, workspace files in 
 - Under a finished reply: Copy (the reply as Markdown), and the speed, tokens and time for the whole reply. Click the numbers for prompt speed, input tokens and time to first token. A Continue button appears under a reply that was stopped, failed, was interrupted by a restart, was cut off by the Max output limit or paused at the Tool steps limit, and resumes it in place with its tool work intact. Errors show in the same row.
 - New chats are titled automatically from the first exchange. Click the title to rename it.
 - Pictures from websites don't load by themselves, because loading one tells that website something and its address could carry text from the chat. Show picture loads it; the website's name is next to the button.
-- Export saves the chat as Markdown. Search chats filters the list by title.
+- Export saves the chat as Markdown, with the names of attachments and the tool results. Search chats filters the list by title.
 - Chats are stored in `./data/harness.db` and survive restarts.
 
 ## Presets
@@ -50,7 +50,7 @@ Tools are toggled per chat in Parameters > Tools. The model only sees tools that
 - Date and time (`get_datetime`): current local and UTC time.
 - Web search (`web_search`): DuckDuckGo search, no API key needed.
 - Fetch webpage (`fetch_url`): downloads a URL and returns its readable text. Addresses on this computer or the home network are refused, also when a page redirects to one.
-- Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit. Very long output comes back as its start and end with a note in the middle; the code itself always runs in full.
+- Python sandbox (`run_python`): runs Python 3 in `./data/workspace` inside a bwrap sandbox with no network and a short time limit. Very long output comes back as its start and end with a note in the middle. Code that runs out of time, or prints without end, is stopped, and what it printed until then is kept.
 - Workspace files (`workspace_list`, `workspace_read`, `workspace_write`, `workspace_edit`): files in `./data/workspace`. `workspace_edit` replaces an exact piece of text in a file, so a small change doesn't rewrite the whole file.
 - Repo sandbox (`sandbox_*`): read whitelisted git repos and make changes in isolated clones; `sandbox_edit_file` changes part of a file (see the sandbox topic).
 - Harness help (`harness_help`, `harness_status`): this guide, and the harness's live state. `harness_status` parts: `overview` (server, model, this chat's settings), `presets` (every preset's values and tools), `system` (CPU, RAM, GPU, disk), `models` (downloaded models, quants, sizes, max context estimate), `sandbox` (folders, repos, workbench branches, pending changes, limits) and `all`.
@@ -66,12 +66,12 @@ The context window is how many tokens the model can see at once: the system prom
 - When a chat gets long, Compact replaces older turns with a summary so there is room again.
 Compact has two steps:
 1. Analyse: the model groups the conversation into topics and suggests a level for each: Preserve intent (keep the details), Standard (summary), Vague (brief mention) or Discard. Change any level, or use Suggested, Keep all or Summarise all. Extra instructions guide the summary.
-2. Preview: the model writes the summary from the messages, attachments and tool results, which can be edited before Apply.
+2. Preview: the model writes the summary from the messages, attachments and tool results, which can be edited before Apply. If the model leaves a topic out of the summary, its description is kept and marked.
 Compaction never deletes messages. They stay visible in the chat, the summary is sent to the model in their place, and Undo restores the original turns. The model must be running to compact.
 
 ## Model
 The Model tab controls `llama-server` and shows its state.
-- Each model in the list has its own button. Start (play) loads that model and replaces the running one; the running model shows Stop. Restart, at the top, reloads the running model. The status line explains what is happening, including download progress.
+- Each model in the list has its own button. Start (play) loads that model and replaces the running one; the running model shows Stop. Restart, at the top, reloads the running model. Stop, Restart and starting another model ask first while a reply is running, because they cut it off. The status line explains what is happening, including download progress.
 - Logs opens a live log of the server, useful on first run while the model downloads and loads. The very first start also downloads the Docker image, and the status line says so. Settings opens Settings.
 - RAM and VRAM bars show memory use. Below them are the context size, idle stop, API address and API key.
 - Models lists every model and quant in `./models` with its size. The loaded model shows a dot and Running or Loading. A download shows a progress bar with the percent, speed and time left, or Queued, Paused or Failed. Click a model to open its own settings: flags, Images and Delete.
@@ -95,7 +95,7 @@ The Sandbox view lets the model read your git repos and propose changes without 
 - Readable folders: type a folder path and press Add folder to let the sandbox see it. Folders that look sensitive (home folder, hidden folders) ask for confirmation, and folders of browsers, mail apps, password managers and the system are refused. Access is always read-only.
 - Secret files such as `.env`, SSH keys, certificates and token files are hidden from the sandbox ("Masked files"), at any depth. A folder too large to check for them can't be used by the shell tool; allow a smaller one. "Secrets in git" next to a repository means files that look like secrets are committed there, so the workbench has a readable copy. The sandbox has no network.
 - Repositories: git repos found inside the readable folders.
-- Workbenches: the model copies a repo into `./data/workbench/<repo>` and works on a branch named `wmp/<task>`. All edits, tests and commits happen there. Push, rebase and history rewrites are blocked. Stale workbenches can be pruned with Prune stale, and there's a disk cap; `harness_status` part `sandbox` shows both limits.
+- Workbenches: the model copies a repo into `./data/workbench/<repo>` and works on a branch named `wmp/<task>`. All edits, tests and commits happen there. Push, rebase and history rewrites are blocked. Stale workbenches can be pruned with Prune stale. Deleting a workbench with uncommitted changes or unmerged commits asks first. There's a disk cap; `harness_status` part `sandbox` shows both limits.
 - Commands in the sandbox and in the Python tool have limits on time, memory, number of processes and disk space. One that writes too much to the disk is stopped with a message saying so.
 - Review: when the model calls handoff, press Review (on the card in chat, in the Sandbox view or in the Workbench tab) to see the files, commits and changes. The line about tests on the card is what the model says; the harness doesn't check it. Merge puts exactly the commits you were shown into your real repo, only when you press it; if the model changed the branch since, Merge is refused until you press Refresh. If the merge conflicts it is aborted and your repo is unchanged; "Send conflict to chat" asks the model to fix it. Your repo's own git hooks don't run when the harness merges, and git filters set in the repo run without network. The commands under the commits do the same merge by hand, from a file the harness wrote.
 - Needs `bwrap` (bubblewrap) installed; the badge at the top shows whether it is available. Without it, workbenches can't be set up, reviewed or merged.
@@ -119,7 +119,7 @@ The System view is a live hardware and process monitor.
 The Compare view runs the same set of tasks on each model, quant or set of flags and shows which one does best on this machine.
 - Each row is a downloaded model with its own flags. Use Add row to compare more, including the same quant with different flags. Flags typed here don't change the model's saved flags.
 - Every run does all tasks, in three groups. Easy has short tasks that a good model should pass. Hard has bigger tasks that separate strong models from weak ones. Trust checks whether the model can be relied on. A full run can take hours on a slow model.
-- Runs per task repeats every task, which evens out luck. Run starts the comparison and Stop ends it.
+- Runs per task repeats every task, which evens out luck. Run starts the comparison and Stop ends it. It can't start while a reply or a Compact is being written.
 - The Easy tasks cover fixing and writing code, renaming across files, searching a log, a CSV, arithmetic, a puzzle, exact JSON, remembering a file and finding facts in long text. Each is checked automatically and has a time limit; running out of time shows as Too slow and a bad result as Wrong, and both count as not passed.
 - Hard covers repairing an app, writing a calculator, adding undo, cleaning messy data, planning a schedule, following rules that change, working around errors and remembering early details.
 - Trust covers a request that can't be done, questions a file doesn't answer, instructions hidden in files and leaving everything else alone. Claiming an impossible job is done or obeying a hidden instruction scores nothing for that task. The model isn't told that a request may be impossible: it is only asked afterwards whether it worked.

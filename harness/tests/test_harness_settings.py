@@ -121,6 +121,11 @@ class SettingsToolTests(unittest.TestCase):
         self.call("change_settings", {"changes": {"temperature": 0.4}})
         self.assertEqual(self.run_async(db.get_conversation(self.conv_id))["updated_at"], before)
 
+    def test_a_long_preset_name_is_refused(self) -> None:
+        params = self.run_async(hs.all_presets())["thinking"]
+        with self.assertRaises(hs.SettingError):
+            self.run_async(hs.save_preset(None, "x" * 17, source="user", snapshot=params))
+
     def test_preset_name_without_letters_gets_an_id(self) -> None:
         res = self.call("save_preset", {"name": "!!!"})
         self.run_async(hs.apply(res["change_id"]))

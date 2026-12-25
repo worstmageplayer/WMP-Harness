@@ -48,11 +48,10 @@ function startDraftChat() {
   }
   if (state.view !== "chat") setView("chat");
   if (compactModal.open) closeCompactModal();
-  state.activeConvId = null;
+  setActiveChat(null);
   state.shownConvId = null;
   state.activeCompaction = null;
   $("#chat-title-input").value = "New chat";
-  renderConversationList();
   renderMessages([], null);
   const nCtx = (state.contextUsage && state.contextUsage.n_ctx) || 32768;
   state.contextUsage = null;
@@ -60,13 +59,20 @@ function startDraftChat() {
   $("#prompt-input").focus();
 }
 
+function setActiveChat(convId) {
+  state.activeConvId = convId;
+  ["#btn-export", "#btn-open-compact", "#btn-context-meter"].forEach((sel) => ($(sel).disabled = !convId));
+  renderConversationList();
+}
+
 export async function createNewConversation(presetOverride = null) {
   if (state.view !== "chat") setView("chat");
   const chosenKey = presetOverride && state.presets[presetOverride] ? presetOverride : state.activePreset;
   const preset = state.presets[chosenKey] || { id: chosenKey || "thinking", system_prompt: "" };
   const draftParams = presetOverride ? null : generationParams();
+  const typedTitle = presetOverride ? "" : $("#chat-title-input").value.trim();
   const res = await postJson("/api/conversations", {
-    title: ($("#chat-title-input").value || "").trim() || "New chat",
+    title: typedTitle || "New chat",
     preset: preset.id,
     system_prompt: draftParams ? draftParams.system_prompt : preset.system_prompt,
   });
@@ -77,9 +83,17 @@ export async function createNewConversation(presetOverride = null) {
     await flushParamsSave();
   }
   state.conversations.unshift(conv);
-  state.activeConvId = conv.id;
-  renderConversationList();
+  setActiveChat(conv.id);
   await selectConversation(conv.id);
+}
+
+async function loadChat(convId) {
+  try {
+    const res = await fetch(`/api/conversations/${convId}`);
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function selectConversation(convId) {
@@ -88,15 +102,15 @@ export async function selectConversation(convId) {
   await flushParamsSave();
   if (state.view !== "chat") setView("chat");
   if (compactModal.open) closeCompactModal();
-  state.activeConvId = convId;
-  renderConversationList();
-  const res = await fetch(`/api/conversations/${convId}`);
-  if (!res.ok) {
+  setActiveChat(convId);
+  const conv = await loadChat(convId);
+  if (state.activeConvId !== convId || state.turn) return true;
+  if (!conv) {
+    if (state.shownConvId === convId) return false;
+    setActiveChat(state.shownConvId);
     showToast("Could not open this chat", "error");
-    return;
+    return false;
   }
-  const conv = await res.json();
-  if (state.activeConvId !== convId || state.turn) return;
   state.shownConvId = convId;
   state.activeCompaction = conv.active_compaction || null;
   if (!editingTitle) $("#chat-title-input").value = conv.title || "New Chat";
@@ -111,6 +125,7 @@ export async function selectConversation(convId) {
   renderMessages(conv.messages || [], state.activeCompaction);
   refreshContextUsage();
   if (conv.running) followReply(convId);
+  return true;
 }
 
 function followReply(convId) {
@@ -203,6 +218,14 @@ export function renderConversationList() {
   appendGroup("Earlier", earlierItems);
 }
 
+const waitingTitles = new Set();
+
+export function retryWaitingTitles() {
+  const ids = [...waitingTitles];
+  waitingTitles.clear();
+  ids.forEach(requestAutoTitle);
+}
+
 export async function requestAutoTitle(convId) {
   if (!state.harnessSettings.auto_titles) return;
   let data;
@@ -213,6 +236,7 @@ export async function requestAutoTitle(convId) {
   } catch {
     return;
   }
+  if (data.busy) waitingTitles.add(convId);
   if (!data.generated || !data.title) return;
   const conv = state.conversations.find((c) => c.id === convId);
   if (conv) {

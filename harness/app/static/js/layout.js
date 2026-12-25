@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { $ } from "./dom.js";
+import { $, modalIsOpen } from "./dom.js";
 import { fetchSandboxStatus } from "./sandbox.js";
 import { refreshTaskManager, startTaskManagerPolling, stopTaskManagerPolling } from "./system.js";
 import { refreshCompare } from "./compare.js";
@@ -103,7 +103,7 @@ function initResponsive() {
   const scrim = $("#scrim");
   if (scrim) scrim.onclick = closeOverlays;
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") closeOverlays();
+    if (ev.key === "Escape" && !modalIsOpen()) closeOverlays();
   });
   $("#conv-list").addEventListener("click", (ev) => {
     if (MQ_SIDEBAR_OVERLAY.matches && ev.target.closest(".conv-item") && !ev.target.closest(".conv-del-btn")) {

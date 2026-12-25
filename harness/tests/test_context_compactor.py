@@ -126,20 +126,19 @@ class BuildLlmMessagesTests(unittest.TestCase):
             }
         )
         msgs = history.build_history(conv, "You are a helpful local assistant.")
-        self.assertEqual(msgs[0], {"role": "system", "content": "You are a helpful local assistant."})
-        self.assertEqual(msgs[1]["role"], "system")
-        self.assertTrue(msgs[1]["content"].startswith("[Compacted Conversation Memory]\n"))
-        self.assertIn("Keep SQLite WAL enabled.", msgs[1]["content"])
+        self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "user"])
+        self.assertTrue(msgs[0]["content"].startswith("You are a helpful local assistant.\n\n[Compacted Conversation Memory]\n"))
+        self.assertIn("Keep SQLite WAL enabled.", msgs[0]["content"])
 
         contents = [m["content"] for m in msgs]
         self.assertNotIn("Old question", " ".join(contents))
         self.assertNotIn("Old reply", " ".join(contents))
-        self.assertEqual(msgs[2]["role"], "user")
-        self.assertIn("[Attached file: spec.txt]", msgs[2]["content"])
-        self.assertEqual(msgs[3], {"role": "assistant", "content": "Recent reply"})
-        self.assertEqual(msgs[4]["role"], "user")
-        self.assertIn("[Attached file: notes.md]", msgs[4]["content"])
-        self.assertIn("Current prompt", msgs[4]["content"])
+        self.assertEqual(msgs[1]["role"], "user")
+        self.assertIn("[Attached file: spec.txt]", msgs[1]["content"])
+        self.assertEqual(msgs[2], {"role": "assistant", "content": "Recent reply"})
+        self.assertEqual(msgs[3]["role"], "user")
+        self.assertIn("[Attached file: notes.md]", msgs[3]["content"])
+        self.assertIn("Current prompt", msgs[3]["content"])
 
     def test_build_llm_messages_all_discard_empty_summary_still_skips_covered(self):
         conv = {
@@ -387,6 +386,30 @@ class TwoPassCompactorTests(unittest.TestCase):
         self.assertEqual(res["threads"][0]["turn_indices"], [1, 2])
         # Prompt must stay safely bounded well below huge_text
         self.assertLess(len(captured_prompts[0]), 4000)
+
+    def _preview(self, answer: str, threads: list[dict]) -> dict:
+        tokens = mock.AsyncMock(side_effect=lambda texts: ([len(t) for t in texts], True))
+        with (
+            mock.patch.object(context_compactor, "chat_completion_once", new=mock.AsyncMock(return_value=answer)),
+            mock.patch.object(context_compactor, "tokenize_texts", tokens),
+        ):
+            return asyncio.run(context_compactor.generate_compaction_preview(self._sample_usage(), threads))
+
+    def test_code_blocks_inside_the_answer_are_read(self):
+        code = "Run this:\n```python\nprint({'a': 1})\n```\nand keep {braces}."
+        threads = [{"id": "t1", "title": "Auth", "gist": "G", "turn_indices": [1, 3], "level": "standard"}]
+        answer = json.dumps({"sections": [{"id": "t1", "title": "Auth", "content": code}]})
+        for raw in (answer, f"```json\n{answer}\n```", f"The {{format}} is:\n{answer}\nDone."):
+            with self.subTest(raw[:12]):
+                self.assertEqual([s["content"] for s in self._preview(raw, threads)["sections"]], [code])
+
+    def test_a_topic_the_model_leaves_out_keeps_its_description(self):
+        threads = [
+            {"id": "t1", "title": "Auth", "gist": "JWT login", "turn_indices": [1, 3], "level": "standard"},
+            {"id": "t2", "title": "Tokens", "gist": "TTL is 15 minutes", "turn_indices": [5], "level": "preserve_intent"},
+        ]
+        sections = self._preview(json.dumps({"sections": [{"id": "t1", "content": "Auth API"}]}), threads)["sections"]
+        self.assertEqual([(s["title"], s["content"], s.get("left_out", False)) for s in sections], [("Auth", "Auth API", False), ("Tokens", "TTL is 15 minutes", True)])
 
     def test_pass2_all_discard_fast_path_makes_zero_llm_calls(self):
         usage = self._sample_usage()

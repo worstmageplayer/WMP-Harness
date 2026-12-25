@@ -10,53 +10,54 @@ from .config import THINKING_LEVELS, get_runtime_config
 
 
 class ThinkTagSplitter:
-    """Splits inline <think>...</think> blocks cleanly even when tags span chunk boundaries."""
-
     OPEN_TAG = "<think>"
     CLOSE_TAG = "</think>"
 
     def __init__(self) -> None:
-        self.in_think = False
-        self.buf = ""
+        self._stage = "start"
+        self._buf = ""
+
+    def answer_only(self) -> None:
+        if self._stage == "start":
+            self._stage = "content"
 
     def feed(self, text: str) -> list[tuple[str, str]]:
-        """Returns a list of (kind, chunk) where kind is 'thinking' or 'content'."""
-        self.buf += text
+        self._buf += text
+        if self._stage == "start":
+            lead = self._buf.lstrip()
+            if self.OPEN_TAG.startswith(lead[: len(self.OPEN_TAG)]) and len(lead) < len(self.OPEN_TAG):
+                return []
+            self._stage = "content"
+            if lead.startswith(self.OPEN_TAG):
+                self._stage = "thinking"
+                self._buf = lead[len(self.OPEN_TAG) :]
+
         out: list[tuple[str, str]] = []
+        if self._stage == "thinking":
+            thought, closed, rest = self._buf.partition(self.CLOSE_TAG)
+            if closed:
+                self._stage = "content"
+            else:
+                held = self._unfinished_tag(thought)
+                thought, rest = thought[: len(thought) - held], thought[len(thought) - held :]
+            self._buf = rest
+            out.append(("thinking", thought))
+        if self._stage == "content":
+            out.append(("content", self._buf))
+            self._buf = ""
+        return [piece for piece in out if piece[1]]
 
-        while self.buf:
-            tag = self.CLOSE_TAG if self.in_think else self.OPEN_TAG
-            idx = self.buf.find(tag)
-            if idx != -1:
-                before = self.buf[:idx]
-                if before:
-                    out.append(("thinking" if self.in_think else "content", before))
-                self.buf = self.buf[idx + len(tag) :]
-                self.in_think = not self.in_think
-                continue
-
-            # Hold back any suffix that might be a partial prefix of `tag`
-            hold = 0
-            max_check = min(len(self.buf), len(tag) - 1)
-            for k in range(max_check, 0, -1):
-                if tag.startswith(self.buf[-k:]):
-                    hold = k
-                    break
-
-            emit = self.buf[: len(self.buf) - hold] if hold else self.buf
-            self.buf = self.buf[len(self.buf) - hold :] if hold else ""
-            if emit:
-                out.append(("thinking" if self.in_think else "content", emit))
-            break
-
-        return out
+    def _unfinished_tag(self, text: str) -> int:
+        longest = min(len(text), len(self.CLOSE_TAG) - 1)
+        return next((k for k in range(longest, 0, -1) if text.endswith(self.CLOSE_TAG[:k])), 0)
 
     def flush(self) -> list[tuple[str, str]]:
-        if not self.buf:
-            return []
-        rem = self.buf
-        self.buf = ""
-        return [("thinking" if self.in_think else "content", rem)]
+        rest, self._buf = self._buf, ""
+        return [("thinking" if self._stage == "thinking" else "content", rest)] if rest else []
+
+
+def drop_leading_thoughts(text: str) -> str:
+    return re.sub(r"^\s*<think>[\s\S]*?</think>", "", text).strip()
 
 
 def _auth() -> dict[str, str]:
@@ -221,6 +222,7 @@ async def stream_chat_completion(
     usage: dict[str, Any] = {}
     timings: dict[str, Any] = {}
     finish_reason: str | None = None
+    ended = False
     splitter = ThinkTagSplitter()
 
     timeout = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
@@ -239,6 +241,7 @@ async def stream_chat_completion(
                     continue
                 data_str = line[5:].strip()
                 if data_str == "[DONE]":
+                    ended = True
                     break
                 try:
                     chunk = json.loads(data_str)
@@ -275,6 +278,7 @@ async def stream_chat_completion(
                 if reasoning_piece:
                     if t_first_token is None:
                         t_first_token = time.perf_counter()
+                    splitter.answer_only()
                     full_thinking.append(reasoning_piece)
                     yield {"type": "thinking_delta", "text": reasoning_piece}
 
@@ -321,6 +325,9 @@ async def stream_chat_completion(
             full_content.append(piece)
             yield {"type": "content_delta", "text": piece}
 
+    if not (ended or finish_reason):
+        raise RuntimeError("The model server stopped in the middle of the reply")
+
     elapsed = max(time.perf_counter() - t_start, 0.001)
     ttft = (t_first_token - t_start) if t_first_token is not None else elapsed
     gen_time = max(elapsed - ttft, 0.001)
@@ -336,6 +343,7 @@ async def stream_chat_completion(
 
     metrics = {
         "prompt_tokens": int(prompt_tokens),
+        "cached_tokens": int(timings.get("cache_n") or 0),
         "completion_tokens": int(completion_tokens),
         "prompt_tps": round(float(prompt_tps), 1),
         "gen_tps": round(float(gen_tps), 1),
@@ -422,6 +430,7 @@ async def chat_completion_once(
     max_tokens: int = 4096,
     enable_thinking: bool = False,
     wait_seconds: float = 300.0,
+    cut_off_error: str = "",
 ) -> str:
     """
     Run a single non-streaming completion against llama-server /v1/chat/completions.
@@ -459,11 +468,9 @@ async def chat_completion_once(
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError("llama-server returned no completion choices.")
+    if cut_off_error and choices[0].get("finish_reason") == "length":
+        raise RuntimeError(cut_off_error)
 
     msg = choices[0].get("message") or {}
     content = str(msg.get("content") or "").strip()
-    if "<think>" in content and "</think>" in content:
-        stripped = re.sub(r"<think>[\s\S]*?</think>", "", content).strip()
-        if stripped:
-            content = stripped
-    return content
+    return drop_leading_thoughts(content) or content

@@ -1,6 +1,8 @@
 import { state } from "./state.js";
 import { $, escapeHtml, iconSvg } from "./dom.js";
 import { showToast } from "./toast.js";
+import { addToPrompt } from "./composer.js";
+import { confirmFirst } from "./confirm.js";
 import { extractErrorDetail, extractPayloadObj, postJson } from "./api.js";
 import { barSeverityClass } from "./format.js";
 import { updateSecurityIndicators } from "./security.js";
@@ -8,7 +10,6 @@ import { fetchStatus } from "./status.js";
 import { openHandoffModal } from "./merge.js";
 import { createNewConversation } from "./chats.js";
 
-let clearAllArmed = false;
 let pendingRisk = null;
 const shownRows = new Map();
 
@@ -130,7 +131,7 @@ function renderWorkbenchUsage(st) {
   bar.style.width = `${pct}%`;
   bar.className = `bar-fill bar-ram ${barSeverityClass(pct)}`;
   $("#sb-wb-prune-policy").textContent = `Prune > ${st.prune_days ?? 3} days`;
-  $("#btn-sb-clear-all").textContent = clearAllArmed ? "Confirm Clear All?" : "Clear All";
+  $("#btn-sb-clear-all").textContent = "Clear All";
 }
 
 function workbenchLabels(wb) {
@@ -144,7 +145,7 @@ function workbenchLabels(wb) {
 
 function bindWorkbenchActions(el, name) {
   el.querySelector('[data-act="diff"]').onclick = () => openHandoffModal(name);
-  el.querySelector('[data-act="delete"]').onclick = () => pruneWorkbenches({ all: false, repoName: name });
+  el.querySelector('[data-act="delete"]').onclick = () => deleteWorkbench(name);
 }
 
 function buildWorkbench(wb) {
@@ -375,6 +376,36 @@ async function removeWhitelistDir(dirPath) {
   }
 }
 
+function unsavedWork(wb) {
+  const parts = [];
+  if (wb.dirty) parts.push("uncommitted changes");
+  if (wb.unmerged) parts.push(`${wb.commits_ahead} unmerged commit${wb.commits_ahead === 1 ? "" : "s"}`);
+  return parts.join(" and ");
+}
+
+function agreedToDelete(workbenches, title) {
+  const losses = workbenches.filter(unsavedWork).map((wb) => `${wb.name} has ${unsavedWork(wb)}.`);
+  return !losses.length || confirmFirst({ title, text: losses.join(" "), action: "Delete" });
+}
+
+async function deleteWorkbench(name) {
+  const status = await fetchSandboxStatus({ silent: true });
+  const wanted = (status?.workbenches || []).filter((wb) => wb.name === name);
+  if (await agreedToDelete(wanted, `Delete ${name}?`)) await pruneWorkbenches({ all: false, repoName: name });
+}
+
+async function deleteStaleWorkbenches() {
+  const status = await fetchSandboxStatus({ silent: true });
+  const stale = (status?.workbenches || []).filter((wb) => wb.stale);
+  if (await agreedToDelete(stale, "Delete old clones?")) await pruneWorkbenches({ all: false, repoName: null });
+}
+
+async function deleteAllWorkbenches() {
+  const count = state.sandboxStatus?.workbenches?.length || 0;
+  const text = `${count} clone${count === 1 ? "" : "s"} and any unmerged work will be deleted.`;
+  if (!count || (await confirmFirst({ title: "Delete all clones?", text, action: "Delete all" }))) await pruneWorkbenches({ all: true, repoName: null });
+}
+
 async function pruneWorkbenches({ all = false, repoName = null }) {
   try {
     const res = await postJson("/api/sandbox/workbench/prune", { all, repo_name: repoName });
@@ -383,7 +414,6 @@ async function pruneWorkbenches({ all = false, repoName = null }) {
       showToast(`Prune failed: ${extractErrorDetail(data, `HTTP ${res.status}`)}`, "err");
       return;
     }
-    clearAllArmed = false;
     if (data.status) {
       state.sandboxStatus = data.status;
     } else {
@@ -404,20 +434,14 @@ async function pruneWorkbenches({ all = false, repoName = null }) {
 
 async function startSandboxChat(repo) {
   const presetId = state.presets.sandbox ? "sandbox" : "coding";
-  state.activePreset = presetId;
   try {
     await createNewConversation(presetId);
   } catch (err) {
     showToast(`Could not start the chat: ${err.message}`, "err", 6000);
     return;
   }
-  const input = $("#prompt-input");
   const repoPath = repo.path || repo.name || "";
-  input.value = `Work on the Git repository at ${repoPath} inside a sandbox workbench. First inspect its status and structure before proposing changes.\n\nTask: `;
-  input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
+  addToPrompt(`Work on the Git repository at ${repoPath} inside a sandbox workbench. First inspect its status and structure before proposing changes.\n\nTask: `);
   showToast(`Started Repo chat for ${repo.name || repoPath}`, "ok", 3000);
 }
 
@@ -435,20 +459,6 @@ export function initSandbox() {
   };
   $("#btn-sb-confirm-risky").onclick = confirmRiskyWhitelist;
   $("#btn-sb-cancel-risky").onclick = hideWhitelistAlerts;
-  $("#btn-sb-prune-stale").onclick = () => pruneWorkbenches({ all: false, repoName: null });
-  $("#btn-sb-clear-all").onclick = () => {
-    if (!clearAllArmed) {
-      clearAllArmed = true;
-      $("#btn-sb-clear-all").textContent = "Confirm Clear All?";
-      setTimeout(() => {
-        if (clearAllArmed) {
-          clearAllArmed = false;
-          const btn = $("#btn-sb-clear-all");
-          if (btn) btn.textContent = "Clear All";
-        }
-      }, 4500);
-      return;
-    }
-    pruneWorkbenches({ all: true, repoName: null });
-  };
+  $("#btn-sb-prune-stale").onclick = deleteStaleWorkbenches;
+  $("#btn-sb-clear-all").onclick = deleteAllWorkbenches;
 }

@@ -115,8 +115,35 @@ export const CONFIRM_MS = 5000;
 
 export function onEscape(action) {
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") action();
+    if (ev.key === "Escape") action(ev);
   });
+}
+
+const openModals = [];
+
+export function modalIsOpen() {
+  return openModals.length > 0;
+}
+
+export function openModal(sel, focusSel = null) {
+  const modal = $(sel);
+  if (openModals.some((m) => m.modal === modal)) return;
+  const below = openModals.length ? openModals[openModals.length - 1].modal : $(".app-shell");
+  openModals.push({ modal, below, cameFrom: document.activeElement });
+  below.inert = true;
+  modal.classList.remove("hidden");
+  const target = focusSel ? $(focusSel) : modal.firstElementChild;
+  if (!focusSel) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+}
+
+export function closeModal(sel) {
+  const at = openModals.findIndex((m) => m.modal === $(sel));
+  if (at < 0) return;
+  const [{ modal, below, cameFrom }] = openModals.splice(at, 1);
+  modal.classList.add("hidden");
+  below.inert = false;
+  if (cameFrom && cameFrom.isConnected) cameFrom.focus({ preventScroll: true });
 }
 
 export function onModalDismiss(sel, close) {
@@ -124,7 +151,10 @@ export function onModalDismiss(sel, close) {
   modal.onclick = (ev) => {
     if (ev.target === modal) close();
   };
-  onEscape(() => {
-    if (!modal.classList.contains("hidden")) close();
+  onEscape((ev) => {
+    const top = openModals[openModals.length - 1];
+    if (ev.defaultPrevented || !top || top.modal !== modal) return;
+    ev.preventDefault();
+    close();
   });
 }

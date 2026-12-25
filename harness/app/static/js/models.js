@@ -4,6 +4,7 @@ import { showToast } from "./toast.js";
 import { extractErrorDetail, postJson } from "./api.js";
 import { formatEta, formatGb, formatSpeed } from "./format.js";
 import { fetchStatus } from "./status.js";
+import { confirmCutReplies } from "./confirm.js";
 import { runDockerAction, updateDockerPowerButtons } from "./server.js";
 import { renderCompare } from "./compare.js";
 
@@ -258,7 +259,7 @@ async function runModelAction(r) {
   } else if (action === "Resume") {
     await libraryAction("/api/models/download", { repo: r.repo, quant: r.quant });
   } else if (action === "Stop") {
-    await runDockerAction("/api/docker/stop", "Stopping llama-server");
+    if (await confirmCutReplies("Stop the model?", "Stop")) await runDockerAction("/api/docker/stop", "Stopping llama-server");
   } else if (r.active) {
     await runDockerAction("/api/docker/start", "Starting llama-server");
   } else {
@@ -289,6 +290,7 @@ async function saveModelVision() {
 
 async function switchModel(r) {
   if (r.active || r.state !== "ready" || state.dockerActionBusy) return;
+  if (!(await confirmCutReplies(`Switch to ${r.alias}?`, "Switch"))) return;
 
   const label = `${r.alias} (${r.quant})`;
   state.dockerActionBusy = true;

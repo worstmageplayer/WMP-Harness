@@ -6,13 +6,14 @@ from typing import Iterator
 from . import compare
 from .config import get_runtime_config
 from .docker_control import get_container_status, stop_llama
-from .llm_client import get_llama_usage
+from .llm_client import get_llama_status, get_llama_usage
 
 CHECK_SECONDS = 30.0
 
 _last_used = time.monotonic()
 _running_chats = 0
 _seen_tokens: int | None = None
+_compacts = 0
 
 
 def touch() -> None:
@@ -40,6 +41,20 @@ def running_chat() -> Iterator[None]:
         touch()
 
 
+def compact_is_running() -> bool:
+    return _compacts > 0
+
+
+@contextmanager
+def running_compact() -> Iterator[None]:
+    global _compacts
+    _compacts += 1
+    try:
+        yield
+    finally:
+        _compacts -= 1
+
+
 async def stop_if_idle() -> None:
     global _seen_tokens
     idle_minutes = int(get_runtime_config().get("idle_stop_minutes", 0) or 0)
@@ -52,9 +67,11 @@ async def stop_if_idle() -> None:
         _seen_tokens = usage["tokens"]
     if idle_seconds() < idle_minutes * 60:
         return
-    if (await get_container_status()).get("running"):
+    if not (await get_container_status()).get("running"):
+        return
+    if (await get_llama_status())["state"] == "ready":
         await stop_llama()
-        touch()
+    touch()
 
 
 async def watch() -> None:

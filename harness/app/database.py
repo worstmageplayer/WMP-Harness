@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -13,6 +14,15 @@ import aiosqlite
 from .config import DATA_DIR, DB_PATH, PRESETS, WORKSPACE_DIR
 
 logger = logging.getLogger(__name__)
+
+
+def _from_json(raw: str | None, empty: Any) -> Any:
+    try:
+        value = json.loads(raw or "null")
+    except ValueError:
+        logger.warning("Skipped damaged saved data: %.80r", raw)
+        return empty
+    return value if isinstance(value, type(empty)) else empty
 
 
 def _now_iso() -> str:
@@ -201,6 +211,8 @@ async def init_db() -> None:
             )
             """
         )
+        for unfinished, before in (("applying", "pending"), ("undoing", "applied")):
+            await db.execute("UPDATE setting_changes SET status = ? WHERE status = ?", (before, unfinished))
         await db.commit()
 
 
@@ -242,9 +254,9 @@ def _row_to_change(row: aiosqlite.Row) -> dict[str, Any]:
         "status": row["status"],
         "source": row["source"],
         "reason": row["reason"],
-        "items": json.loads(row["items_json"] or "[]"),
-        "before": json.loads(row["before_json"] or "{}"),
-        "after": json.loads(row["after_json"] or "{}"),
+        "items": _from_json(row["items_json"], []),
+        "before": _from_json(row["before_json"], {}),
+        "after": _from_json(row["after_json"], {}),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -407,9 +419,9 @@ def _row_to_compaction(row: aiosqlite.Row | None) -> dict[str, Any] | None:
         "conversation_id": row["conversation_id"],
         "active": bool(row["active"]),
         "summary_markdown": row["summary_markdown"] or "",
-        "sections": json.loads(row["sections_json"] or "[]"),
-        "discarded": json.loads(row["discarded_json"] or "[]"),
-        "covered_message_ids": json.loads(row["covered_message_ids_json"] or "[]"),
+        "sections": _from_json(row["sections_json"], []),
+        "discarded": _from_json(row["discarded_json"], []),
+        "covered_message_ids": _from_json(row["covered_message_ids_json"], []),
         "tokens_before": int(row["tokens_before"] or 0),
         "tokens_after": int(row["tokens_after"] or 0),
         "created_at": row["created_at"],
@@ -460,7 +472,7 @@ async def save_compaction(
         merged_ids: list[str] = []
         seen_ids: set[str] = set()
         for row in active_rows:
-            for mid in json.loads(row["covered_message_ids_json"] or "[]"):
+            for mid in _from_json(row["covered_message_ids_json"], []):
                 mid_str = str(mid)
                 if mid_str and mid_str not in seen_ids:
                     seen_ids.add(mid_str)
@@ -561,10 +573,7 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
         if not row:
             return None
         conv = dict(row)
-        try:
-            conv["params"] = json.loads(conv.pop("params_json", "") or "null")
-        except json.JSONDecodeError:
-            conv["params"] = None
+        conv["params"] = _from_json(conv.pop("params_json", ""), {}) or None
 
         msg_cursor = await db.execute(
             """
@@ -577,7 +586,7 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
         msg_rows = await msg_cursor.fetchall()
         messages = []
         for m in msg_rows:
-            cont = json.loads(m["continuation_json"]) if m["continuation_json"] else None
+            cont = _from_json(m["continuation_json"], {})
             messages.append(
                 {
                     "id": m["id"],
@@ -585,9 +594,9 @@ async def get_conversation(conv_id: str) -> dict[str, Any] | None:
                     "role": m["role"],
                     "content": m["content"],
                     "thinking": m["thinking"],
-                    "tool_events": json.loads(m["tool_events_json"] or "[]"),
-                    "metrics": json.loads(m["metrics_json"] or "{}"),
-                    "attachments": json.loads(m["attachments_json"] or "[]"),
+                    "tool_events": _from_json(m["tool_events_json"], []),
+                    "metrics": _from_json(m["metrics_json"], {}),
+                    "attachments": _from_json(m["attachments_json"], []),
                     "truncated": bool(cont),
                     "stop_reason": (cont.get("reason") or "length") if cont else None,
                     "created_at": m["created_at"],
@@ -756,9 +765,7 @@ async def get_message_continuation(conversation_id: str, msg_id: str) -> dict[st
             (msg_id, conversation_id),
         )
         row = await cursor.fetchone()
-    if not row or not row[0]:
-        return None
-    return json.loads(row[0])
+    return _from_json(row[0], {}) or None if row else None
 
 
 async def update_message(
@@ -796,6 +803,19 @@ async def update_message(
         await db.commit()
 
 
+def _quoted(text: str) -> list[str]:
+    return [f"> {line}".rstrip() for line in text.splitlines()]
+
+
+def _exported_tool(event: dict[str, Any]) -> list[str]:
+    lines = [f"> **Tool `{event.get('name', 'tool')}`**", f"> Args: `{json.dumps(event.get('arguments', {}))}`"]
+    result = str(event.get("result") or "").strip()
+    if result:
+        fence = "`" * max(3, *(len(run) + 1 for run in re.findall(r"`+", result) or [""]))
+        lines += [">", f"> {fence}", *_quoted(result), f"> {fence}"]
+    return [*lines, ""]
+
+
 def export_markdown(conv: dict[str, Any], assistant_label: str = "Assistant") -> str:
     lines = [
         f"# {conv['title']}",
@@ -807,21 +827,13 @@ def export_markdown(conv: dict[str, Any], assistant_label: str = "Assistant") ->
         "",
     ]
     for msg in conv.get("messages", []):
-        role_label = "User" if msg["role"] == "user" else assistant_label
-        lines.append(f"## {role_label}")
-        lines.append("")
+        lines += [f"## {'User' if msg['role'] == 'user' else assistant_label}", ""]
         if msg.get("thinking"):
-            lines.append("<details><summary>Thinking</summary>")
-            lines.append("")
-            lines.append(msg["thinking"])
-            lines.append("")
-            lines.append("</details>")
-            lines.append("")
-        if msg.get("tool_events"):
-            for ev in msg["tool_events"]:
-                lines.append(f"> **Tool `{ev.get('name', 'tool')}`**")
-                lines.append(f"> Args: `{json.dumps(ev.get('arguments', {}))}`")
-                lines.append("")
-        lines.append(msg.get("content", ""))
-        lines.append("")
+            lines += ["<details><summary>Thinking</summary>", "", msg["thinking"], "", "</details>", ""]
+        for event in msg.get("tool_events") or []:
+            lines += _exported_tool(event)
+        names = [str(a.get("name") or "file") for a in msg.get("attachments") or []]
+        if names:
+            lines += [f"Attached: {', '.join(names)}", ""]
+        lines += [msg.get("content", ""), ""]
     return "\n".join(lines)

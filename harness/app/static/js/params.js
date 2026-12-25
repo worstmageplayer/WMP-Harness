@@ -99,7 +99,7 @@ export function cancelParamsSave() {
   state.paramsSave = null;
 }
 
-function scheduleParamsSave() {
+export function scheduleParamsSave() {
   if (!state.activeConvId || state.shownConvId !== state.activeConvId) return;
   if (state.paramsSave) clearTimeout(state.paramsSave.timer);
   const convId = state.activeConvId;
@@ -119,8 +119,12 @@ export function flushParamsSave() {
 }
 
 function readNumber(sel, fallback) {
-  const v = parseFloat($(sel).value);
-  return Number.isFinite(v) ? v : fallback;
+  const input = $(sel);
+  const v = parseFloat(input.value);
+  if (!Number.isFinite(v)) return fallback;
+  const low = input.min === "" ? -Infinity : Number(input.min);
+  const high = input.max === "" ? Infinity : Number(input.max);
+  return Math.min(high, Math.max(low, v));
 }
 
 function readMaxTokens() {

@@ -1,5 +1,6 @@
 import { getActiveModelLabel, state } from "./state.js";
 import { $ } from "./dom.js";
+import { clearPrompt, fitPrompt } from "./composer.js";
 import { showToast } from "./toast.js";
 import { extractErrorDetail, postJson, readEvents } from "./api.js";
 import {
@@ -7,6 +8,7 @@ import {
   refreshConversationList,
   renderConversationList,
   requestAutoTitle,
+  retryWaitingTitles,
   selectConversation,
 } from "./chats.js";
 import { cancelParamsSave, generationParams } from "./params.js";
@@ -29,8 +31,7 @@ async function sendMessage() {
 
   const truncatedEl = lastTruncatedAssistant();
   if (truncatedEl && CONTINUE_WORDS.test(text) && !state.attachments.length) {
-    input.value = "";
-    input.style.height = "auto";
+    clearPrompt();
     await continueMessage(truncatedEl, truncatedEl.dataset.messageId);
     return;
   }
@@ -52,8 +53,7 @@ async function sendMessage() {
   state.attachments = [];
   renderAttachmentsBar();
 
-  input.value = "";
-  input.style.height = "auto";
+  clearPrompt();
 
   appendMessageNode({ role: "user", content: text, attachments });
   const assistantEl = appendMessageNode({ role: "assistant", content: "", thinking: "", tool_events: [] });
@@ -68,6 +68,7 @@ async function sendMessage() {
   if (!result.rejected) return;
   if (!input.value && !state.attachments.length) {
     input.value = text;
+    fitPrompt();
     state.attachments = attachments;
     renderAttachmentsBar();
   }
@@ -100,16 +101,18 @@ export async function continueMessage(assistantEl, messageId) {
 async function stopReply() {
   const turn = state.turn;
   if (!turn) return;
+  turn.stopWanted = true;
   $("#btn-stop").disabled = true;
-  try {
-    await fetch(`/api/conversations/${turn.convId}/stop`, { method: "POST" });
-  } catch {
-    $("#btn-stop").disabled = false;
-  }
+  if (turn.started) await sendStop(turn);
+}
+
+async function sendStop(turn) {
+  const res = await fetch(`/api/conversations/${turn.convId}/stop`, { method: "POST" }).catch(() => null);
+  if (state.turn === turn && !(res && res.ok)) $("#btn-stop").disabled = false;
 }
 
 export async function streamTurn(open, assistantEl, seedContent = "") {
-  const turn = { convId: state.activeConvId, controller: new AbortController(), detached: false };
+  const turn = { convId: state.activeConvId, controller: new AbortController(), detached: false, started: false, stopWanted: false };
   state.turn = turn;
   state.runningChats.add(turn.convId);
   renderConversationList();
@@ -125,6 +128,8 @@ export async function streamTurn(open, assistantEl, seedContent = "") {
       rejected = true;
       throw new Error(extractErrorDetail(await res.json().catch(() => null), `HTTP ${res.status}`));
     }
+    turn.started = true;
+    if (turn.stopWanted) sendStop(turn);
     for await (const { name, data } of readEvents(res)) reply.handle(name, data);
   } catch (err) {
     reply.fail(err.message);
@@ -140,12 +145,8 @@ export async function streamTurn(open, assistantEl, seedContent = "") {
   if (!reply.finished) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     if (state.turn || state.activeConvId !== turn.convId) return { detached: true };
-    try {
-      await selectConversation(turn.convId);
-      return { detached: true };
-    } catch {
-      reply.fail("Connection to the harness was lost");
-    }
+    if (await selectConversation(turn.convId)) return { detached: true };
+    reply.fail("Connection to the harness was lost");
   }
   reply.settle();
   await refreshAfterReply(reply.finished);
@@ -158,6 +159,7 @@ async function refreshAfterReply(finished) {
     const cur = state.conversations.find((c) => c.id === state.activeConvId);
     const title = $("#chat-title-input");
     if (cur && document.activeElement !== title) title.value = cur.title;
+    retryWaitingTitles();
     if (cur && finished && cur.title_state === "pending") requestAutoTitle(cur.id);
   } catch {}
   refreshContextUsage();
@@ -184,8 +186,7 @@ export function initReplies() {
     }
   });
   promptInput.addEventListener("input", () => {
-    promptInput.style.height = "auto";
-    promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
+    fitPrompt();
     scheduleContextUsageRefresh(280);
   });
 }

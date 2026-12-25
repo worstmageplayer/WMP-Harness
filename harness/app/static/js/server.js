@@ -1,6 +1,7 @@
 import { state } from "./state.js";
 import { $ } from "./dom.js";
 import { showToast } from "./toast.js";
+import { confirmCutReplies } from "./confirm.js";
 import { fetchStatus } from "./status.js";
 import { updateModelControls } from "./models.js";
 
@@ -51,5 +52,7 @@ async function copyApiKey() {
 
 export function initServer() {
   $("#btn-copy-api-key").onclick = copyApiKey;
-  $("#btn-docker-restart").onclick = () => runDockerAction("/api/docker/restart", "Restarting llama-server");
+  $("#btn-docker-restart").onclick = async () => {
+    if (await confirmCutReplies("Restart the model?", "Restart")) runDockerAction("/api/docker/restart", "Restarting llama-server");
+  };
 }

@@ -1,8 +1,9 @@
 import { state } from "./state.js";
-import { $, initNumberSteppers, onModalDismiss } from "./dom.js";
+import { $, closeModal, initNumberSteppers, onModalDismiss, openModal } from "./dom.js";
 import { showToast } from "./toast.js";
 import { extractErrorDetail, postJson } from "./api.js";
 import { formatContextShort } from "./format.js";
+import { confirmCutReplies } from "./confirm.js";
 import { fetchStatus } from "./status.js";
 import { loadSettingsHistory } from "./changes.js";
 import { setPresets } from "./params.js";
@@ -138,8 +139,7 @@ async function applyMaxFitContext() {
 }
 
 async function openSettingsModal() {
-  const modal = $("#settings-modal");
-  modal.classList.remove("hidden");
+  openModal("#settings-modal");
   fillHarnessSettingsFields();
   if (fit.timer) {
     clearTimeout(fit.timer);
@@ -184,7 +184,7 @@ function closeSettingsModal() {
     clearTimeout(fit.timer);
     fit.timer = null;
   }
-  $("#settings-modal").classList.add("hidden");
+  closeModal("#settings-modal");
 }
 
 function fillHarnessSettingsFields() {
@@ -223,6 +223,7 @@ async function saveSettings(applyRestart) {
     apply_restart: applyRestart,
   };
 
+  if (applyRestart && !(await confirmCutReplies("Restart the model?", "Save and restart"))) return;
   const saveBtn = $("#btn-settings-save");
   const restartBtn = $("#btn-settings-save-restart");
   saveBtn.disabled = true;

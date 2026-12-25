@@ -1,6 +1,7 @@
 import base64
 import json
 import re
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -175,6 +176,13 @@ class ReplyTests(LiveChatCase):
         self.assertEqual((text_of(events, "thinking_delta"), text_of(events)), ("quiet part", "loud part"))
         self.assertEqual((self._last()["thinking"], self._last()["content"]), ("quiet part", "loud part"))
 
+    def test_a_think_tag_in_the_answer_stays_text(self) -> None:
+        for think, text in (("", "Use `<think>` to reason.</think> Done."), ("Hm.", "<think> is a tag")):
+            with self.subTest(text):
+                self.h.llama.replies = [reply(text, think=think)]
+                events = self.h.say(self.conv_id, "hi")
+                self.assertEqual((text_of(events, "thinking_delta"), text_of(events)), (think, text))
+
     def test_attachments_are_sent_and_saved(self) -> None:
         files = [
             {"name": "a.md", "content": "File body"},
@@ -255,6 +263,12 @@ class StoppedReplyTests(LiveChatCase):
         self._continue()
         self.assertEqual((self._last()["content"], self._last()["truncated"]), ("Hello there.", False))
 
+    def test_a_reply_without_an_ending_is_interrupted(self) -> None:
+        self.h.llama.replies = [reply("only half", cut=True)]
+        events = self.h.say(self.conv_id, "hi")
+        self.assertIn("stopped in the middle", dict(events)["error"]["message"])
+        self.assertEqual((self._last()["content"], self._last()["truncated"]), ("only half", True))
+
     def test_a_page_can_leave_and_come_back(self) -> None:
         self._start_held().close()
         self.assertEqual(self.h.call("GET", "/api/status")["running_chats"], [self.conv_id])
@@ -325,6 +339,18 @@ class ChatRecordTests(LiveChatCase):
         text = self.h.request("GET", f"{self.url}/export").text
         self.assertTrue(text.startswith("# What time?\n"))
         self.assertLess(text.index("## User\n\nWhat time?"), text.index("It is **late**."))
+        self.h.say(self.conv_id, "Read it", attachments=[{"name": "notes.md", "content": "x"}])
+        text = self.h.request("GET", f"{self.url}/export").text
+        self.assertIn("notes.md", text)
+        self.assertIn("get_datetime", text)
+
+    def test_one_damaged_message_leaves_the_chat_usable(self) -> None:
+        self.h.say(self.conv_id, "hi")
+        with sqlite3.connect(self.h.data / "harness.db") as conn:
+            conn.execute("UPDATE messages SET metrics_json = '{broken', attachments_json = '[{' WHERE conversation_id = ?", (self.conv_id,))
+        self.assertEqual([m["content"] for m in self.h.chat(self.conv_id)["messages"]], ["hi", "Hello there."])
+        self.h.say(self.conv_id, "still there?")
+        self.assertEqual(self._last()["content"], "Hello there.")
 
     def test_context_numbers_add_up(self) -> None:
         self.h.say(self.conv_id, "hi")
@@ -367,9 +393,9 @@ class ChatRecordTests(LiveChatCase):
         self.assertEqual(len(applied["conversation"]["messages"]), 4)
         self.h.say(self.conv_id, "Go on")
         sent = self.h.llama.requests[-1]["messages"]
-        self.assertEqual([m["role"] for m in sent], ["system", "system", "user"])
-        self.assertIn("Cats purr", sent[1]["content"])
-        self.assertNotIn("Dogs", sent[1]["content"])
+        self.assertEqual([m["role"] for m in sent], ["system", "user"])
+        self.assertIn("Cats purr", sent[0]["content"])
+        self.assertNotIn("Dogs", sent[0]["content"])
 
         undone = self.h.call("POST", f"{self.url}/compact/undo", {})
         self.assertIsNone(undone["conversation"]["active_compaction"])
@@ -381,7 +407,12 @@ class ChatRecordTests(LiveChatCase):
         self.h.llama.answers = [500]
         self.assertEqual(self.h.request("POST", f"{self.url}/compact/analyze", {}).status, 503)
         self.h.llama.answers = ["no json here"]
-        self.assertTrue(self.h.call("POST", f"{self.url}/compact/analyze", {})["parse_fallback"])
+        found = self.h.call("POST", f"{self.url}/compact/analyze", {})
+        self.assertTrue(found["parse_fallback"] and found["threads"][0]["unread"])
+        threads = [{**t, "level": "standard"} for t in found["threads"]]
+        self.h.llama.answers = ['{"sections": [{"id": "t1", "content": "half']
+        res = self.h.request("POST", f"{self.url}/compact/preview", {"threads": threads})
+        self.assertEqual((res.status, res.json()["detail"]), (503, "The model's answer couldn't be read. Try again."))
 
 
 class SettingsTests(LiveChatCase):

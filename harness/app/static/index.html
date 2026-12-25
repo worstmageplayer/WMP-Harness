@@ -45,7 +45,7 @@
           <span class="status-dot loading" id="status-dot" aria-hidden="true"></span>
           <span class="status-model" id="status-model"></span><span class="status-label" id="status-label">Connecting</span>
         </button>
-        <button type="button" id="btn-export" class="btn-quiet" title="Export as Markdown">Export</button>
+        <button type="button" id="btn-export" class="btn-quiet" disabled title="Export as Markdown">Export</button>
         <button type="button" id="btn-toggle-drawer" class="btn-quiet active" title="Show or hide the side panel">Panel</button>
       </header>
 
@@ -86,11 +86,11 @@
         </form>
         <div class="composer-meta">
           <div id="context-meter-wrap" class="ctx">
-            <button type="button" id="btn-context-meter" class="btn-link ctx-btn" title="Context breakdown">
+            <button type="button" id="btn-context-meter" class="btn-link ctx-btn" disabled title="Context breakdown">
               <span class="meter" aria-hidden="true"><span class="meter-fill" id="context-meter-bar" style="width:0%"></span></span>
               <span id="context-meter-text">0 / 32.8k</span>
             </button>
-            <button type="button" id="btn-open-compact" class="btn-link">Compact</button>
+            <button type="button" id="btn-open-compact" class="btn-link" disabled>Compact</button>
           </div>
           <span id="active-tools-summary" class="meta-item">Tools: none</span>
           <button type="button" id="sandbox-trust-pill" class="btn-link meta-item" title="Sandbox settings"><span class="trust-pill-text">Sandbox</span></button>
@@ -675,6 +675,18 @@
         <span class="qm-status" id="quit-modal-status" role="status" aria-live="polite"></span>
         <button type="button" id="btn-quit-cancel" class="btn">Cancel</button>
         <button type="button" id="btn-quit-confirm" class="btn btn-danger">Quit</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-text">
+    <div class="qm">
+      <h2 id="confirm-modal-title"></h2>
+      <p class="qm-warn"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><span id="confirm-modal-text"></span></p>
+      <div class="qm-foot">
+        <span class="qm-status"></span>
+        <button type="button" id="btn-confirm-cancel" class="btn">Cancel</button>
+        <button type="button" id="btn-confirm-ok" class="btn btn-danger"></button>
       </div>
     </div>
   </div>

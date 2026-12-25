@@ -28,7 +28,7 @@ def rootfs_mount_args() -> list[str]:
         elif os.path.isdir(path):
             args.extend(["--ro-bind", path, path])
 
-    for path in ("/etc/ld.so.cache", "/etc/ssl/certs", "/etc/ca-certificates", "/etc/localtime"):
+    for path in ("/etc/ld.so.cache", "/etc/alternatives", "/etc/ssl/certs", "/etc/ca-certificates", "/etc/localtime"):
         if os.path.exists(path):
             args.extend(["--ro-bind", path, path])
     return args

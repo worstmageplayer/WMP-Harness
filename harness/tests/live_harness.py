@@ -81,8 +81,9 @@ def reply(
     finish: str | None = None,
     hold: bool = False,
     fail: tuple[int, str] | None = None,
+    cut: bool = False,
 ) -> dict[str, Any]:
-    return {"text": text, "think": think, "tools": tools or [], "finish": finish, "hold": hold, "fail": fail}
+    return {"text": text, "think": think, "tools": tools or [], "finish": finish, "hold": hold, "fail": fail, "cut": cut}
 
 
 class FakeLlama:
@@ -195,6 +196,8 @@ class FakeLlama:
             send(delta(tool_calls=[head]))
             send(delta(tool_calls=[{"index": idx, "function": {"arguments": raw[5:]}}]))
             pieces += 2
+        if plan["cut"]:
+            return
         finish = plan["finish"] or ("tool_calls" if plan["tools"] else "stop")
         timings = {"prompt_n": 60, "cache_n": 40, "predicted_n": pieces, "predicted_per_second": 50.0, "prompt_per_second": 900.0}
         usage = {"prompt_tokens": 100, "completion_tokens": pieces}

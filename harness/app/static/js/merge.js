@@ -1,4 +1,5 @@
-import { $, escapeHtml, iconSvg, onModalDismiss } from "./dom.js";
+import { $, closeModal, escapeHtml, iconSvg, onModalDismiss, openModal } from "./dom.js";
+import { addToPrompt } from "./composer.js";
 import { showToast } from "./toast.js";
 import { extractErrorDetail, extractPayloadObj, postJson } from "./api.js";
 import { plural } from "./format.js";
@@ -160,7 +161,7 @@ export async function openHandoffModal(repoName) {
   merge.repoName = repoName;
   $("#handoff-modal-title").textContent = `Review ${repoName}`;
   $("#btn-hm-apply-merge").textContent = "Merge";
-  $("#handoff-modal").classList.remove("hidden");
+  openModal("#handoff-modal");
   await loadHandoffDiff(repoName);
 }
 
@@ -214,7 +215,7 @@ async function loadHandoffDiff(repoName) {
 
 function closeHandoffModal() {
   merge.load = null;
-  $("#handoff-modal").classList.add("hidden");
+  closeModal("#handoff-modal");
 }
 
 async function applyHandoffMerge() {
@@ -272,14 +273,11 @@ function sendConflictToAssistant() {
 
   closeHandoffModal();
   setView("chat");
-  const input = $("#prompt-input");
-  input.value =
+  addToPrompt(
     `Merging '${agentBranch}' into '${targetBranch}' for '${repoName}' conflicted and was aborted safely.\n` +
     `Please sync/merge '${targetBranch}' into '${agentBranch}' inside the workbench '${repoName}', resolve the conflicts, re-run tests, and generate a new sandbox_handoff.\n\n` +
-    `Conflict output:\n\`\`\`\n${conflictOut}\n\`\`\``;
-  input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
-  input.focus();
+    `Conflict output:\n\`\`\`\n${conflictOut}\n\`\`\``,
+  );
   showToast("Conflict details loaded into chat prompt.", "info", 3500);
 }
 

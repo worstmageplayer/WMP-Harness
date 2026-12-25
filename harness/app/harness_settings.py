@@ -512,9 +512,11 @@ async def save_preset(
     source: str,
     snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    name = " ".join(str(name).split())[:PRESET_NAME_MAX]
+    name = " ".join(str(name).split())
     if not name:
         raise SettingError("Preset name is required")
+    if len(name) > PRESET_NAME_MAX:
+        raise SettingError(f"Preset names can have at most {PRESET_NAME_MAX} characters")
     taken = {n.lower() for p in PRESETS.values() for n in (p["name"], p["id"])}
     if name.lower() in taken:
         raise SettingError("That name is taken by a built-in preset")

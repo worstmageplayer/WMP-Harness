@@ -127,7 +127,7 @@ def start(run: Run, events: AsyncGenerator[Event, None]) -> None:
 
 async def stop(conv_id: str) -> bool:
     run = _runs.get(conv_id)
-    if run is None:
+    if run is None or run.task is None:
         return False
     await run.stop()
     return True

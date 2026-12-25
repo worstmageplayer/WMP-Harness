@@ -89,25 +89,32 @@ def replay_assistant(m: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _question_before(messages: list[dict[str, Any]], message_id: str) -> str | None:
+    question = None
+    for m in messages:
+        if m.get("id") == message_id:
+            return question
+        if m["role"] == "user":
+            question = m.get("id")
+    return None
+
+
 def build_history(
     conv: dict[str, Any],
     system_prompt: str,
     stop_at_message_id: str | None = None,
     vision: bool = True,
 ) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    if system_prompt.strip():
-        out.append({"role": "system", "content": system_prompt.strip()})
+    messages = conv.get("messages", [])
+    compaction = conv.get("active_compaction") or {}
+    covered = set(compaction.get("covered_message_ids") or [])
+    memory = format_compacted_memory_system_text(compaction.get("summary_markdown") or "")
+    if stop_at_message_id is not None:
+        covered.discard(_question_before(messages, stop_at_message_id))
 
-    compaction = conv.get("active_compaction")
-    covered: set[str] = set()
-    if compaction:
-        covered = set(compaction.get("covered_message_ids") or [])
-        memory = format_compacted_memory_system_text(compaction.get("summary_markdown") or "")
-        if memory:
-            out.append({"role": "system", "content": memory})
-
-    for m in conv.get("messages", []):
+    system = "\n\n".join(part for part in (system_prompt.strip(), memory) if part)
+    out: list[dict[str, Any]] = [{"role": "system", "content": system}] if system else []
+    for m in messages:
         if stop_at_message_id is not None and m.get("id") == stop_at_message_id:
             break
         if m.get("id") in covered:

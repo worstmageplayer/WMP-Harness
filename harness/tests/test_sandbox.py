@@ -695,7 +695,8 @@ class ProposalSandboxLifecycleTests(SandboxTestBase):
         # Verify run_python passes empty host env={} and uses bwrap binary
         fake_proc = mock.AsyncMock()
         fake_proc.returncode = 0
-        fake_proc.communicate = mock.AsyncMock(return_value=(b"ok\n", b""))
+        fake_proc.stdout.read.side_effect = [b"ok\n", b""]
+        fake_proc.stderr.read.side_effect = [b""]
 
         with (
             mock.patch("shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
@@ -710,6 +711,8 @@ class ProposalSandboxLifecycleTests(SandboxTestBase):
             self.assertEqual(call_args[0], "/usr/bin/bwrap")
             self.assertEqual(call_kwargs["env"], {})
 
+            fake_proc.stdout.read.side_effect = [b""]
+            fake_proc.stderr.read.side_effect = [b""]
             sh_str = asyncio.run(
                 tools.execute_tool("sandbox_shell", {"repo_name": "tool_repo", "command": "pytest -q"})
             )

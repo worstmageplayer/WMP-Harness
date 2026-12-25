@@ -298,7 +298,7 @@ function replyStats(m) {
   const secs = run ? run.wall_sec : m.elapsed_sec;
   return {
     main: `<strong>${tps || 0}</strong> tok/s · ${n(tokens)} tokens · ${formatSeconds(secs || 0)}`,
-    more: `prompt ${n(m.prompt_tps)} tok/s · ${n(m.prompt_tokens)} in · ${m.ttft_sec || 0} s first token`,
+    more: `prompt ${n(m.prompt_tps)} tok/s · ${n(Number(m.prompt_tokens || 0) + Number(m.cached_tokens || 0))} in · ${m.ttft_sec || 0} s first token`,
   };
 }
 

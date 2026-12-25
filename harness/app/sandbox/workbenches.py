@@ -84,6 +84,15 @@ def allowed_source_repo(repo_path: Path) -> Path:
     return top
 
 
+def _is_merged(item: dict[str, Any], folder: Path) -> bool:
+    tip = git_run(folder, "rev-parse", "--verify", f"refs/heads/{item['agent_branch']}")
+    source = Path(item["source_repo"])
+    if tip.returncode != 0 or not source.is_dir():
+        return False
+    target = f"refs/heads/{item['target_branch']}"
+    return git_run(source, "merge-base", "--is-ancestor", tip.stdout.strip(), target).returncode == 0
+
+
 def _add_git_state(item: dict[str, Any], folder: Path) -> None:
     if not (folder / ".git").exists():
         return
@@ -95,6 +104,7 @@ def _add_git_state(item: dict[str, Any], folder: Path) -> None:
             res = git_run(folder, "rev-list", "--count", commits)
             if res.returncode == 0:
                 item["commits_ahead"] = int(res.stdout.strip())
+                item["unmerged"] = item["commits_ahead"] > 0 and not _is_merged(item, folder)
     except (SandboxUnavailableError, subprocess.TimeoutExpired, ValueError):
         pass
 
@@ -117,6 +127,7 @@ def _describe(folder: Path, meta: dict[str, Any], cutoff: datetime) -> dict[str,
         "target_branch": str(meta.get("target_branch") or ""),
         "agent_branch": str(meta.get("agent_branch") or ""),
         "commits_ahead": 0,
+        "unmerged": False,
         "dirty": False,
         "size_mb": _size_mb(folder),
         "created_at": meta.get("created_at") or updated_at,

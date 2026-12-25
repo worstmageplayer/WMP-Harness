@@ -1,7 +1,7 @@
 import { state } from "./state.js";
 import { $, escapeHtml } from "./dom.js";
 import { showToast } from "./toast.js";
-import { renderToolToggles, updateToolsSummary } from "./params.js";
+import { renderToolToggles, scheduleParamsSave, updatePresetState, updateToolsSummary } from "./params.js";
 import { scheduleContextUsageRefresh } from "./context.js";
 
 function getSecuritySnapshot() {
@@ -64,6 +64,8 @@ export function initSecurity() {
     renderToolToggles();
     updateToolsSummary();
     updateSecurityIndicators();
+    updatePresetState();
+    scheduleParamsSave();
     scheduleContextUsageRefresh(80);
     showToast("Disabled web_search and fetch_url for offline security.", "ok", 3500);
   };

@@ -1,6 +1,6 @@
 import asyncio
 import json
-import re
+from collections import Counter
 from typing import Any
 
 from .config import get_runtime_config
@@ -65,7 +65,6 @@ def _make_preview(text: str, limit: int = 180) -> str:
 
 
 def assemble_summary_markdown(sections: list[dict[str, Any]]) -> str:
-    """Assemble edited/generated sections into clean Markdown grouped by fidelity tier."""
     grouped: dict[str, list[dict[str, str]]] = {lvl: [] for lvl in KEPT_LEVEL_ORDER}
     for sec in sections or []:
         level = normalize_fidelity_level(sec.get("level"), "standard")
@@ -106,10 +105,6 @@ async def compute_context_usage(
     draft_text: str = "",
     draft_attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """
-    Compute live context window token usage & per-turn breakdown for a conversation.
-    Uses llama-server /tokenize when online, with deterministic ~3.8 chars/tok fallback.
-    """
     cfg = get_runtime_config()
     resolved_sys = (
         conv.get("system_prompt", "") if system_prompt is None else system_prompt
@@ -355,79 +350,161 @@ async def _fit_transcript(
     return transcript
 
 
-def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Robustly extract a JSON object from LLM output, handling code fences."""
-    if not raw_text:
-        return None
-    text = raw_text.strip()
-
-    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
-    if fence_match:
-        fenced_inner = fence_match.group(1).strip()
+def _extract_json_object(raw_text: str, key: str) -> dict[str, Any] | None:
+    text = raw_text or ""
+    decoder = json.JSONDecoder(strict=False)
+    start = text.find("{")
+    while start != -1:
         try:
-            obj = json.loads(fenced_inner)
-            if isinstance(obj, dict):
-                return obj
+            obj, _ = decoder.raw_decode(text, start)
         except ValueError:
-            text = fenced_inner
-
-    try:
-        obj = json.loads(text)
-        if isinstance(obj, dict):
+            obj = None
+        if isinstance(obj, dict) and isinstance(obj.get(key), list):
             return obj
-    except ValueError:
-        pass
-
-    # Scan for balanced {...} JSON object candidates
-    depth = 0
-    start_idx = -1
-    in_str = False
-    escaped = False
-    for idx, ch in enumerate(text):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and in_str:
-            escaped = True
-            continue
-        if ch == '"':
-            in_str = not in_str
-            continue
-        if in_str:
-            continue
-        if ch == "{":
-            if depth == 0:
-                start_idx = idx
-            depth += 1
-        elif ch == "}":
-            if depth > 0:
-                depth -= 1
-                if depth == 0 and start_idx != -1:
-                    candidate = text[start_idx : idx + 1]
-                    try:
-                        obj = json.loads(candidate)
-                        if isinstance(obj, dict):
-                            return obj
-                    except ValueError:
-                        start_idx = -1
+        start = text.find("{", start + 1)
     return None
 
 
 def _coerce_turn_indices(raw_indices: Any, valid_set: set[int]) -> list[int]:
     if not isinstance(raw_indices, list):
         return []
-    seen: set[int] = set()
-    cleaned: list[int] = []
+    found: set[int] = set()
     for item in raw_indices:
         try:
-            val = int(item)
+            found.add(int(item))
         except (TypeError, ValueError):
             continue
-        if val in valid_set and val not in seen:
-            seen.add(val)
-            cleaned.append(val)
-    cleaned.sort()
-    return cleaned
+    return sorted(found & valid_set)
+
+
+def _text_of(item: dict[str, Any], key: str) -> str:
+    return str(item.get(key) or "").strip()
+
+
+async def _ask_model(system: str, user: str, max_tokens: int, cut_off_error: str = "") -> str:
+    return await chat_completion_once(
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        temperature=0.2,
+        max_tokens=max_tokens,
+        enable_thinking=False,
+        wait_seconds=COMPACT_WAIT_SECONDS,
+        cut_off_error=cut_off_error,
+    )
+
+
+_TOPICS_SYSTEM = (
+    "You are an expert conversation analyst preparing non-destructive context compaction.\n"
+    "Cluster the numbered conversation turns into coherent topic threads.\n"
+    "Turns on the same topic MAY be non-contiguous (e.g. [1, 2, 5, 7]), and a turn MAY appear "
+    "in multiple threads if it addresses multiple topics.\n"
+    "Assign each thread one recommended_level from:\n"
+    '- "preserve_intent": Core goals, decisions, constraints, code/file/API specs, bug fixes, user preferences.\n'
+    '- "standard": Useful discussion/outcomes needing a balanced summary.\n'
+    '- "vague": Minor background/tangents needing only a 1-2 sentence gist.\n'
+    '- "discard": Obsolete false starts, small talk, resolved dead ends, or redundant output.\n'
+    "Return ONLY valid JSON with keys `threads` and `questions` (max 2 brief clarifying questions "
+    "only if genuinely ambiguous; otherwise empty array `[]`)."
+)
+
+_TOPICS_FORMAT = """Respond with JSON matching this exact schema:
+{
+  "threads": [
+    {
+      "id": "t1",
+      "title": "Short Topic Title",
+      "gist": "1-sentence summary of this thread.",
+      "turn_indices": [1, 2],
+      "recommended_level": "preserve_intent",
+      "reason": "1-line explanation of recommended fidelity.",
+      "superseded_note": ""
+    }
+  ],
+  "questions": [
+    {"id": "q1", "question": "Optional clarifying question only if genuinely needed."}
+  ]
+}"""
+
+
+async def _topics_prompt(
+    turns: list[dict[str, Any]], n_ctx: int, custom_instructions: str, conv: dict[str, Any] | None
+) -> str:
+    prompt_tokens = max(256, int(n_ctx * 0.72))
+    overhead = 520 if prompt_tokens > 900 else int(prompt_tokens * 0.3)
+    transcript = await _fit_transcript(turns, max(200, prompt_tokens - overhead), conv, TOPIC_DETAIL_CHARS)
+    focus = custom_instructions.strip()
+    return (
+        f"Active turn indices to cover: {[int(t['turn_index']) for t in turns]}\n"
+        + (f"\nUser focus instructions:\n{focus}\n" if focus else "")
+        + f"\nTranscript:\n{transcript}\n\n{_TOPICS_FORMAT}"
+    )
+
+
+def _free_id(wanted: str, used: set[str]) -> str:
+    free, number = wanted, 1
+    while free in used:
+        number += 1
+        free = f"{wanted}_{number}"
+    used.add(free)
+    return free
+
+
+def _read_topics(raw_threads: list[Any], turn_by_idx: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    topics: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    for idx, item in enumerate(raw_threads, start=1):
+        if not isinstance(item, dict):
+            continue
+        indices = _coerce_turn_indices(item.get("turn_indices"), set(turn_by_idx))
+        if not indices:
+            continue
+        level = normalize_fidelity_level(item.get("recommended_level"), "standard")
+        topics.append(
+            {
+                "id": _free_id(_text_of(item, "id") or f"t{idx}", used_ids),
+                "title": _text_of(item, "title") or f"Topic {len(topics) + 1}",
+                "gist": _text_of(item, "gist") or _make_preview(turn_by_idx[indices[0]].get("content", ""), 120),
+                "turn_indices": indices,
+                "recommended_level": level,
+                "reason": _text_of(item, "reason") or f"Recommended {level.replace('_', ' ')} based on thread content.",
+                "superseded_note": _text_of(item, "superseded_note"),
+            }
+        )
+    return topics
+
+
+def _whole_chat_topic(indices: list[int]) -> dict[str, Any]:
+    return {
+        "id": "t1",
+        "title": "Conversation History",
+        "gist": "The whole chat as one topic.",
+        "turn_indices": list(indices),
+        "recommended_level": "standard",
+        "reason": "",
+        "superseded_note": "",
+        "unread": True,
+    }
+
+
+def _leftover_topic(indices: list[int], used_ids: set[str]) -> dict[str, Any]:
+    return {
+        "id": _free_id("t_uncategorized", used_ids),
+        "title": "Uncategorized / Other",
+        "gist": "Conversation turns not assigned to another topic thread.",
+        "turn_indices": indices,
+        "recommended_level": "standard",
+        "reason": "Added automatically so every turn is accounted for before compaction.",
+        "superseded_note": "",
+    }
+
+
+def _read_questions(raw_questions: Any) -> list[dict[str, str]]:
+    questions: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_questions if isinstance(raw_questions, list) else [], start=1):
+        entry = item if isinstance(item, dict) else {"question": item if isinstance(item, str) else ""}
+        text = _text_of(entry, "question")
+        if text:
+            questions.append({"id": _text_of(entry, "id") or f"q{idx}", "question": text})
+    return questions[:2]
 
 
 async def analyze_conversation_threads(
@@ -436,198 +513,160 @@ async def analyze_conversation_threads(
     custom_instructions: str = "",
     conv: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """
-    Pass 1: Cluster active turns (including non-contiguous & shared turns) into topic threads,
-    recommend fidelity levels, optionally ask up to 2 clarifying questions, and guarantee
-    zero silent coverage loss across all active turns.
-    """
-    active_turns = context_usage.get("active_turns") or []
+    turns = context_usage.get("active_turns") or []
+    if not turns:
+        return {"threads": [], "questions": [], "total_turns": 0, "all_turn_indices": [], "parse_fallback": False}
+
     n_ctx = int(context_usage.get("n_ctx") or 32768)
-    all_turn_indices = [int(t["turn_index"]) for t in active_turns]
-    total_turns = len(active_turns)
+    prompt = await _topics_prompt(turns, n_ctx, custom_instructions or "", conv)
+    raw = await _ask_model(_TOPICS_SYSTEM, prompt, min(4096, max(512, int(n_ctx * 0.2))))
+    parsed = _extract_json_object(raw, "threads") or {}
 
-    if not active_turns:
-        return {
-            "threads": [],
-            "questions": [],
-            "total_turns": 0,
-            "all_turn_indices": [],
-            "parse_fallback": False,
-        }
+    turn_by_idx = {int(t["turn_index"]): t for t in turns}
+    all_indices = list(turn_by_idx)
+    topics = _read_topics(parsed.get("threads") or [], turn_by_idx)
+    unreadable = not topics
+    if unreadable:
+        topics = [_whole_chat_topic(all_indices)]
 
-    # Bound transcript safely within int(n_ctx * 0.72)
-    max_prompt_tokens = max(256, int(n_ctx * 0.72))
-    prompt_overhead = 520 if max_prompt_tokens > 900 else int(max_prompt_tokens * 0.3)
-    transcript_budget = max(200, max_prompt_tokens - prompt_overhead)
-    transcript = await _fit_transcript(active_turns, transcript_budget, conv, TOPIC_DETAIL_CHARS)
-
-    extra_note = (
-        f"\nUser focus instructions:\n{custom_instructions.strip()}\n"
-        if custom_instructions and custom_instructions.strip()
-        else ""
-    )
-
-    system_msg = (
-        "You are an expert conversation analyst preparing non-destructive context compaction.\n"
-        "Cluster the numbered conversation turns into coherent topic threads.\n"
-        "Turns on the same topic MAY be non-contiguous (e.g. [1, 2, 5, 7]), and a turn MAY appear "
-        "in multiple threads if it addresses multiple topics.\n"
-        "Assign each thread one recommended_level from:\n"
-        '- "preserve_intent": Core goals, decisions, constraints, code/file/API specs, bug fixes, user preferences.\n'
-        '- "standard": Useful discussion/outcomes needing a balanced summary.\n'
-        '- "vague": Minor background/tangents needing only a 1-2 sentence gist.\n'
-        '- "discard": Obsolete false starts, small talk, resolved dead ends, or redundant output.\n'
-        "Return ONLY valid JSON with keys `threads` and `questions` (max 2 brief clarifying questions "
-        "only if genuinely ambiguous; otherwise empty array `[]`)."
-    )
-
-    user_msg = (
-        f"Active turn indices to cover: {all_turn_indices}\n"
-        f"{extra_note}\n"
-        "Transcript:\n"
-        f"{transcript}\n\n"
-        "Respond with JSON matching this exact schema:\n"
-        "{\n"
-        '  "threads": [\n'
-        "    {\n"
-        '      "id": "t1",\n'
-        '      "title": "Short Topic Title",\n'
-        '      "gist": "1-sentence summary of this thread.",\n'
-        '      "turn_indices": [1, 2],\n'
-        '      "recommended_level": "preserve_intent",\n'
-        '      "reason": "1-line explanation of recommended fidelity.",\n'
-        '      "superseded_note": ""\n'
-        "    }\n"
-        "  ],\n"
-        '  "questions": [\n'
-        '    {"id": "q1", "question": "Optional clarifying question only if genuinely needed."}\n'
-        "  ]\n"
-        "}"
-    )
-
-    out_max_tokens = min(2048, max(512, int(n_ctx * 0.2)))
-    raw = await chat_completion_once(
-        [
-            {"role": "system", "content": system_msg},
-            {"role": "user", "content": user_msg},
-        ],
-        temperature=0.2,
-        max_tokens=out_max_tokens,
-        enable_thinking=False,
-        wait_seconds=COMPACT_WAIT_SECONDS,
-    )
-
-    parsed = _extract_json_object(raw)
-    valid_set = set(all_turn_indices)
-    turn_by_idx = {int(t["turn_index"]): t for t in active_turns}
-    parse_fallback = False
-
-    normalized_threads: list[dict[str, Any]] = []
-    used_thread_ids: set[str] = set()
-
-    raw_threads = parsed.get("threads") if isinstance(parsed, dict) else None
-    if isinstance(raw_threads, list):
-        for idx, item in enumerate(raw_threads, start=1):
-            if not isinstance(item, dict):
-                continue
-            indices = _coerce_turn_indices(item.get("turn_indices"), valid_set)
-            if not indices:
-                continue
-            tid = str(item.get("id") or f"t{idx}").strip() or f"t{idx}"
-            while tid in used_thread_ids:
-                tid = f"{tid}_{idx}"
-            used_thread_ids.add(tid)
-
-            title = str(item.get("title") or f"Topic {len(normalized_threads) + 1}").strip()
-            gist = str(item.get("gist") or "").strip()
-            rec_level = normalize_fidelity_level(item.get("recommended_level"), "standard")
-            reason = str(item.get("reason") or "").strip()
-            superseded = str(item.get("superseded_note") or "").strip()
-
-            normalized_threads.append(
-                {
-                    "id": tid,
-                    "title": title or f"Topic {len(normalized_threads) + 1}",
-                    "gist": gist or _make_preview(turn_by_idx[indices[0]].get("content", ""), 120),
-                    "turn_indices": indices,
-                    "recommended_level": rec_level,
-                    "reason": reason or f"Recommended {rec_level.replace('_', ' ')} based on thread content.",
-                    "superseded_note": superseded,
-                }
-            )
-
-    if not normalized_threads:
-        parse_fallback = True
-        normalized_threads.append(
-            {
-                "id": "t1",
-                "title": "Conversation History",
-                "gist": "All active conversation turns grouped via fallback.",
-                "turn_indices": list(all_turn_indices),
-                "recommended_level": "standard",
-                "reason": "Fallback grouping used because topic clustering JSON could not be parsed.",
-                "superseded_note": "",
-            }
-        )
-        used_thread_ids.add("t1")
-
-    # Guarantee zero silent coverage loss across all active turns
-    covered_indices = {idx for th in normalized_threads for idx in th["turn_indices"]}
-    missing_indices = [idx for idx in all_turn_indices if idx not in covered_indices]
-    if missing_indices:
-        uncat_id = "t_uncategorized"
-        suffix = 1
-        while uncat_id in used_thread_ids:
-            suffix += 1
-            uncat_id = f"t_uncategorized_{suffix}"
-        used_thread_ids.add(uncat_id)
-        normalized_threads.append(
-            {
-                "id": uncat_id,
-                "title": "Uncategorized / Other",
-                "gist": "Conversation turns not assigned to another topic thread.",
-                "turn_indices": missing_indices,
-                "recommended_level": "standard",
-                "reason": "Added automatically so every turn is accounted for before compaction.",
-                "superseded_note": "",
-            }
-        )
-
-    ref_counts: dict[int, int] = {idx: 0 for idx in all_turn_indices}
-    for th in normalized_threads:
-        for idx in th["turn_indices"]:
-            ref_counts[idx] = ref_counts.get(idx, 0) + 1
-
-    for th in normalized_threads:
-        th["source_tokens"] = sum(int(turn_by_idx[idx].get("tokens") or 0) for idx in th["turn_indices"])
-        th["shared_turn_indices"] = [idx for idx in th["turn_indices"] if ref_counts.get(idx, 0) > 1]
-        th["total_turns"] = total_turns
-        th["all_turn_indices"] = list(all_turn_indices)
-
-    normalized_questions: list[dict[str, str]] = []
-    raw_questions = parsed.get("questions") if isinstance(parsed, dict) else None
-    if isinstance(raw_questions, list):
-        for q_idx, q in enumerate(raw_questions, start=1):
-            if len(normalized_questions) >= 2:
-                break
-            if isinstance(q, str):
-                q_text = q.strip()
-                q_id = f"q{q_idx}"
-            elif isinstance(q, dict):
-                q_text = str(q.get("question") or "").strip()
-                q_id = str(q.get("id") or f"q{q_idx}").strip() or f"q{q_idx}"
-            else:
-                continue
-            if q_text:
-                normalized_questions.append({"id": q_id, "question": q_text})
+    uses = Counter(idx for topic in topics for idx in topic["turn_indices"])
+    left_over = [idx for idx in all_indices if idx not in uses]
+    if left_over:
+        topics.append(_leftover_topic(left_over, {topic["id"] for topic in topics}))
+    for topic in topics:
+        topic["source_tokens"] = sum(int(turn_by_idx[idx].get("tokens") or 0) for idx in topic["turn_indices"])
+        topic["shared_turn_indices"] = [idx for idx in topic["turn_indices"] if uses[idx] > 1]
+        topic["total_turns"] = len(turns)
+        topic["all_turn_indices"] = list(all_indices)
 
     return {
-        "threads": normalized_threads,
-        "questions": normalized_questions,
-        "total_turns": total_turns,
-        "all_turn_indices": all_turn_indices,
-        "parse_fallback": parse_fallback,
+        "threads": topics,
+        "questions": _read_questions(parsed.get("questions")),
+        "total_turns": len(turns),
+        "all_turn_indices": all_indices,
+        "parse_fallback": unreadable,
     }
+
+
+_SUMMARY_SYSTEM = (
+    "You are synthesizing a non-destructive compacted conversation memory for an AI coding/chat harness.\n"
+    "Follow the exact fidelity level requested for each kept topic thread:\n"
+    '- "preserve_intent": High fidelity. Preserve exact goals, architectural decisions, constraints, '
+    "file paths, symbol/API names, commands, edge cases, and user preferences; strip only conversational filler.\n"
+    '- "standard": Balanced summary of key points, decisions, and concrete outcomes.\n'
+    '- "vague": Brief 1-2 sentence high-level gist only.\n'
+    "Turns include attachments, tool calls and tool results. Keep the facts, paths, numbers and errors from them "
+    "that the kept topics still depend on, because the originals will no longer be sent.\n"
+    "CRITICAL: Any topic listed under Discarded Topics MUST BE COMPLETELY EXCLUDED, even if mentioned inside a shared turn.\n"
+    'Return ONLY valid JSON: {"sections": [{"id": "...", "title": "...", "level": "...", "content": "..."}]}.'
+)
+_SUMMARY_FORMAT = (
+    "Respond with JSON ONLY matching:\n"
+    '{"sections": [{"id": "t1", "title": "Topic Title", "level": "preserve_intent", "content": "..."}]}'
+)
+_SUMMARY_CUT_OFF = "It got too long and was cut off. Choose a lower level for some topics, or try again."
+_SUMMARY_UNREADABLE = "The model's answer couldn't be read. Try again."
+
+
+def _chosen_topics(threads: list[dict[str, Any]], turn_by_idx: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    chosen = []
+    for idx, th in enumerate(threads or [], start=1):
+        indices = _coerce_turn_indices(th.get("turn_indices"), set(turn_by_idx))
+        tokens = th.get("source_tokens")
+        if tokens is None:
+            tokens = sum(int(turn_by_idx[i].get("tokens") or 0) for i in indices)
+        chosen.append(
+            {
+                "id": _text_of(th, "id") or f"t{idx}",
+                "title": _text_of(th, "title") or f"Topic {idx}",
+                "gist": _text_of(th, "gist"),
+                "level": normalize_fidelity_level(th.get("level") or th.get("recommended_level"), "standard"),
+                "turn_indices": indices,
+                "source_tokens": int(tokens or 0),
+            }
+        )
+    return chosen
+
+
+async def _summary_transcript(
+    kept: list[dict[str, Any]], turn_by_idx: dict[int, dict[str, Any]], n_ctx: int, conv: dict[str, Any] | None
+) -> str:
+    indices = sorted({i for topic in kept for i in topic["turn_indices"]}) or list(turn_by_idx)
+    prompt_tokens = max(256, int(n_ctx * 0.65))
+    overhead = 700 if prompt_tokens > 1100 else int(prompt_tokens * 0.35)
+    return await _fit_transcript([turn_by_idx[i] for i in indices], max(200, prompt_tokens - overhead), conv)
+
+
+def _summary_prompt(
+    kept: list[dict[str, Any]],
+    discarded: list[dict[str, Any]],
+    transcript: str,
+    answers: dict[str, str] | None,
+    questions: list[dict[str, Any]] | None,
+    custom_instructions: str,
+) -> str:
+    asked = {str(q["id"]): str(q["question"]).strip() for q in questions or [] if q.get("id") and q.get("question")}
+    given = {str(key): str(value or "").strip() for key, value in (answers or {}).items()}
+    plan = [f"- id={t['id']} | title={json.dumps(t['title'])} | level={t['level']} | turns={t['turn_indices']}" for t in kept]
+    dropped = [f"- {t['title']}: {t['gist']}" if t["gist"] else f"- {t['title']}" for t in discarded]
+    replies = [f"- Q ({asked.get(key, key)}): {value}" for key, value in given.items() if value]
+    sections = [
+        ("Kept Topic Threads & Requested Fidelity Levels:", "\n".join(plan)),
+        ("Discarded Topics (MUST EXCLUDE even if partially present in shared turns):", "\n".join(dropped)),
+        ("User Answers to Clarifying Questions:", "\n".join(replies)),
+        ("Extra User Instructions:", (custom_instructions or "").strip()),
+        ("Relevant Conversation Transcript:", transcript),
+    ]
+    return "\n\n".join([*(f"{head}\n{body}" for head, body in sections if body), _SUMMARY_FORMAT])
+
+
+def _read_sections(raw: str, kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    parsed = _extract_json_object(raw, "sections")
+    if parsed is None:
+        if not raw.strip() or raw.lstrip().startswith("{") or '"sections"' in raw:
+            raise RuntimeError(_SUMMARY_UNREADABLE)
+        title = kept[0]["title"] if len(kept) == 1 else "Compacted Memory"
+        return [{"id": kept[0]["id"], "title": title, "level": kept[0]["level"], "content": raw.strip()}]
+
+    by_id = {topic["id"]: topic for topic in kept}
+    by_title = {topic["title"].lower(): topic for topic in kept}
+    sections: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
+    for idx, item in enumerate(parsed["sections"], start=1):
+        content = _text_of(item, "content") if isinstance(item, dict) else ""
+        if not content:
+            continue
+        title = _text_of(item, "title")
+        topic = by_id.get(_text_of(item, "id")) or by_title.get(title.lower()) or {}
+        level = topic.get("level") or normalize_fidelity_level(item.get("level"), "standard")
+        if level == "discard":
+            continue
+        sections.append(
+            {
+                "id": _free_id(topic.get("id") or _text_of(item, "id") or f"s{idx}", used_ids),
+                "title": title or topic.get("title") or f"Compacted Section {idx}",
+                "level": level,
+                "content": content,
+            }
+        )
+    return _with_left_out_topics(sections, kept, used_ids)
+
+
+def _with_left_out_topics(
+    sections: list[dict[str, Any]], kept: list[dict[str, Any]], written: set[str]
+) -> list[dict[str, Any]]:
+    left_out = [
+        {
+            "id": topic["id"],
+            "title": topic["title"],
+            "level": topic["level"],
+            "content": topic["gist"] or topic["title"],
+            "left_out": True,
+        }
+        for topic in kept
+        if topic["id"] not in written
+    ]
+    return [*sections, *left_out]
 
 
 async def generate_compaction_preview(
@@ -639,234 +678,36 @@ async def generate_compaction_preview(
     custom_instructions: str = "",
     conv: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """
-    Pass 2: Synthesize fidelity-guided compacted memory sections, excluding discarded-only turns
-    and discarded topics, then tokenize sections & assembled markdown.
-    """
-    active_turns = context_usage.get("active_turns") or []
+    turns = context_usage.get("active_turns") or []
+    turn_by_idx = {int(t["turn_index"]): t for t in turns}
     n_ctx = int(context_usage.get("n_ctx") or 32768)
-    turn_by_idx = {int(t["turn_index"]): t for t in active_turns}
-    valid_set = set(turn_by_idx.keys())
-    tokens_before = sum(int(t.get("tokens") or 0) for t in active_turns)
-    covered_message_ids = [
-        str(t["message_id"]) for t in active_turns if t.get("message_id")
-    ]
+    topics = _chosen_topics(threads, turn_by_idx)
+    kept = [topic for topic in topics if topic["level"] != "discard"]
+    discarded = [{k: v for k, v in topic.items() if k != "level"} for topic in topics if topic["level"] == "discard"]
 
-    normalized_threads: list[dict[str, Any]] = []
-    for idx, th in enumerate(threads or [], start=1):
-        tid = str(th.get("id") or f"t{idx}").strip() or f"t{idx}"
-        title = str(th.get("title") or f"Topic {idx}").strip() or f"Topic {idx}"
-        gist = str(th.get("gist") or "").strip()
-        level = normalize_fidelity_level(th.get("level") or th.get("recommended_level"), "standard")
-        turn_indices = _coerce_turn_indices(th.get("turn_indices"), valid_set)
-        src_tok = th.get("source_tokens")
-        if src_tok is None:
-            src_tok = sum(int(turn_by_idx[i].get("tokens") or 0) for i in turn_indices)
-        normalized_threads.append(
-            {
-                "id": tid,
-                "title": title,
-                "gist": gist,
-                "level": level,
-                "turn_indices": turn_indices,
-                "source_tokens": int(src_tok or 0),
-            }
-        )
+    sections: list[dict[str, Any]] = []
+    summary, tokens_after, exact = "", 0, bool(context_usage.get("exact"))
+    if kept:
+        transcript = await _summary_transcript(kept, turn_by_idx, n_ctx, conv)
+        prompt = _summary_prompt(kept, discarded, transcript, answers, questions, custom_instructions)
+        raw = await _ask_model(_SUMMARY_SYSTEM, prompt, min(8192, max(1024, int(n_ctx * 0.25))), _SUMMARY_CUT_OFF)
+        sections = _read_sections(raw, kept)
+        summary = assemble_summary_markdown(sections)
+        memory = format_compacted_memory_system_text(summary)
+        (*section_tokens, tokens_after), exact = await tokenize_texts([*(s["content"] for s in sections), memory])
+        for section, tokens in zip(sections, section_tokens):
+            section["tokens"] = tokens
 
-    kept_threads = [th for th in normalized_threads if th["level"] != "discard"]
-    discarded_threads = [th for th in normalized_threads if th["level"] == "discard"]
-
-    discarded_out = [
-        {
-            "id": th["id"],
-            "title": th["title"],
-            "gist": th["gist"],
-            "turn_indices": th["turn_indices"],
-            "source_tokens": th["source_tokens"],
-        }
-        for th in discarded_threads
-    ]
-
-    # Fast path: every thread is discarded -> zero LLM call
-    if not kept_threads:
-        return {
-            "sections": [],
-            "discarded": discarded_out,
-            "summary_markdown": "",
-            "tokens_before": tokens_before,
-            "tokens_after": 0,
-            "saved_tokens": tokens_before,
-            "saved_percent": 100.0 if tokens_before > 0 else 0.0,
-            "covered_message_ids": covered_message_ids,
-            "exact": bool(context_usage.get("exact", False)),
-        }
-
-    # Collect ONLY turns needed for non-discarded threads (drop turns appearing ONLY in discard threads)
-    kept_turn_indices = sorted(
-        {i for th in kept_threads for i in th["turn_indices"] if i in turn_by_idx}
-    )
-    if not kept_turn_indices and active_turns:
-        kept_turn_indices = [int(t["turn_index"]) for t in active_turns]
-
-    kept_turns = [turn_by_idx[i] for i in kept_turn_indices]
-    max_prompt_tokens = max(256, int(n_ctx * 0.65))
-    prompt_overhead = 700 if max_prompt_tokens > 1100 else int(max_prompt_tokens * 0.35)
-    transcript_budget = max(200, max_prompt_tokens - prompt_overhead)
-    transcript = await _fit_transcript(kept_turns, transcript_budget, conv)
-
-    q_lookup: dict[str, str] = {}
-    for q in questions or []:
-        if isinstance(q, dict) and q.get("id") and q.get("question"):
-            q_lookup[str(q["id"])] = str(q["question"]).strip()
-
-    answer_lines: list[str] = []
-    for k, v in (answers or {}).items():
-        val = str(v or "").strip()
-        if not val:
-            continue
-        q_label = q_lookup.get(str(k), str(k))
-        answer_lines.append(f"- Q ({q_label}): {val}")
-
-    thread_plan_lines = [
-        f"- id={th['id']} | title={json.dumps(th['title'])} | level={th['level']} | turns={th['turn_indices']}"
-        for th in kept_threads
-    ]
-
-    discard_exclusion_lines = [
-        f"- {th['title']}: {th['gist']}" if th["gist"] else f"- {th['title']}"
-        for th in discarded_threads
-    ]
-
-    system_msg = (
-        "You are synthesizing a non-destructive compacted conversation memory for an AI coding/chat harness.\n"
-        "Follow the exact fidelity level requested for each kept topic thread:\n"
-        '- "preserve_intent": High fidelity. Preserve exact goals, architectural decisions, constraints, '
-        "file paths, symbol/API names, commands, edge cases, and user preferences; strip only conversational filler.\n"
-        '- "standard": Balanced summary of key points, decisions, and concrete outcomes.\n'
-        '- "vague": Brief 1-2 sentence high-level gist only.\n'
-        "Turns include attachments, tool calls and tool results. Keep the facts, paths, numbers and errors from them "
-        "that the kept topics still depend on, because the originals will no longer be sent.\n"
-        "CRITICAL: Any topic listed under Discarded Topics MUST BE COMPLETELY EXCLUDED, even if mentioned inside a shared turn.\n"
-        'Return ONLY valid JSON: {"sections": [{"id": "...", "title": "...", "level": "...", "content": "..."}]}.'
-    )
-
-    prompt_parts = [
-        "Kept Topic Threads & Requested Fidelity Levels:",
-        "\n".join(thread_plan_lines),
-    ]
-    if discard_exclusion_lines:
-        prompt_parts.append(
-            "Discarded Topics (MUST EXCLUDE even if partially present in shared turns):\n"
-            + "\n".join(discard_exclusion_lines)
-        )
-    if answer_lines:
-        prompt_parts.append("User Answers to Clarifying Questions:\n" + "\n".join(answer_lines))
-    if custom_instructions and custom_instructions.strip():
-        prompt_parts.append(f"Extra User Instructions:\n{custom_instructions.strip()}")
-    prompt_parts.append("Relevant Conversation Transcript:\n" + transcript)
-    prompt_parts.append(
-        'Respond with JSON ONLY matching:\n{"sections": [{"id": "t1", "title": "Topic Title", "level": "preserve_intent", "content": "..."}]}'
-    )
-
-    out_max_tokens = min(4096, max(1024, int(n_ctx * 0.25)))
-    raw = await chat_completion_once(
-        [
-            {"role": "system", "content": system_msg},
-            {"role": "user", "content": "\n\n".join(prompt_parts)},
-        ],
-        temperature=0.2,
-        max_tokens=out_max_tokens,
-        enable_thinking=False,
-        wait_seconds=COMPACT_WAIT_SECONDS,
-    )
-
-    parsed = _extract_json_object(raw)
-    kept_by_id = {th["id"]: th for th in kept_threads}
-    kept_by_title = {th["title"].lower(): th for th in kept_threads}
-
-    sections_out: list[dict[str, Any]] = []
-    seen_sec_ids: set[str] = set()
-
-    raw_sections = parsed.get("sections") if isinstance(parsed, dict) else None
-    if isinstance(raw_sections, list):
-        for idx, item in enumerate(raw_sections, start=1):
-            if not isinstance(item, dict):
-                continue
-            sid = str(item.get("id") or "").strip()
-            title = str(item.get("title") or "").strip()
-            content = str(item.get("content") or "").strip()
-            if not content:
-                continue
-
-            matched = kept_by_id.get(sid) or kept_by_title.get(title.lower())
-            if matched:
-                level = matched["level"]
-                sid = matched["id"]
-                title = title or matched["title"]
-            else:
-                level = normalize_fidelity_level(item.get("level"), "standard")
-                if level == "discard":
-                    continue
-                sid = sid or f"s{idx}"
-                title = title or f"Compacted Section {idx}"
-
-            if sid in seen_sec_ids:
-                sid = f"{sid}_{idx}"
-            seen_sec_ids.add(sid)
-
-            sections_out.append(
-                {
-                    "id": sid,
-                    "title": title,
-                    "level": level,
-                    "content": content,
-                }
-            )
-
-    if not sections_out:
-        # Fallback if model emitted Markdown instead of JSON
-        cleaned_raw = re.sub(r"<think>[\s\S]*?</think>", "", raw or "").strip()
-        if cleaned_raw:
-            fallback_level = kept_threads[0]["level"]
-            sections_out.append(
-                {
-                    "id": kept_threads[0]["id"],
-                    "title": kept_threads[0]["title"] if len(kept_threads) == 1 else "Compacted Memory",
-                    "level": fallback_level,
-                    "content": cleaned_raw,
-                }
-            )
-        else:
-            for th in kept_threads:
-                sections_out.append(
-                    {
-                        "id": th["id"],
-                        "title": th["title"],
-                        "level": th["level"],
-                        "content": th["gist"] or f"Retained topic: {th['title']}.",
-                    }
-                )
-
-    summary_markdown = assemble_summary_markdown(sections_out)
-    memory_system_text = format_compacted_memory_system_text(summary_markdown)
-
-    tok_inputs = [sec["content"] for sec in sections_out] + [memory_system_text]
-    tok_counts, exact = await tokenize_texts(tok_inputs)
-    for idx, sec in enumerate(sections_out):
-        sec["tokens"] = tok_counts[idx]
-
-    tokens_after = tok_counts[-1] if summary_markdown else 0
-    saved_tokens = tokens_before - tokens_after
-    saved_percent = round((saved_tokens / tokens_before) * 100, 1) if tokens_before > 0 else 0.0
-
+    tokens_before = sum(int(t.get("tokens") or 0) for t in turns)
+    saved = tokens_before - tokens_after
     return {
-        "sections": sections_out,
-        "discarded": discarded_out,
-        "summary_markdown": summary_markdown,
+        "sections": sections,
+        "discarded": discarded,
+        "summary_markdown": summary,
         "tokens_before": tokens_before,
         "tokens_after": tokens_after,
-        "saved_tokens": saved_tokens,
-        "saved_percent": saved_percent,
-        "covered_message_ids": covered_message_ids,
+        "saved_tokens": saved,
+        "saved_percent": round(saved / tokens_before * 100, 1) if tokens_before else 0.0,
+        "covered_message_ids": [str(t["message_id"]) for t in turns if t.get("message_id")],
         "exact": bool(exact),
     }

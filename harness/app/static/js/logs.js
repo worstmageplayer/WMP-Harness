@@ -1,20 +1,19 @@
 import { state } from "./state.js";
-import { $, onModalDismiss } from "./dom.js";
+import { $, closeModal, onModalDismiss, openModal } from "./dom.js";
 import { stripAnsi } from "./format.js";
 import { renderDownloadProgress } from "./status.js";
 
 let logsSource = null;
 
 function openLogsModal() {
-  const modal = $("#logs-modal");
-  modal.classList.remove("hidden");
+  openModal("#logs-modal");
   renderDownloadProgress(state.downloadProgress || null);
   startLogsStream();
 }
 
 function closeLogsModal() {
   stopLogsStream();
-  $("#logs-modal").classList.add("hidden");
+  closeModal("#logs-modal");
 }
 
 export function stopLogsStream() {

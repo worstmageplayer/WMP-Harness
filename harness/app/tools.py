@@ -66,7 +66,7 @@ _TOOL_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                 "description": "Save this chat's current settings as a named custom preset. The user confirms it on a card.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"name": {"type": "string", "description": "Short preset name, such as 'Coding fast'."}},
+                    "properties": {"name": {"type": "string", "description": "Short preset name of at most 16 characters, such as 'Coding fast'."}},
                     "required": ["name"],
                 },
             },
@@ -640,11 +640,8 @@ async def _tool_fetch_url(url: str) -> str:
 
 
 async def _tool_run_python(code: str, workspace: Path | None = None) -> str:
-    try:
-        out = await sandbox.run_python_sandboxed(code, workspace_dir=workspace or WORKSPACE_DIR, timeout=30)
-        return json.dumps(out, indent=2, ensure_ascii=False)
-    except TimeoutError as exc:
-        return f"Error: {exc}"
+    out = await sandbox.run_python_sandboxed(code, workspace_dir=workspace or WORKSPACE_DIR, timeout=30)
+    return json.dumps(out, indent=2, ensure_ascii=False)
 
 
 def save_upload(name: str, data: bytes) -> None:

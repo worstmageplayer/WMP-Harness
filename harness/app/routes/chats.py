@@ -101,8 +101,10 @@ async def api_auto_title(conv_id: str):
     result = {"title": conv["title"], "title_state": conv.get("title_state"), "generated": False}
     if not await db.get_app_setting("auto_titles", True):
         return result
-    if conv.get("title_state") != "pending" or conv_id in _titles_in_flight or activity.chat_is_running() or compare.is_running():
+    if conv.get("title_state") != "pending" or conv_id in _titles_in_flight:
         return result
+    if activity.chat_is_running() or compare.is_running():
+        return {**result, "busy": True}
     exchange = first_exchange(conv.get("messages") or [])
     if not exchange:
         return result

@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { $, escapeHtml, iconSvg, onModalDismiss } from "./dom.js";
+import { $, closeModal, escapeHtml, iconSvg, onModalDismiss, openModal } from "./dom.js";
 import { extractErrorDetail, postJson } from "./api.js";
 import { tokText } from "./format.js";
 import {
@@ -154,7 +154,7 @@ async function openCompactModal() {
 
   $("#compact-offline-notice").classList.add("hidden");
   $("#compact-empty-notice").classList.add("hidden");
-  $("#compact-modal").classList.remove("hidden");
+  openModal("#compact-modal");
 
   const usage = await refreshContextUsage();
   if (request.signal.aborted) return;
@@ -179,7 +179,7 @@ async function openCompactModal() {
 export function closeCompactModal() {
   compactModal.request?.abort();
   compactModal.open = false;
-  $("#compact-modal").classList.add("hidden");
+  closeModal("#compact-modal");
 }
 
 function updateCompactTriageSummary() {
@@ -228,7 +228,8 @@ function renderCompactStep1() {
       <div class="cx-topic-info">
         <div class="cx-topic-head"><span class="cx-title">${escapeHtml(th.title)}</span><span class="cx-tok">${tokText(th.source_tokens)}</span></div>
         <p class="cx-gist">${escapeHtml(th.gist || "")}</p>
-        ${th.superseded_note ? `<p class="cx-note">${iconSvg("alert-triangle")}<span>Superseded: ${escapeHtml(th.superseded_note)}</span></p>` : ""}
+        ${th.superseded_note ? compactNote(`Superseded: ${th.superseded_note}`) : ""}
+        ${th.unread ? compactNote("The model's topic list couldn't be read. Re-analyse to try again.") : ""}
       </div>
       <div class="cx-topic-pick">
         <div class="cx-levels" role="group" aria-label="Level for ${escapeHtml(th.title)}">${Object.entries(COMPACT_LEVEL_LABELS)
@@ -387,6 +388,7 @@ function renderCompactStep2(preview) {
         ${compactLevelTag(sec.level)}
         <span class="cx-tok">${source ? `${source.toLocaleString()} → ` : ""}${tokText(sec.tokens)}</span>
       </div>
+      ${sec.left_out ? compactNote("The model left this topic out. Only its description is kept.") : ""}
       <textarea class="cx-edit" rows="4" aria-label="Summary of ${escapeHtml(sec.title || "Topic")}"></textarea>
     `;
     const ta = row.querySelector("textarea");
@@ -406,6 +408,10 @@ function renderCompactStep2(preview) {
         </div>`
     )
     .join("");
+}
+
+function compactNote(text) {
+  return `<p class="cx-note">${iconSvg("alert-triangle")}<span>${escapeHtml(text)}</span></p>`;
 }
 
 async function runPass2Preview() {

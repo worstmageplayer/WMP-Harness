@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import database as db
-from .. import history, runs
+from .. import activity, history, runs
 from ..context_compactor import (
     analyze_conversation_threads,
     assemble_summary_markdown,
@@ -95,12 +95,13 @@ async def api_compact_analyze(conv_id: str, req: CompactAnalyzeReq | None = None
     req = req or CompactAnalyzeReq()
 
     async def work() -> dict[str, Any]:
-        usage = await _usage(conv, req, req.draft_text, req.draft_attachments)
-        analysis = await analyze_conversation_threads(
-            usage,
-            custom_instructions=req.custom_instructions,
-            conv=conv,
-        )
+        with activity.running_compact():
+            usage = await _usage(conv, req, req.draft_text, req.draft_attachments)
+            analysis = await analyze_conversation_threads(
+                usage,
+                custom_instructions=req.custom_instructions,
+                conv=conv,
+            )
         return {**analysis, "context": usage}
 
     return await patient(work())
@@ -112,15 +113,16 @@ async def api_compact_preview(conv_id: str, req: CompactPreviewReq):
     conv = await conv_or_404(conv_id)
 
     async def work() -> dict[str, Any]:
-        usage = await _usage(conv, req)
-        preview = await generate_compaction_preview(
-            usage,
-            [t.model_dump() for t in req.threads],
-            answers=req.answers,
-            questions=req.questions,
-            custom_instructions=req.custom_instructions,
-            conv=conv,
-        )
+        with activity.running_compact():
+            usage = await _usage(conv, req)
+            preview = await generate_compaction_preview(
+                usage,
+                [t.model_dump() for t in req.threads],
+                answers=req.answers,
+                questions=req.questions,
+                custom_instructions=req.custom_instructions,
+                conv=conv,
+            )
         return {**preview, "context": usage}
 
     return await patient(work())

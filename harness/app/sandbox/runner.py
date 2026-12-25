@@ -12,6 +12,7 @@ from .common import SandboxUnavailableError, resolved
 from .git import ensure_own_files
 from .meta import touch_meta
 from .mounts import readonly_mount_args
+from .output import MAX_OUTPUT_BYTES, CappedOutput
 from .paths import validate_repo_name
 from .policy import load_policy
 from .shell_rules import validate_shell_command
@@ -23,19 +24,6 @@ MAX_PYTHON_STDERR = 4000
 WORKSPACE_DISK_MB = 4096
 EXTRA_DISK_BYTES = 256 * 1024 * 1024
 DISK_CHECK_SECONDS = 1.0
-
-
-def clip(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    head = limit // 2
-    tail = limit - head
-    omitted = len(text) - limit
-    return (
-        text[:head]
-        + f"\n[... {omitted:,} characters of output omitted here to fit the display limit. The program ran in full. ...]\n"
-        + text[-tail:]
-    )
 
 
 def build_python_bwrap_cmd(script_path: Path, workspace_dir: Path | None = None, timeout: int = 30) -> list[str]:
@@ -99,7 +87,9 @@ async def _stop_when_full(proc: asyncio.subprocess.Process, folder: Path, limit_
     return False
 
 
-async def _run(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str, disk_mb: int) -> tuple[int, str, str]:
+async def _run(
+    cmd: list[str], cwd: Path, timeout: float, time_limit: int, limits: tuple[int, int], disk_mb: int
+) -> dict[str, Any]:
     cmd, env = await asyncio.to_thread(in_scope, cmd)
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -109,27 +99,37 @@ async def _run(cmd: list[str], cwd: Path, timeout: float, timeout_msg: str, disk
         stderr=asyncio.subprocess.PIPE,
     )
     disk = asyncio.create_task(_stop_when_full(proc, cwd, disk_mb))
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.communicate()
-        raise TimeoutError(timeout_msg)
-    except asyncio.CancelledError:
-        proc.kill()
+    stdout, stderr = CappedOutput(limits[0]), CappedOutput(limits[1])
+
+    async def finish() -> None:
+        await asyncio.gather(stdout.read(proc.stdout, proc), stderr.read(proc.stderr, proc))
         await proc.wait()
-        raise
+
+    stopped = ""
+    try:
+        await asyncio.wait_for(finish(), timeout)
+    except TimeoutError:
+        stopped = f"Timed out after {time_limit} seconds. This is what it printed until then."
     finally:
+        if proc.returncode is None:
+            proc.kill()
+            await finish()
         filled = disk.done() and not disk.cancelled() and disk.exception() is None and disk.result()
         disk.cancel()
+
     if filled:
         raise OSError("The command was stopped because it wrote too much to the disk. Delete what isn't needed.")
-
-    returncode = int(proc.returncode or 0)
-    stdout = stdout_b.decode("utf-8", errors="replace")
-    stderr = stderr_b.decode("utf-8", errors="replace")
-    refuse_if_not_started(returncode, stderr)
-    return returncode, stdout, stderr
+    if stdout.flooded or stderr.flooded:
+        stopped = f"Stopped because it printed more than {MAX_OUTPUT_BYTES // 1024**2} MB."
+    if not stopped:
+        refuse_if_not_started(int(proc.returncode or 0), stderr.text(""))
+    note = "" if stopped else " The program ran in full."
+    return {
+        **({"stopped": stopped} if stopped else {}),
+        "exit_code": None if stopped else int(proc.returncode or 0),
+        "stdout": stdout.text(note),
+        "stderr": stderr.text(note),
+    }
 
 
 async def run_python_sandboxed(
@@ -152,10 +152,9 @@ async def run_python_sandboxed(
 
     try:
         cmd = build_python_bwrap_cmd(script_path, workspace_dir=ws_dir, timeout=timeout)
-        returncode, stdout, stderr = await _run(
-            cmd, ws_dir, float(timeout), f"Python execution timed out after {timeout} seconds.", WORKSPACE_DISK_MB
+        return await _run(
+            cmd, ws_dir, float(timeout), timeout, (MAX_PYTHON_STDOUT, MAX_PYTHON_STDERR), WORKSPACE_DISK_MB
         )
-        return {"exit_code": returncode, "stdout": clip(stdout, MAX_PYTHON_STDOUT), "stderr": clip(stderr, MAX_PYTHON_STDERR)}
     finally:
         try:
             script_path.unlink(missing_ok=True)
@@ -175,18 +174,13 @@ async def sandbox_shell(repo_name: str, command: str, timeout: int = 60) -> dict
     await asyncio.to_thread(ensure_own_files, wb_repo)
     cmd = build_shell_bwrap_cmd(wb_repo, command, timeout=clamped_timeout)
 
-    returncode, stdout, stderr = await _run(
+    result = await _run(
         cmd,
         wb_repo,
         float(clamped_timeout + 2),
-        f"Sandbox shell command timed out after {clamped_timeout}s.",
+        clamped_timeout,
+        (MAX_SHELL_STDOUT, MAX_SHELL_STDERR),
         load_policy()["max_workbench_mb"],
     )
     touch_meta(wb_repo.name)
-    return {
-        "repo_name": wb_repo.name,
-        "cwd": str(wb_repo),
-        "exit_code": returncode,
-        "stdout": clip(stdout, MAX_SHELL_STDOUT),
-        "stderr": clip(stderr, MAX_SHELL_STDERR),
-    }
+    return {"repo_name": wb_repo.name, "cwd": str(wb_repo), **result}

@@ -423,7 +423,7 @@ class CompactTests(PageCase):
         self.page.wait_hidden("#compact-modal")
         self.page.wait_visible(".cx-history summary", "4 compacted messages")
         self.say("next")
-        self.assertIn("Cats purr a lot at night", self.h.llama.requests[-1]["messages"][1]["content"])
+        self.assertIn("Cats purr a lot at night", self.h.llama.requests[-1]["messages"][0]["content"])
         self.page.click("#btn-undo-compaction")
         self.page.wait_hidden(".cx-history")
         self.assertEqual(len(self.page.texts("#messages .msg")), 6)

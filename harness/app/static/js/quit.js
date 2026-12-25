@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { $, onModalDismiss } from "./dom.js";
+import { $, closeModal, onModalDismiss, openModal } from "./dom.js";
 import { stopLogsStream } from "./logs.js";
 import { stopTaskManagerPolling } from "./system.js";
 
@@ -9,13 +9,12 @@ function openQuitModal() {
   $("#quit-modal-status").textContent = "";
   $("#btn-quit-cancel").disabled = false;
   $("#btn-quit-confirm").disabled = false;
-  $("#quit-modal").classList.remove("hidden");
-  $("#btn-quit-cancel").focus();
+  openModal("#quit-modal", "#btn-quit-cancel");
 }
 
 function closeQuitModal() {
   if (state.shuttingDown) return;
-  $("#quit-modal").classList.add("hidden");
+  closeModal("#quit-modal");
 }
 
 async function confirmQuitHarness() {
@@ -29,7 +28,7 @@ async function confirmQuitHarness() {
   try {
     await fetch("/api/harness/shutdown", { method: "POST" });
   } catch {}
-  $("#quit-modal").classList.add("hidden");
+  closeModal("#quit-modal");
   $("#shutdown-overlay").classList.remove("hidden");
 }
 

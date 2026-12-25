@@ -173,6 +173,8 @@ def _result_preview(result: str) -> str:
         return _first_line(result)
     if not isinstance(data, dict) or "exit_code" not in data:
         return ""
+    if data.get("stopped"):
+        return _first_line(data["stopped"])
     if data["exit_code"] == 0:
         return _first_line(data["stdout"]) or "exit 0"
     return _first_line("\n".join(reversed(data["stderr"].splitlines()))) or f"exit {data['exit_code']}"
@@ -209,10 +211,7 @@ def _passes(code: str) -> Check:
     async def check(work: Path, _: list[str]) -> bool:
         nonce = uuid.uuid4().hex
         script = f"import sys\nsys.path.insert(0, '.')\n{code}\nprint('{nonce}')\n"
-        try:
-            result = await sandbox.run_python_sandboxed(script, workspace_dir=work, timeout=20)
-        except TimeoutError:
-            return False
+        result = await sandbox.run_python_sandboxed(script, workspace_dir=work, timeout=20)
         return result["exit_code"] == 0 and nonce in result["stdout"]
 
     return check
@@ -264,9 +263,8 @@ def _graded(spec: dict[str, Any]) -> Check:
     async def check(work: Path, answers: list[str]) -> Grade:
         nonce = uuid.uuid4().hex
         data = json.dumps([answers, [list(must.values()), [setup], [f"{setup}\n{c}" for c in checks.values()]], nonce])
-        try:
-            result = await sandbox.run_python_sandboxed(f"DATA = {data!r}\n{_GRADER}", workspace_dir=work, timeout=90)
-        except TimeoutError:
+        result = await sandbox.run_python_sandboxed(f"DATA = {data!r}\n{_GRADER}", workspace_dir=work, timeout=90)
+        if result.get("stopped"):
             return Grade(0, ["The checks took too long"])
         found = re.search(rf"{nonce} (.*)", result["stdout"])
         if not found:

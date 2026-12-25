@@ -1,4 +1,4 @@
-import { $, escapeHtml, onModalDismiss } from "./dom.js";
+import { $, closeModal, escapeHtml, onModalDismiss, openModal } from "./dom.js";
 import { extractErrorDetail, postJson } from "./api.js";
 import { formatContextShort, formatGb } from "./format.js";
 import { renderModelLibrary } from "./models.js";
@@ -12,12 +12,11 @@ function openAddModelModal() {
   $("#add-model-status").textContent = "";
   $("#add-model-result").classList.add("hidden");
   updateAddModelControls();
-  $("#add-model-modal").classList.remove("hidden");
-  $("#add-model-ref").focus();
+  openModal("#add-model-modal", "#add-model-ref");
 }
 
 function closeAddModelModal() {
-  $("#add-model-modal").classList.add("hidden");
+  closeModal("#add-model-modal");
 }
 
 function renderAddModelQuants() {

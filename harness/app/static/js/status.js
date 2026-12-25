@@ -5,7 +5,7 @@ import { updateSecurityIndicators } from "./security.js";
 import { updateDockerPowerButtons } from "./server.js";
 import { renderModelLibrary } from "./models.js";
 import { fetchSandboxStatus } from "./sandbox.js";
-import { refreshConversationList, renderConversationList, requestAutoTitle, selectConversation } from "./chats.js";
+import { refreshConversationList, renderConversationList, requestAutoTitle, retryWaitingTitles, selectConversation } from "./chats.js";
 import { applyPreset, renderThinkingLevels, renderToolToggles, setPresets, updatePresetState } from "./params.js";
 import { refreshContextUsage } from "./context.js";
 
@@ -17,6 +17,7 @@ async function syncRunningChats(ids, askedAt) {
   const ended = [...before].filter((id) => !state.runningChats.has(id));
   if (ended.length) {
     await refreshConversationList();
+    retryWaitingTitles();
     state.conversations
       .filter((c) => ended.includes(c.id) && c.title_state === "pending")
       .forEach((c) => requestAutoTitle(c.id));
@@ -63,8 +64,8 @@ function renderServerStatus(llama, docker, cfg) {
   $("#status-label").textContent = labels[llama.state] || "Unknown";
   $("#status-detail").textContent = llama.detail || docker.status_text || "";
   $("#prompt-input").placeholder = `Message ${getActiveModelLabel()}`;
-  const emptyHeading = $(".empty-state h1");
-  if (emptyHeading) emptyHeading.textContent = `Talk to ${getActiveModelLabel()} locally`;
+  const emptyName = $(".empty-state p");
+  if (emptyName) emptyName.textContent = getActiveModelLabel();
 
   const ctx = Number(llama.n_ctx || cfg.ctx_size || 0);
   $("#status-ctx").textContent = ctx ? `${ctx.toLocaleString()} tokens` : "CTX: —";

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import compare, runs
+from .. import activity, compare, runs
 from .common import errors_as
 
 router = APIRouter()
@@ -27,6 +27,8 @@ async def api_compare():
 async def api_compare_start(req: CompareReq):
     if runs.active_ids():
         raise HTTPException(status_code=409, detail="Wait for the running reply to finish first")
+    if activity.compact_is_running():
+        raise HTTPException(status_code=409, detail="Wait for Compact to finish first")
     with errors_as({ValueError: 400}):
         await compare.start([e.model_dump() for e in req.entries], req.repeats)
     return compare.snapshot()
